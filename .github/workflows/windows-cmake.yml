@@ -210,5 +210,9 @@ jobs:
           export ODBC_TESTS_DSN="BigQuery DSN"
           export ODBC_TRANSACTIONS_TESTS_DSN="ODBCGoogleTransactionsTestsDSN"
         fi
-          cd c:/b
-          ctest --output-on-failure --parallel 16
+        (cd c:/b && ctest --output-on-failure --parallel 16)
+
+        if [ "${{ matrix.shard }}" == "BqDriver" ]; then
+          echo "Running unit tests for BqDriver shard"
+          CMAKE_OUT="c:/b" ci/gha/builds/windows-cmake-unit.sh
+        fi

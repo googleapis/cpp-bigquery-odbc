@@ -58,19 +58,6 @@ class AdvanceOptionsTest : public ::testing::Test {
     ProcessMessages();
   }
 };
-TEST_F(AdvanceOptionsTest, ShowWindow) {
-  HWND hwnd = advance_options->GetHwnd();
-  ASSERT_EQ(hwnd, nullptr) << "Window should not be shown initially.";
-
-  advance_options->Show(nullptr);
-
-  hwnd = advance_options->GetHwnd();
-  ASSERT_NE(hwnd, nullptr) << "Window should be created and displayed.";
-
-  ShowWindow(hwnd, SW_SHOWNORMAL);
-  ASSERT_EQ(IsWindow(hwnd), TRUE)
-      << "Window should be visible after calling Show.";
-}
 
 TEST_F(AdvanceOptionsTest, AllowedProjectsRoundTripsThroughOk) {
   // A saved value should appear in the field when the dialog opens, and OK

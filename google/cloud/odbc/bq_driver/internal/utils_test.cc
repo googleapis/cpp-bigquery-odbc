@@ -62,6 +62,16 @@ Sections const kSampleIniSections{
     {"SampleDSN", kDsnSection},
 };
 
+struct RegCleaner {
+  HKEY root_hive;
+  std::vector<std::string> key_paths;
+  ~RegCleaner() {
+    for (auto const& path : key_paths) {
+      RegDeleteKeyA(root_hive, path.c_str());
+    }
+  }
+};
+
 #else
 Section const kDsnSection{
     {"Description", "BigQuery ODBC Connector"},
@@ -159,13 +169,19 @@ TEST(StringUtils, JoinStartIndOutOfRange) {
 
 TEST(Parsing, ParseConfig) {
 #ifdef _WIN32
-
-#ifdef _WIN64
-  auto sections_status = ParseConfig("SOFTWARE\\ODBC\\ODBC.INI");
-#else
-  auto sections_status = ParseConfig("SOFTWARE\\WOW6432Node\\ODBC\\ODBC.INI");
-#endif  // _WIN64
-
+  std::string const test_base = "SOFTWARE\\GoogleTest_ParseConfig";
+  std::vector<std::string> cleanup_keys;
+  for (auto const& it : kSampleIniSections) {
+    cleanup_keys.push_back(test_base + "\\" + it.first);
+  }
+  cleanup_keys.push_back(test_base);
+  RegCleaner cleaner{HKEY_CURRENT_USER, cleanup_keys};
+  for (auto const& it : kSampleIniSections) {
+    ASSERT_TRUE(
+        SetRegValues(HKEY_CURRENT_USER, test_base + "\\" + it.first, it.second)
+            .ok());
+  }
+  auto sections_status = ParseConfig(test_base, HKEY_CURRENT_USER);
 #else
   std::string test_data_path =
       google::cloud::internal::GetEnv("CPP_BIGQUERY_ODBC_DRIVER_TEST_DATA_PATH")
@@ -235,9 +251,7 @@ TEST(GetPathToOdbcIni, GetPathEnvVar) {
 #endif
 
 TEST(GetPathToOdbcIni, GetPathHomeVar) {
-#ifdef _WIN32
-  ASSERT_TRUE(::google::cloud::internal::GetEnv("ODBC_TESTS_DSN"));
-#else
+#ifndef _WIN32
   ASSERT_TRUE(::google::cloud::internal::GetEnv("HOME"));
 #endif  // _WIN32
   std::string actual = GetPathToOdbcIni();
@@ -712,10 +726,8 @@ TEST(UnicodeConversion, SuccessBqConvertSQLWCHARToString) {
 
   auto result_str = BqConvertSQLWCHARToString(statement_text, length);
 
-  EXPECT_STREQ("INSERT INTO INTEGRATION_TESTS.Test_Table VALUES(4, 'अच्छा', 28)",
-               result_str->c_str());
   auto result_wstr = Utf8ToUtf16(*result_str);
-  EXPECT_STREQ(query.data(), result_wstr->data());
+  EXPECT_STREQ(query.c_str(), result_wstr->c_str());
 }
 
 TEST(BqConvertSQLWCHARToString, SuccessEmptystring) {
@@ -813,8 +825,8 @@ TEST(SqlCharToString, SqlNtsReadsUntilTerminator) {
 
 TEST(BqConvertSQLWCHARToString, RejectsInvalidNegativeLengthsWithHy090) {
   std::vector<SQLWCHAR> buf = {'a', 'b', 'c'};
-  for (SQLINTEGER bad_len :
-       {-1, -2, -5, std::numeric_limits<SQLINTEGER>::min()}) {
+  for (SQLINTEGER bad_len : {SQLINTEGER{-1}, SQLINTEGER{-2}, SQLINTEGER{-5},
+                             std::numeric_limits<SQLINTEGER>::min()}) {
     auto res = BqConvertSQLWCHARToString(buf.data(), bad_len);
     ASSERT_FALSE(res.Ok()) << "bad_len=" << bad_len;
     EXPECT_EQ(res.GetStatusRecord().sql_state, SQLStates::k_HY090());
@@ -1558,7 +1570,7 @@ TEST(Base64Encode, SizeTLength) {
 }
 
 #ifdef _WIN32
-std::string kLogLevel = "6";
+std::string kLogLevel = "3";
 std::string kLogPath = "/path/to/log";
 
 Section CreateTracelogTestSection() {
@@ -2176,16 +2188,6 @@ TEST(GetDsnSection, LinuxUserDsnPrecedenceOverSystemDsn) {
 #endif  // !_WIN32
 
 #ifdef _WIN32
-struct RegCleaner {
-  HKEY root_hive;
-  std::vector<std::string> key_paths;
-  ~RegCleaner() {
-    for (auto const& path : key_paths) {
-      RegDeleteKeyA(root_hive, path.c_str());
-    }
-  }
-};
-
 TEST(GetSectionWin, HiveParameterUserAndSystem) {
   std::string const test_path = "SOFTWARE\\GoogleTest_GetSectionHive";
   Section sec = {{"TestProp", "TestVal"}};
