@@ -131,6 +131,7 @@ jobs:
 
         export PATH="$(dirname "$CLOUDSDK_PYTHON"):$(brew --prefix)/bin:/opt/homebrew/bin:$VCPKG_ROOT:$PATH"
         export LDFLAGS="-L$(brew --prefix libiodbc)/lib -liconv"
+        bash ci/gha/builds/macos-cmake-unit.sh
         bash ci/gha/builds/macos-cmake.sh
     env:
       USE_BAZEL_VERSION: 7.0.0
