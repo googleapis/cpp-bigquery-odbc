@@ -35,7 +35,6 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
-#include <grpcpp/security/tls_credentials_options.h>
 #include <algorithm>
 #include <chrono>
 #include <memory>
@@ -436,30 +435,10 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
 
   read_options.set<google::cloud::GrpcChannelArgumentsNativeOption>(
       std::move(channel_arguments));
-  grpc::SslCredentialsOptions ssl_opts;
-
-#ifdef _WIN32
-  if (use_system_trust_store) {
-    auto pem_path_or = ExportWindowsSystemCertsToPem();
-    if (!pem_path_or) {
-      return pem_path_or.GetStatusRecord();
-    }
-    std::string pem_path = *pem_path_or;
-    ssl_opts.pem_root_certs = pem_path;
-    auto ssl_creds = grpc::SslCredentials(ssl_opts);
-    read_options.set<google::cloud::GrpcCredentialOption>(ssl_creds);
-  } else if (!pem_file.empty()) {
-    ssl_opts.pem_root_certs = pem_file;
-    auto ssl_creds = grpc::SslCredentials(ssl_opts);
-    read_options.set<google::cloud::GrpcCredentialOption>(ssl_creds);
-  }
-#else
-  if (!pem_file.empty()) {
-    ssl_opts.pem_root_certs = pem_file;
-    auto ssl_creds = grpc::SslCredentials(ssl_opts);
-    read_options.set<google::cloud::GrpcCredentialOption>(ssl_creds);
-  }
-#endif
+  // Do not set GrpcCredentialOption here: UnifiedCredentialsOption always takes
+  // precedence in google-cloud-cpp, and a bare grpc::SslCredentials would omit
+  // OAuth call credentials if it were ever used. TLS roots flow through
+  // CARootsFilePathOption set on options above.
   auto bigquery_read_connection = MakeBigQueryReadConnection(read_options);
 
   // Create the resource manager project client from base options so a

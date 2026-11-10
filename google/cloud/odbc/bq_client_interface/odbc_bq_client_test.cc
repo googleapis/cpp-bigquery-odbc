@@ -16,6 +16,7 @@
 #include "google/cloud/odbc/bq_client_interface/setenv.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/common_options.h"
+#include "google/cloud/grpc_options.h"
 #include "google/cloud/internal/compute_engine_util.h"
 #include "google/cloud/internal/getenv.h"
 #include "google/cloud/internal/oauth2_google_application_default_credentials_file.h"
@@ -343,6 +344,57 @@ TEST(ODBCBQClient, UniverseDomainResolutionAndValidation) {
   }
 }
 
+TEST(ODBCBQClient, ReadClientUsesCARootsFilePathWithoutGrpcCredentialOption) {
+  auto const missing_pem =
+      (std::filesystem::path(::testing::TempDir()) / "odbc_bq_test_roots.pem")
+          .string();
+  std::error_code ec;
+  std::filesystem::remove(missing_pem, ec);
+
+  ConnProps adc_props{};
+  adc_props.auth_mechanism = OauthMechanism::kApplicationDefault;
+  adc_props.ssl_credentials.pem_root_certs = missing_pem;
+
+  testing::internal::CaptureStderr();
+  auto adc_conns = ODBCBQClientTestPeer::CreateClientConnections(adc_props);
+  std::string const adc_stderr = testing::internal::GetCapturedStderr();
+
+  ASSERT_STATUS_RECORD_OK(adc_conns);
+  auto const& adc_read_opts = adc_conns->bigquery_read_connection->options();
+  EXPECT_EQ(adc_read_opts.get<google::cloud::CARootsFilePathOption>(),
+            missing_pem);
+  EXPECT_FALSE(adc_read_opts.has<google::cloud::GrpcCredentialOption>());
+  EXPECT_THAT(adc_stderr,
+              Not(HasSubstr("Could not load any root certificate")));
+  EXPECT_THAT(adc_stderr,
+              Not(HasSubstr("Cannot load server root certificates")));
+  EXPECT_THAT(adc_stderr, Not(HasSubstr("Handshaker factory creation failed")));
+
+  // External account auth delegates PEM loading to google-cloud-cpp via
+  // CARootsFilePathOption; malformed PEM contents confirm it is actually read.
+  ScopedTempFile const invalid_pem("odbc_bq_test_invalid_roots.pem",
+                                   "not valid PEM data");
+  ConnProps ext_props{};
+  ext_props.auth_mechanism = OauthMechanism::kExternalUser;
+  ext_props.byoid_aud_url =
+      "//iam.googleapis.com/projects/123/locations/global";
+  ext_props.byoid_creds_src = R"({"file": "test-subject-token"})";
+  ext_props.byoid_subj_token_type = kSubTokenTypeDefault;
+  ext_props.byoid_token_url = kDefaultTokenUrl;
+  ext_props.ssl_credentials.pem_root_certs = invalid_pem.path();
+
+  testing::internal::CaptureStderr();
+  auto ext_conns = ODBCBQClientTestPeer::CreateClientConnections(ext_props);
+  std::string const ext_stderr = testing::internal::GetCapturedStderr();
+
+  ASSERT_STATUS_RECORD_OK(ext_conns);
+  auto const& ext_read_opts = ext_conns->bigquery_read_connection->options();
+  EXPECT_EQ(ext_read_opts.get<google::cloud::CARootsFilePathOption>(),
+            invalid_pem.path());
+  EXPECT_FALSE(ext_read_opts.has<google::cloud::GrpcCredentialOption>());
+  EXPECT_THAT(ext_stderr, HasSubstr("Could not load any root certificate"));
+}
+
 #ifdef _WIN32
 static std::string ReadFile(std::string const& path) {
   std::ifstream file(path, std::ios::binary);
@@ -374,6 +426,38 @@ TEST(ExportWindowsSystemCertsToPemTest, PemContainsCertificateMarkers) {
   // so the next run validates the generation logic again rather than just the
   // cache check.
   std::filesystem::remove(pem_path);
+}
+
+TEST(ExportWindowsSystemCertsToPemTest,
+     ReadClientUsesExportedSystemTrustStoreWithoutGrpcCredentialOption) {
+  ConnProps props{};
+  props.auth_mechanism = OauthMechanism::kExternalUser;
+  props.byoid_aud_url = "//iam.googleapis.com/projects/123/locations/global";
+  props.byoid_creds_src = R"({"file": "test-subject-token"})";
+  props.byoid_subj_token_type = kSubTokenTypeDefault;
+  props.byoid_token_url = kDefaultTokenUrl;
+  props.ssl_credentials.use_system_trust_store = true;
+
+  testing::internal::CaptureStderr();
+  auto connections = ODBCBQClientTestPeer::CreateClientConnections(props);
+  std::string const stderr_output = testing::internal::GetCapturedStderr();
+
+  ASSERT_STATUS_RECORD_OK(connections);
+  auto const& read_opts = connections->bigquery_read_connection->options();
+  ASSERT_TRUE(read_opts.has<google::cloud::CARootsFilePathOption>());
+  std::string const& exported_pem =
+      read_opts.get<google::cloud::CARootsFilePathOption>();
+  EXPECT_EQ(std::filesystem::path(exported_pem).filename(), "bqca_roots.pem");
+  EXPECT_FALSE(read_opts.has<google::cloud::GrpcCredentialOption>());
+  EXPECT_THAT(stderr_output,
+              Not(HasSubstr("Could not load any root certificate")));
+  EXPECT_THAT(stderr_output,
+              Not(HasSubstr("Cannot load server root certificates")));
+  EXPECT_THAT(stderr_output,
+              Not(HasSubstr("Handshaker factory creation failed")));
+
+  std::error_code ec;
+  std::filesystem::remove(exported_pem, ec);
 }
 
 #endif
