@@ -755,10 +755,57 @@ TEST(PopulateOutputConnectionString, NullBufferReportsLengthWithoutCrash) {
   auto result = PopulateOutputConnectionString(nullptr, 10, &out_conn_str_len,
                                                conn_string);
 
-  EXPECT_FALSE(result.ok());
-  EXPECT_EQ(result.sql_state, SQLStates::k_01004());
+  EXPECT_TRUE(result.ok());
   EXPECT_EQ(out_conn_str_len,
             static_cast<SQLSMALLINT>(strlen("DSN=SampleDSN;")));
+
+  auto null_both_result =
+      PopulateOutputConnectionString(nullptr, 0, nullptr, conn_string);
+  EXPECT_TRUE(null_both_result.ok());
+}
+
+TEST(SetClampedOdbcLengthTest, ClampsAndHandlesNullTarget) {
+  SQLSMALLINT small_len = -1;
+  SetClampedOdbcLength(42, &small_len);
+  EXPECT_EQ(small_len, 42);
+
+  SetClampedOdbcLength(
+      static_cast<size_t>(std::numeric_limits<SQLSMALLINT>::max()) + 100,
+      &small_len);
+  EXPECT_EQ(small_len, std::numeric_limits<SQLSMALLINT>::max());
+
+  SetClampedOdbcLength<SQLSMALLINT>(42, nullptr);
+}
+
+TEST(BoundedCharLengthTest, StopsAtEmbeddedNulOrMaxUnits) {
+  char const embedded_nul[] = {'a', 'b', '\0', 'c', 'd'};
+  EXPECT_EQ(BoundedCharLength<char>(embedded_nul, sizeof(embedded_nul)), 2U);
+  EXPECT_EQ(BoundedCharLength<char>(embedded_nul, 1), 1U);
+
+  uint16_t const utf16_no_nul[] = {'A', 'B', 'C'};
+  EXPECT_EQ(BoundedCharLength<uint16_t>(utf16_no_nul, 3), 3U);
+
+  uint32_t const utf32_with_nul[] = {'X', 0, 'Y'};
+  EXPECT_EQ(BoundedCharLength<uint32_t>(utf32_with_nul, 3), 1U);
+}
+
+TEST(ValidateConnectionStringBuffersTest, AcceptsValidAndRejectsNegative) {
+  EXPECT_TRUE(ValidateConnectionStringBuffers(SQL_NTS, 0).ok());
+  EXPECT_TRUE(ValidateConnectionStringBuffers(0, 128).ok());
+  EXPECT_TRUE(ValidateConnectionStringBuffers(16, 16).ok());
+
+  auto neg_in = ValidateConnectionStringBuffers(-2, 16);
+  EXPECT_FALSE(neg_in.ok());
+  EXPECT_EQ(neg_in.sql_state, SQLStates::k_HY090());
+
+  auto neg_out = ValidateConnectionStringBuffers(SQL_NTS, -1);
+  EXPECT_FALSE(neg_out.ok());
+  EXPECT_EQ(neg_out.sql_state, SQLStates::k_HY090());
+
+  auto custom_msg = ValidateInputStringLength(-5, "Custom message");
+  EXPECT_FALSE(custom_msg.ok());
+  EXPECT_EQ(custom_msg.sql_state, SQLStates::k_HY090());
+  EXPECT_EQ(custom_msg.message, "Custom message");
 }
 
 TEST(PopulateOutputConnectionString, OneByteBufferWritesOnlyNulTerminator) {

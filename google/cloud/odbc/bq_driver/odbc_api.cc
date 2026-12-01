@@ -54,17 +54,23 @@
 
 using ::google::cloud::Status;
 using ::google::cloud::StatusOr;
+using google::cloud::odbc_bq_driver_internal::BoundedCharLength;
 using google::cloud::odbc_bq_driver_internal::BqConvertSQLWCHARToString;
 using google::cloud::odbc_bq_driver_internal::ConnectionAttr;
 using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
 using google::cloud::odbc_bq_driver_internal::ConnectionValueType;
 using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
+using google::cloud::odbc_bq_driver_internal::GetEffectiveWireEncoding;
 using google::cloud::odbc_bq_driver_internal::IsDiagIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsFieldIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsInfoTypeString;
+using google::cloud::odbc_bq_driver_internal::SetClampedOdbcLength;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using ::google::cloud::odbc_bq_driver_internal::TraceOptions;
 using google::cloud::odbc_bq_driver_internal::Utf8ToUtf16;
+using google::cloud::odbc_bq_driver_internal::ValidateConnectionStringBuffers;
+using google::cloud::odbc_bq_driver_internal::ValidateInputStringLength;
+using google::cloud::odbc_bq_driver_internal::WireEncoding;
 using google::cloud::odbc_bq_driver_internal::WireWcharSize;
 using google::cloud::odbc_bq_driver_internal::WriteWideToWireBuffer;
 using google::cloud::odbc_bq_driver_internal::WStrToOutputBufferResponse;
@@ -119,6 +125,19 @@ StatusRecordOr<std::wstring> ConvertSQLPointerToSQLWChar(
   return utf16_in_val;
 }
 
+size_t BoundedWireCodeUnitLength(SQLWCHAR const* in_str, size_t max_units) {
+  switch (GetEffectiveWireEncoding()) {
+    case WireEncoding::kUtf32Le:
+    case WireEncoding::kDefault:
+      return BoundedCharLength<uint32_t>(in_str, max_units);
+    case WireEncoding::kUtf16Le:
+      return BoundedCharLength<uint16_t>(in_str, max_units);
+    case WireEncoding::kUtf8:
+      return BoundedCharLength<char>(in_str, max_units);
+  }
+  return 0;
+}
+
 // Converts a wide input string argument (with explicit code-unit length or
 // SQL_NTS) to a UTF-8 std::string without reading past `in_str_len` or past an
 // embedded wire NUL terminator. Caller must validate negative lengths first.
@@ -129,89 +148,51 @@ StatusRecordOr<std::string> ConvertWideInputToUtf8(SQLWCHAR const* in_str,
   }
   SQLINTEGER bounded_len = in_str_len;
   if (in_str_len > 0) {
-    auto const max_units = static_cast<size_t>(in_str_len);
-    size_t actual_units = 0;
-#if defined(_WIN32)
-    while (actual_units < max_units && in_str[actual_units] != 0) {
-      ++actual_units;
-    }
-#else
-    switch (
-        google::cloud::odbc_bq_driver_internal::GetEffectiveWireEncoding()) {
-      case google::cloud::odbc_bq_driver_internal::WireEncoding::kUtf32Le:
-      case google::cloud::odbc_bq_driver_internal::WireEncoding::kDefault: {
-        auto const* p = reinterpret_cast<uint32_t const*>(in_str);
-        while (actual_units < max_units && p[actual_units] != 0) {
-          ++actual_units;
-        }
-        break;
-      }
-      case google::cloud::odbc_bq_driver_internal::WireEncoding::kUtf16Le: {
-        auto const* p = reinterpret_cast<uint16_t const*>(in_str);
-        while (actual_units < max_units && p[actual_units] != 0) {
-          ++actual_units;
-        }
-        break;
-      }
-      case google::cloud::odbc_bq_driver_internal::WireEncoding::kUtf8: {
-        auto const* p = reinterpret_cast<char const*>(in_str);
-        while (actual_units < max_units && p[actual_units] != '\0') {
-          ++actual_units;
-        }
-        break;
-      }
-    }
-#endif
+    size_t const actual_units =
+        BoundedWireCodeUnitLength(in_str, static_cast<size_t>(in_str_len));
     if (actual_units == 0) {
       return std::string();
     }
     bounded_len = static_cast<SQLINTEGER>(actual_units);
   }
-  StatusRecordOr<std::string> utf8_res =
-      BqConvertSQLWCHARToString(in_str, bounded_len);
-  if (!utf8_res) {
-    return utf8_res.GetStatusRecord();
-  }
-  return std::string(utf8_res->c_str());
+  return BqConvertSQLWCHARToString(in_str, bounded_len);
 }
 
-// Writes `utf8_src` into `dest` using the active wire encoding, writing at most
-// `dest_units - 1` wire code units plus a wire NUL terminator when `dest` is
-// non-null and `dest_units > 0`. Sets `*total_units` to the untruncated wire
-// code-unit length (excluding NUL) and `*truncated` to true iff `dest` is
-// non-null and could not hold the full string plus NUL.
-StatusRecord WriteBoundedWideOutput(std::string_view utf8_src, void* dest,
-                                    size_t dest_units, size_t* total_units,
-                                    bool* truncated) {
-  *truncated = false;
-#if !defined(_WIN32)
-  if (google::cloud::odbc_bq_driver_internal::GetEffectiveWireEncoding() ==
-      google::cloud::odbc_bq_driver_internal::WireEncoding::kUtf8) {
-    *total_units = utf8_src.size();
-    if (dest == nullptr) {
-      return StatusRecord::Ok();
-    }
-    if (dest_units == 0) {
-      *truncated = true;
-      return StatusRecord::Ok();
-    }
-    auto* d = static_cast<char*>(dest);
-    if (utf8_src.size() >= dest_units) {
+StatusRecord WriteBoundedUtf8Output(std::string_view utf8_src, void* dest,
+                                    size_t dest_units, size_t* total_units) {
+  *total_units = utf8_src.size();
+  if (dest == nullptr) {
+    return StatusRecord::Ok();
+  }
+  auto* d = static_cast<char*>(dest);
+  if (utf8_src.size() >= dest_units) {
+    if (dest_units > 0) {
       size_t const copy_len = dest_units - 1;
       if (copy_len > 0) {
         std::memcpy(d, utf8_src.data(), copy_len);
       }
       d[copy_len] = '\0';
-      *truncated = true;
-    } else {
-      if (!utf8_src.empty()) {
-        std::memcpy(d, utf8_src.data(), utf8_src.size());
-      }
-      d[utf8_src.size()] = '\0';
     }
-    return StatusRecord::Ok();
+    return StatusRecord{SQLStates::k_01004(), "String data, right truncated"};
   }
-#endif
+  if (!utf8_src.empty()) {
+    std::memcpy(d, utf8_src.data(), utf8_src.size());
+  }
+  d[utf8_src.size()] = '\0';
+  return StatusRecord::Ok();
+}
+
+// Writes `utf8_src` into `dest` using the active wire encoding, writing at most
+// `dest_units - 1` wire code units plus a wire NUL terminator when `dest` is
+// non-null and `dest_units > 0`. Sets `*total_units` to the untruncated wire
+// code-unit length (excluding NUL). Returns StatusRecord::Ok() on success
+// (including when `dest == nullptr`), 01004 when `dest` is too small for the
+// full string plus NUL, or an error StatusRecord on conversion failure.
+StatusRecord WriteBoundedWideOutput(std::string_view utf8_src, void* dest,
+                                    size_t dest_units, size_t* total_units) {
+  if (GetEffectiveWireEncoding() == WireEncoding::kUtf8) {
+    return WriteBoundedUtf8Output(utf8_src, dest, dest_units, total_units);
+  }
   StatusRecordOr<std::wstring> utf16_res = Utf8ToUtf16(utf8_src);
   if (!utf16_res) {
     return utf16_res.GetStatusRecord();
@@ -221,16 +202,14 @@ StatusRecord WriteBoundedWideOutput(std::string_view utf8_src, void* dest,
   if (dest == nullptr) {
     return StatusRecord::Ok();
   }
-  if (dest_units == 0) {
-    *truncated = true;
-    return StatusRecord::Ok();
-  }
   if (wstr.size() >= dest_units) {
-    WriteWideToWireBuffer(wstr, dest, dest_units - 1, /*null_terminate=*/true);
-    *truncated = true;
-  } else {
-    WriteWideToWireBuffer(wstr, dest, wstr.size(), /*null_terminate=*/true);
+    if (dest_units > 0) {
+      WriteWideToWireBuffer(wstr, dest, dest_units - 1,
+                            /*null_terminate=*/true);
+    }
+    return StatusRecord{SQLStates::k_01004(), "String data, right truncated"};
   }
+  WriteWideToWireBuffer(wstr, dest, wstr.size(), /*null_terminate=*/true);
   return StatusRecord::Ok();
 }
 }  // namespace
@@ -378,11 +357,11 @@ SQLRETURN SQL_API SQLDriverConnectW(
   }
   ConnectionHandle* conn_handle = *handle_result;
 
-  if ((inConnectionStringLen < 0 && inConnectionStringLen != SQL_NTS) ||
-      outConnectionStringBufferLen < 0) {
+  auto validation_status = ValidateConnectionStringBuffers(
+      inConnectionStringLen, outConnectionStringBufferLen);
+  if (!validation_status.ok()) {
     return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
-        *conn_handle,
-        StatusRecord{SQLStates::k_HY090(), "Invalid string or buffer length"});
+        *conn_handle, validation_status);
   }
 
   // Handle Unicode conversion of input parameters.
@@ -412,26 +391,18 @@ SQLRETURN SQL_API SQLDriverConnectW(
     std::string_view utf8_out_view(
         reinterpret_cast<char const*>(utf8_out_buf.data()));
     size_t total_units = 0;
-    bool truncated = false;
     size_t const dest_units =
         outConnectionString != nullptr
             ? static_cast<size_t>(outConnectionStringBufferLen)
             : 0;
-    StatusRecord wide_status =
-        WriteBoundedWideOutput(utf8_out_view, outConnectionString, dest_units,
-                               &total_units, &truncated);
+    StatusRecord wide_status = WriteBoundedWideOutput(
+        utf8_out_view, outConnectionString, dest_units, &total_units);
+    if (wide_status.ok() || wide_status.sql_state == SQLStates::k_01004()) {
+      SetClampedOdbcLength(total_units, outConnectionStringLen);
+    }
     if (!wide_status.ok()) {
-      return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
-          *conn_handle, wide_status);
-    }
-    if (outConnectionStringLen != nullptr) {
-      *outConnectionStringLen = static_cast<SQLSMALLINT>(std::min<size_t>(
-          total_units, std::numeric_limits<SQLSMALLINT>::max()));
-    }
-    if (truncated) {
       rc = google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
-          *conn_handle,
-          StatusRecord{SQLStates::k_01004(), "String data, right truncated"});
+          *conn_handle, wide_status);
     }
   }
 
@@ -506,11 +477,11 @@ SQLRETURN SQL_API SQLBrowseConnectW(SQLHDBC connectionHandle,
   }
   ConnectionHandle* conn_handle = *handle_result;
 
-  if ((inConnectionStringLen < 0 && inConnectionStringLen != SQL_NTS) ||
-      outConnectionStringBufferLen < 0) {
+  auto validation_status = ValidateConnectionStringBuffers(
+      inConnectionStringLen, outConnectionStringBufferLen);
+  if (!validation_status.ok()) {
     return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
-        *conn_handle,
-        StatusRecord{SQLStates::k_HY090(), "Invalid string or buffer length"});
+        *conn_handle, validation_status);
   }
 
   // Handle Unicode conversion of input parameters.
@@ -539,26 +510,21 @@ SQLRETURN SQL_API SQLBrowseConnectW(SQLHDBC connectionHandle,
     std::string_view utf8_out_view(
         reinterpret_cast<char const*>(utf8_out_buf.data()));
     size_t total_units = 0;
-    bool truncated = false;
     size_t const dest_units =
         outConnectionString != nullptr
             ? static_cast<size_t>(outConnectionStringBufferLen)
             : 0;
-    StatusRecord wide_status =
-        WriteBoundedWideOutput(utf8_out_view, outConnectionString, dest_units,
-                               &total_units, &truncated);
-    if (!wide_status.ok()) {
+    StatusRecord wide_status = WriteBoundedWideOutput(
+        utf8_out_view, outConnectionString, dest_units, &total_units);
+    if (wide_status.ok() || wide_status.sql_state == SQLStates::k_01004()) {
+      SetClampedOdbcLength(total_units, outConnectionStringLen);
+    }
+    if (wide_status.sql_state == SQLStates::k_01004()) {
+      conn_handle->GetDiagnostics().AddStatusRecord(wide_status);
+      rc = SQL_NEED_DATA;
+    } else if (!wide_status.ok()) {
       return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
           *conn_handle, wide_status);
-    }
-    if (outConnectionStringLen != nullptr) {
-      *outConnectionStringLen = static_cast<SQLSMALLINT>(std::min<size_t>(
-          total_units, std::numeric_limits<SQLSMALLINT>::max()));
-    }
-    if (truncated) {
-      conn_handle->GetDiagnostics().AddStatusRecord(
-          StatusRecord{SQLStates::k_01004(), "String data, right truncated"});
-      rc = SQL_NEED_DATA;
     }
   }
 
@@ -625,9 +591,9 @@ SQLRETURN SQL_API SQLConnectW(SQLHDBC connectionHandle, SQLWCHAR* serverName,
   }
   ConnectionHandle* conn_handle = *handle_result;
 
-  if ((serverNameLen < 0 && serverNameLen != SQL_NTS) ||
-      (userNameLen < 0 && userNameLen != SQL_NTS) ||
-      (authStringLen < 0 && authStringLen != SQL_NTS)) {
+  if (!ValidateInputStringLength(serverNameLen).ok() ||
+      !ValidateInputStringLength(userNameLen).ok() ||
+      !ValidateInputStringLength(authStringLen).ok()) {
     return google::cloud::odbc_bq_driver::SQLConnectInternal(
         connectionHandle, nullptr, serverNameLen, nullptr, userNameLen, nullptr,
         authStringLen);
@@ -992,14 +958,6 @@ SQLRETURN SQL_API SQLGetConnectAttrW(SQLHDBC connectionHandle,
         connectionHandle, attribute, value, valueBufferLen, valueStringLen);
   }
 
-  // Probe length and validate handle/attribute/connection state first.
-  SQLINTEGER internal_str_len = 0;
-  SQLRETURN rc = ::google::cloud::odbc_bq_driver::SQLGetConnectAttrInternal(
-      connectionHandle, attribute, nullptr, 0, &internal_str_len);
-  if (!SQL_SUCCEEDED(rc)) {
-    return rc;
-  }
-
   StatusRecordOr<ConnectionHandle*> handle_result =
       google::cloud::odbc_bq_driver::ValidateConnectionHandle(connectionHandle,
                                                               false);
@@ -1012,6 +970,14 @@ SQLRETURN SQL_API SQLGetConnectAttrW(SQLHDBC connectionHandle,
     return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
         *conn_handle,
         StatusRecord{SQLStates::k_HY090(), "Buffer length is negative"});
+  }
+
+  // Probe length and validate attribute/connection state first.
+  SQLINTEGER internal_str_len = 0;
+  SQLRETURN rc = ::google::cloud::odbc_bq_driver::SQLGetConnectAttrInternal(
+      connectionHandle, attribute, nullptr, 0, &internal_str_len);
+  if (!SQL_SUCCEEDED(rc)) {
+    return rc;
   }
 
   std::vector<SQLCHAR> utf8_buf(static_cast<size_t>(internal_str_len) + 1, 0);
@@ -1028,28 +994,13 @@ SQLRETURN SQL_API SQLGetConnectAttrW(SQLHDBC connectionHandle,
   size_t const dest_units =
       value != nullptr ? static_cast<size_t>(valueBufferLen) / wire_sz : 0;
   size_t total_units = 0;
-  bool truncated = false;
-  StatusRecord wide_status = WriteBoundedWideOutput(
-      utf8_view, value, dest_units, &total_units, &truncated);
-  if (!wide_status.ok()) {
-    return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
-        *conn_handle, wide_status);
+  StatusRecord wide_status =
+      WriteBoundedWideOutput(utf8_view, value, dest_units, &total_units);
+  if (wide_status.ok() || wide_status.sql_state == SQLStates::k_01004()) {
+    SetClampedOdbcLength(total_units * wire_sz, valueStringLen);
   }
-
-  if (valueStringLen != nullptr) {
-    size_t const total_bytes = total_units * wire_sz;
-    *valueStringLen = static_cast<SQLINTEGER>(std::min<size_t>(
-        total_bytes,
-        static_cast<size_t>(std::numeric_limits<SQLINTEGER>::max())));
-  }
-
-  if (truncated) {
-    return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
-        *conn_handle,
-        StatusRecord{SQLStates::k_01004(), "String data, right truncated"});
-  }
-
-  return SQL_SUCCESS;
+  return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(*conn_handle,
+                                                                  wide_status);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////

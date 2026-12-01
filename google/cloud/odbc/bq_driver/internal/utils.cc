@@ -1315,11 +1315,35 @@ StatusRecord ValidateTableParameters(const SQLCHAR* catalog_name,
   return StatusRecord::Ok();
 }
 
+StatusRecord ValidateInputStringLength(SQLSMALLINT str_len,
+                                       std::string_view err_msg) {
+  if (str_len < 0 && str_len != SQL_NTS) {
+    return StatusRecord{SQLStates::k_HY090(), std::string(err_msg)};
+  }
+  return StatusRecord::Ok();
+}
+
+StatusRecord ValidateConnectionStringBuffers(SQLSMALLINT in_conn_str_len,
+                                             SQLSMALLINT out_conn_str_buflen) {
+  auto in_status = ValidateInputStringLength(in_conn_str_len);
+  if (!in_status.ok()) {
+    return in_status;
+  }
+  if (out_conn_str_buflen < 0) {
+    return StatusRecord{SQLStates::k_HY090(),
+                        "Invalid string or buffer length"};
+  }
+  return StatusRecord::Ok();
+}
+
 StatusRecord PopulateOutputConnectionString(SQLCHAR* out_conn_str,
                                             SQLSMALLINT out_conn_str_buflen,
                                             SQLSMALLINT* out_conn_str_len,
                                             std::string& conn_string,
                                             bool is_conn_str_empty) {
+  // Per ODBC spec, BufferLength < 0 is HY090; BufferLength == 0 is allowed
+  // (either with a NULL output buffer or as a length probe that writes 0 bytes
+  // and reports truncation via 01004).
   if (out_conn_str_buflen < 0) {
     LOG(ERROR)
         << "PopulateOutputConnectionString:: Invalid output buffer length: "
@@ -1327,38 +1351,40 @@ StatusRecord PopulateOutputConnectionString(SQLCHAR* out_conn_str,
     return StatusRecord{SQLStates::k_HY090(),
                         "Invalid string or buffer length"};
   }
-  if (is_conn_str_empty) {
-    if (conn_string.empty()) {
-      LOG(ERROR)
-          << "PopulateOutputConnectionString:: Invalid Connection String";
-      return StatusRecord{SQLStates::k_HY000(), "Invalid Connection String"};
-    }
+  if (out_conn_str == nullptr && out_conn_str_len == nullptr) {
+    return StatusRecord::Ok();
+  }
+  if (is_conn_str_empty && conn_string.empty()) {
+    LOG(ERROR) << "PopulateOutputConnectionString:: Invalid Connection String";
+    return StatusRecord{SQLStates::k_HY000(), "Invalid Connection String"};
   }
 
+  // ODBC connection strings returned by SQLDriverConnect/SQLBrowseConnect are
+  // semicolon-delimited attribute lists; ensure a trailing ';' when non-empty
+  // so callers receive a consistently terminated string.
   std::string out_tmp_str = conn_string;
   if (!out_tmp_str.empty() && out_tmp_str.back() != ';') {
     out_tmp_str.append(";");
   }
 
   size_t const out_str_len = out_tmp_str.length();
-  if (out_conn_str_len != nullptr) {
-    *out_conn_str_len = static_cast<SQLSMALLINT>(
-        std::min<size_t>(out_str_len, std::numeric_limits<SQLSMALLINT>::max()));
-  }
+  SetClampedOdbcLength(out_str_len, out_conn_str_len);
 
-  if (out_conn_str == nullptr || out_conn_str_buflen == 0) {
-    LOG(ERROR)
-        << "PopulateOutputConnectionString:: String data, right truncated";
-    return StatusRecord{SQLStates::k_01004(), "String data, right truncated"};
+  // Per ODBC spec, when OutConnectionString is NULL, still report the required
+  // length in *out_conn_str_len and succeed without writing.
+  if (out_conn_str == nullptr) {
+    return StatusRecord::Ok();
   }
 
   auto const max_buf_len = static_cast<size_t>(out_conn_str_buflen);
   if (out_str_len >= max_buf_len) {
-    size_t const copy_len = max_buf_len - 1;
-    if (copy_len > 0) {
-      std::memcpy(out_conn_str, out_tmp_str.data(), copy_len);
+    if (max_buf_len > 0) {
+      size_t const copy_len = max_buf_len - 1;
+      if (copy_len > 0) {
+        std::memcpy(out_conn_str, out_tmp_str.data(), copy_len);
+      }
+      out_conn_str[copy_len] = '\0';
     }
-    out_conn_str[copy_len] = '\0';
     LOG(ERROR)
         << "PopulateOutputConnectionString:: String data, right truncated";
     return StatusRecord{SQLStates::k_01004(), "String data, right truncated"};

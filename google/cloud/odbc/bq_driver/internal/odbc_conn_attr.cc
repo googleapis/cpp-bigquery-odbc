@@ -120,6 +120,11 @@ ConnectionAttr::ConnectionAttr() {
          (SQLPOINTER)SQL_TXN_READ_COMMITTED,
          (SQLPOINTER)SQL_TXN_REPEATABLE_READ,
          (SQLPOINTER)SQL_TXN_SERIALIZABLE}}}};
+  supported_connection_string_defaults_ = {
+      {SQL_ATTR_CURRENT_CATALOG, ""},
+      {SQL_ATTR_TRANSLATE_LIB, ""},
+      {SQL_ATTR_TRACEFILE, ""},
+  };
 }
 // NOLINTEND
 
@@ -171,6 +176,15 @@ SQLPOINTER ConnectionAttr::GetAttributeDefaultValue(SQLINTEGER attribute) {
   }
   auto attr_items = supported_connection_attributes_.find(attribute);
   return std::get<3>(attr_items->second);
+}
+
+std::string_view ConnectionAttr::GetAttributeDefaultStringValue(
+    SQLINTEGER attribute) const {
+  auto it = supported_connection_string_defaults_.find(attribute);
+  if (it == supported_connection_string_defaults_.end()) {
+    return "";
+  }
+  return it->second;
 }
 
 ConnectionValueType ConnectionAttr::GetAttributeValueType(
