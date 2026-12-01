@@ -244,4 +244,17 @@ TEST(ConnectionAttributeTest, GetResetConnectionPossibleValues) {
   EXPECT_EQ(values[0], reinterpret_cast<SQLPOINTER>(SQL_RESET_CONNECTION_YES));
 }
 
+TEST(ConnectionAttributeTest, GetAttributeDefaultStringValue) {
+  ConnectionAttr conn_attr;
+
+  EXPECT_EQ(conn_attr.GetAttributeDefaultStringValue(SQL_ATTR_CURRENT_CATALOG),
+            "");
+  EXPECT_EQ(conn_attr.GetAttributeDefaultStringValue(SQL_ATTR_TRANSLATE_LIB),
+            "");
+  EXPECT_EQ(conn_attr.GetAttributeDefaultStringValue(SQL_ATTR_TRACEFILE), "");
+  EXPECT_EQ(conn_attr.GetAttributeDefaultStringValue(SQL_ATTR_ACCESS_MODE), "");
+  EXPECT_EQ(conn_attr.GetAttributeDefaultStringValue(SQL_ATTR_ODBC_CURSORS),
+            "");
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal

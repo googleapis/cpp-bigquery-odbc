@@ -356,13 +356,28 @@ odbc_internal::StatusRecord ConnectionHandle::GetAttribute(
     return status_record;
   }
   // 3) Get attribute value
+  ConnectionValueType const value_type =
+      conn_attr.GetAttributeValueType(attribute);
+  if (value_type == ConnectionValueType::kSqlChr) {
+    auto it = attribute_str_values_.find(attribute);
+    std::string_view src;
+    if (it != attribute_str_values_.end()) {
+      src = it->second;
+    } else if (attribute == SQL_ATTR_CURRENT_CATALOG) {
+      src = dsn_.catalog;
+    } else {
+      src = conn_attr.GetAttributeDefaultStringValue(attribute);
+    }
+    return StringValueToOutputBufferResponse(src, value, buf_len, str_len);
+  }
+
   bool attrib_val_found =
       attribute_values_.find(attribute) != attribute_values_.end();
   SQLPOINTER default_value = conn_attr.GetAttributeDefaultValue(attribute);
   SQLPOINTER attr_val =
       (attrib_val_found ? attribute_values_[attribute] : default_value);
   SQLRETURN rc;
-  switch (conn_attr.GetAttributeValueType(attribute)) {
+  switch (value_type) {
     case ConnectionValueType::kSqlInt:
     case ConnectionValueType::kSqlIntBitmask: {
       rc = IntValueToOutputBufferResponse<SQLINTEGER>(
@@ -378,18 +393,6 @@ odbc_internal::StatusRecord ConnectionHandle::GetAttribute(
       rc = IntValueToOutputBufferResponse<SQLULEN>(
           reinterpret_cast<size_t>(attr_val), value, str_len);
       break;
-    }
-    case ConnectionValueType::kSqlChr: {
-      std::string_view src;
-      auto it = attribute_str_values_.find(attribute);
-      if (it != attribute_str_values_.end()) {
-        src = it->second;
-      } else if (attribute == SQL_ATTR_CURRENT_CATALOG) {
-        src = dsn_.catalog;
-      } else if (default_value != nullptr) {
-        src = reinterpret_cast<char const*>(default_value);
-      }
-      return StringValueToOutputBufferResponse(src, value, buf_len, str_len);
     }
     default: {
       err_msg.append("Invalid attribute value type.");
