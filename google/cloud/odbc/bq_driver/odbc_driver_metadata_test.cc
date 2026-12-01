@@ -14,15 +14,21 @@
 
 #include "google/cloud/odbc/bq_driver/odbc_driver_metadata.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_handle.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_desc_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_env_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_fns.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_sql_info.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/status_utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <array>
+#include <cstddef>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -1119,6 +1125,165 @@ TEST(SQLProcedureColumnsInternal, FailureCatalognameissearchpattern) {
   StatusRecord status_record = GetLastStatusRecord(handle);
   EXPECT_EQ(status_record.sql_state, SQLStates::k_HY090());
   EXPECT_EQ(status_record.message, "Catalog name cannot be a search pattern");
+}
+
+TEST(SQLTablePrivileges, InvalidStatementHandleReturnsInvalidHandle) {
+  EXPECT_EQ(SQL_INVALID_HANDLE, SQLTablePrivilegesInternal(
+                                    nullptr, kSqlCatalog, SQL_NTS, kSqlDataset,
+                                    SQL_NTS, kSqlPKTable, SQL_NTS));
+  EXPECT_EQ(
+      SQL_INVALID_HANDLE,
+      SQLTablePrivilegesWInternal(nullptr, nullptr, 0, nullptr, 0, nullptr, 0));
+
+  EnvironmentHandle wrong_handle;
+  EXPECT_EQ(SQL_INVALID_HANDLE,
+            SQLTablePrivilegesInternal(&wrong_handle, nullptr, 0, nullptr, 0,
+                                       nullptr, 0));
+}
+
+TEST(SQLTablePrivileges, NullConnectionHandleReturnsHY013) {
+  StatementHandle handle;
+  EXPECT_EQ(SQL_ERROR, SQLTablePrivilegesInternal(&handle, kSqlCatalog, SQL_NTS,
+                                                  kSqlDataset, SQL_NTS,
+                                                  kSqlPKTable, SQL_NTS));
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY013());
+
+  EXPECT_EQ(SQL_ERROR, SQLTablePrivilegesWInternal(&handle, nullptr, 0, nullptr,
+                                                   0, nullptr, 0));
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY013());
+}
+
+TEST(SQLTablePrivileges, SuccessPopulatesEmptyResultSetAndIrd) {
+  using ::google::cloud::odbc_bq_driver_internal::DescriptorHandle;
+  using ::google::cloud::odbc_bq_driver_internal::DescriptorRecord;
+  using ::google::cloud::odbc_bq_driver_internal::DescriptorType;
+  using ::google::cloud::odbc_bq_driver_internal::WireWcharSize;
+
+  ConnectionHandle conn_handle = CreateConnectionHandle(true);
+  DescriptorHandle ard(DescriptorType::kARD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle apd(DescriptorType::kAPD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ird(DescriptorType::kIRD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ipd(DescriptorType::kIPD, SQL_DESC_ALLOC_AUTO);
+  StatementHandle handle(&conn_handle, {ard, apd, ird, ipd});
+  // Seed a stale IRD column beyond index 7 to verify cleanup.
+  DescriptorRecord stale_rec;
+  handle.GetDescriptorHandle(DescriptorType::kIRD)
+      .BindNewDescriptorRecord(10, stale_rec);
+
+  ASSERT_EQ(SQL_SUCCESS, SQLTablePrivilegesInternal(
+                             &handle, kSqlCatalog, SQL_NTS, kSqlDataset,
+                             SQL_NTS, kSqlPKTable, SQL_NTS));
+  EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementExecutedWithRs);
+  EXPECT_TRUE(handle.IsCursorOpen());
+  EXPECT_TRUE(handle.GetResultSet().rows.empty());
+  EXPECT_EQ(handle.GetResultSet().row_schema.size(), 7U);
+
+  std::array<char const*, 7> constexpr kColNames = {
+      "TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME",  "GRANTOR",
+      "GRANTEE",   "PRIVILEGE",   "IS_GRANTABLE"};
+  std::array<SQLULEN, 7> constexpr kColLengths = {128,  1024, 1024, 1024,
+                                                  1024, 32,   3};
+  std::array<SQLSMALLINT, 7> constexpr kColNullables = {
+      SQL_NULLABLE, SQL_NULLABLE, SQL_NO_NULLS, SQL_NULLABLE,
+      SQL_NO_NULLS, SQL_NO_NULLS, SQL_NULLABLE};
+
+  DescriptorHandle& out_ird = handle.GetDescriptorHandle(DescriptorType::kIRD);
+  ASSERT_EQ(out_ird.GetDescriptorRecords().size(), 7U);
+  for (std::size_t i = 0; i < kColNames.size(); ++i) {
+    int const col_num = static_cast<int>(i + 1);
+    ASSERT_TRUE(out_ird.HasDescriptorRecord(col_num));
+    auto const& rec = out_ird.GetDescriptorRecord(col_num);
+    EXPECT_EQ(rec.name, kColNames[i]);
+    EXPECT_EQ(rec.concise_type, SQL_WVARCHAR);
+    EXPECT_EQ(rec.type_name, "WVARCHAR");
+    EXPECT_EQ(rec.length, kColLengths[i]);
+    EXPECT_EQ(rec.precision, static_cast<SQLSMALLINT>(kColLengths[i]));
+    EXPECT_EQ(rec.scale, 0);
+    EXPECT_EQ(rec.nullable, kColNullables[i]);
+    EXPECT_EQ(rec.octet_length,
+              static_cast<SQLLEN>(kColLengths[i] * WireWcharSize()));
+  }
+
+  // Calling again while cursor is open returns 24000 without closing cursor.
+  EXPECT_EQ(SQL_ERROR, SQLTablePrivilegesInternal(&handle, nullptr, 0, nullptr,
+                                                  0, nullptr, 0));
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_24000());
+  EXPECT_TRUE(handle.IsCursorOpen());
+}
+
+TEST(SQLTablePrivileges, ValidationErrorsAndUnicodePropagation) {
+  using ::google::cloud::odbc_bq_driver_internal::DescriptorHandle;
+  using ::google::cloud::odbc_bq_driver_internal::DescriptorType;
+  using ::google::cloud::odbc_bq_driver_internal::kMaxCatalogNameLen;
+  using ::google::cloud::odbc_bq_driver_internal::kMaxSchemaNameLen;
+  using ::google::cloud::odbc_bq_driver_internal::kMaxTableNameLen;
+
+  ConnectionHandle conn_handle = CreateConnectionHandle(true);
+  DescriptorHandle ard(DescriptorType::kARD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle apd(DescriptorType::kAPD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ird(DescriptorType::kIRD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ipd(DescriptorType::kIPD, SQL_DESC_ALLOC_AUTO);
+  StatementHandle handle(&conn_handle, {ard, apd, ird, ipd});
+
+  // Negative length -> HY090.
+  EXPECT_EQ(SQL_ERROR,
+            SQLTablePrivilegesInternal(&handle, kSqlCatalog, -7, kSqlDataset,
+                                       SQL_NTS, kSqlPKTable, SQL_NTS));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+  EXPECT_FALSE(handle.IsCursorOpen());
+
+  // Max identifier length overflow -> HY090.
+  std::string const over_catalog(kMaxCatalogNameLen + 1, 'a');
+  EXPECT_EQ(SQL_ERROR, SQLTablePrivilegesInternal(
+                           &handle, ToSqlChar(over_catalog.c_str()), SQL_NTS,
+                           kSqlDataset, SQL_NTS, kSqlPKTable, SQL_NTS));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  std::string const over_schema(kMaxSchemaNameLen + 1, 'b');
+  EXPECT_EQ(SQL_ERROR,
+            SQLTablePrivilegesInternal(&handle, kSqlCatalog, SQL_NTS,
+                                       ToSqlChar(over_schema.c_str()), SQL_NTS,
+                                       kSqlPKTable, SQL_NTS));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  std::string const over_table(kMaxTableNameLen + 1, 'c');
+  EXPECT_EQ(SQL_ERROR, SQLTablePrivilegesInternal(
+                           &handle, kSqlCatalog, SQL_NTS, kSqlDataset, SQL_NTS,
+                           ToSqlChar(over_table.c_str()), SQL_NTS));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  // Null arguments under SQL_ATTR_METADATA_ID == SQL_TRUE -> HY009.
+  ASSERT_TRUE(handle.SetAttribute(SQL_ATTR_METADATA_ID, SQL_TRUE).ok());
+  EXPECT_EQ(SQL_ERROR,
+            SQLTablePrivilegesInternal(&handle, nullptr, 0, kSqlDataset,
+                                       SQL_NTS, kSqlPKTable, SQL_NTS));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY009());
+
+  // Unicode variant validates in SQLWCHAR units and propagates diagnostics.
+  auto const marker = static_cast<SQLWCHAR>('x');
+  EXPECT_EQ(SQL_ERROR, SQLTablePrivilegesWInternal(&handle, nullptr, 0, &marker,
+                                                   0, &marker, 0));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY009());
+
+  EXPECT_EQ(SQL_ERROR, SQLTablePrivilegesWInternal(&handle, &marker, -7,
+                                                   &marker, 0, &marker, 0));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  std::vector<SQLWCHAR> cjk_table(500, static_cast<SQLWCHAR>(0x4E2D));
+  cjk_table.push_back(0);
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLTablePrivilegesWInternal(&handle, &marker, 0, &marker, 0,
+                                        cjk_table.data(), SQL_NTS));
+  EXPECT_TRUE(handle.IsCursorOpen());
+  EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementExecutedWithRs);
+
+  // Open cursor on Unicode variant -> 24000.
+  EXPECT_EQ(SQL_ERROR, SQLTablePrivilegesWInternal(&handle, &marker, 0, &marker,
+                                                   0, &marker, 0));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_24000());
 }
 
 }  // namespace google::cloud::odbc_bq_driver

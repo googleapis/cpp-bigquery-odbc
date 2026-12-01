@@ -2656,7 +2656,6 @@ TEST(CatalogTest, ANSI_SQLSpecialColumns_SQL_ROWVER) {
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
-#ifndef BQ_DRIVER_INTEGRATION_TESTS
 static std::vector<SQLWCHAR> AsSqlWChar(std::string const& value) {
   std::vector<SQLWCHAR> out;
   out.reserve(value.size() + 1);
@@ -2682,10 +2681,15 @@ static std::string GetStmtSqlState(SQLHSTMT hstmt) {
 }
 
 static void VerifyEmptyTablePrivilegesResultSet(SQLHSTMT hstmt) {
+#ifndef BQ_DRIVER_INTEGRATION_TESTS
+  SQLSMALLINT const table_name_nullable = SQL_NULLABLE;
+#else
+  SQLSMALLINT const table_name_nullable = SQL_NO_NULLS;
+#endif
   ExpectedColMetadata const expected[] = {
       {"TABLE_CAT", SQL_WVARCHAR, 128, 0, SQL_NULLABLE},
       {"TABLE_SCHEM", SQL_WVARCHAR, 1024, 0, SQL_NULLABLE},
-      {"TABLE_NAME", SQL_WVARCHAR, 1024, 0, SQL_NULLABLE},
+      {"TABLE_NAME", SQL_WVARCHAR, 1024, 0, table_name_nullable},
       {"GRANTOR", SQL_WVARCHAR, 1024, 0, SQL_NULLABLE},
       {"GRANTEE", SQL_WVARCHAR, 1024, 0, SQL_NO_NULLS},
       {"PRIVILEGE", SQL_WVARCHAR, 32, 0, SQL_NO_NULLS},
@@ -3032,6 +3036,5 @@ TEST(CatalogTest, SQLTablePrivileges_InvalidLength_ReturnsHY090) {
 
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
-#endif
 
 }  // namespace google::cloud::odbc_tests
