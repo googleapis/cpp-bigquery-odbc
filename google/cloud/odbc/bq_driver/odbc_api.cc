@@ -3411,30 +3411,24 @@ SQLRETURN SQL_API SQLTablePrivileges(
     SQLHSTMT statementHandle, SQLCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLCHAR* tableName,
     SQLSMALLINT tableNameLen) {
-  SQLRETURN rc = SQL_SUCCESS;
+  InitializeTracing("SQLTablePrivileges");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
     HandleLockError(SQL_HANDLE_STMT, statementHandle, "SQLTablePrivileges");
     return SQL_ERROR;
   }
-  // Call to Trace function entry in odbc_trace.h if tracing is enabled.
 
-  // Call to common internal function for SQLTablePrivileges and
-  // SQLTablePrivilegesW in odbc_driver_metadata.h.
-
-  // Call to Trace function exit in odbc_trace.h if tracing is enabled.
-
-  return rc;
+  return google::cloud::odbc_bq_driver::SQLTablePrivilegesInternal(
+      statementHandle, catalogName, catalogNameLen, schemaName, schemaNameLen,
+      tableName, tableNameLen);
 }
 ////////////////////////////////////////
 // Unicode version of SQLTablePrivileges.
 ////////////////////////////////////////
-// TODO(b/361047481): Add Integration Testcase for Unicode Support.
 SQLRETURN SQL_API SQLTablePrivilegesW(
     SQLHSTMT statementHandle, SQLWCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLWCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLWCHAR* tableName,
     SQLSMALLINT tableNameLen) {
-  SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLTablePrivilegesW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -3442,48 +3436,9 @@ SQLRETURN SQL_API SQLTablePrivilegesW(
     return SQL_ERROR;
   }
 
-  // Handle Unicode conversion of input parameters.
-  StatusRecordOr<std::string> utf8_catalog_name;
-  SQLCHAR* sqlchar_category_name = nullptr;
-  if (catalogName) {
-    utf8_catalog_name = BqConvertSQLWCHARToString(catalogName, catalogNameLen);
-    if (!utf8_catalog_name) {
-      return utf8_catalog_name.GetCalculatedReturnCode();
-    }
-    sqlchar_category_name = ToSqlChar(utf8_catalog_name->data());
-    if (catalogNameLen && catalogNameLen != SQL_NTS)
-      catalogNameLen = utf8_catalog_name->length();
-  }
-
-  StatusRecordOr<std::string> utf8_schema_name;
-  SQLCHAR* sqlchar_schema_name = nullptr;
-  if (schemaName) {
-    utf8_schema_name = BqConvertSQLWCHARToString(schemaName, schemaNameLen);
-    if (!utf8_schema_name) {
-      return utf8_schema_name.GetCalculatedReturnCode();
-    }
-    sqlchar_schema_name = ToSqlChar(utf8_schema_name->data());
-    if (schemaNameLen && schemaNameLen != SQL_NTS)
-      schemaNameLen = utf8_schema_name->length();
-  }
-
-  StatusRecordOr<std::string> utf8_table_name;
-  SQLCHAR* sqlchar_table_name = nullptr;
-  if (tableName) {
-    utf8_table_name = BqConvertSQLWCHARToString(tableName, tableNameLen);
-    if (!utf8_table_name) {
-      return utf8_table_name.GetCalculatedReturnCode();
-    }
-    sqlchar_table_name = ToSqlChar(utf8_table_name->data());
-    if (tableNameLen && tableNameLen != SQL_NTS)
-      tableNameLen = utf8_table_name->length();
-  }
-
-  // Call to common internal function for SQLTablePrivileges and
-  // SQLTablePrivilegesW in odbc_driver_metadata.h.
-  // Handle Unicode conversion of output parameters.
-
-  return rc;
+  return google::cloud::odbc_bq_driver::SQLTablePrivilegesWInternal(
+      statementHandle, catalogName, catalogNameLen, schemaName, schemaNameLen,
+      tableName, tableNameLen);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
