@@ -18,6 +18,7 @@
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include <map>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -48,6 +49,8 @@ class ConnectionAttr {
   ConnectionValueType GetAttributeValueType(SQLINTEGER attribute);
   std::vector<SQLPOINTER> GetAttributePossibleValues(SQLINTEGER attribute);
   SQLPOINTER GetAttributeDefaultValue(SQLINTEGER attribute);
+  [[nodiscard]] std::string_view GetAttributeDefaultStringValue(
+      SQLINTEGER attribute) const;
 
  private:
   // stores the attribute metadata related to connection behavior,
@@ -61,6 +64,9 @@ class ConnectionAttr {
   std::map<SQLINTEGER, std::tuple<std::string, ConnectionValueType,
                                   std::vector<SQLPOINTER>>>
       supported_connection_attribute_values_;
+  // stores string defaults for kSqlChr attributes separately from SQLPOINTER
+  // defaults so string attributes never reinterpret_cast an opaque pointer.
+  std::map<SQLINTEGER, std::string_view> supported_connection_string_defaults_;
 };
 }  // namespace google::cloud::odbc_bq_driver_internal
 #endif  // CPP_BIGQUERY_ODBC_GOOGLE_CLOUD_ODBC_BQ_DRIVER_INTERNAL_ODBC_CONN_ATTR_H

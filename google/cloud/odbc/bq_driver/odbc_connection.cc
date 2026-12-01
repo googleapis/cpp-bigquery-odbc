@@ -22,8 +22,6 @@
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/internal/getenv.h"
-#include <algorithm>
-#include <limits>
 #ifdef _WIN32
 #include "google/cloud/odbc/bq_driver/internal/driver_form.h"
 #endif  // WIN32
@@ -33,6 +31,7 @@ namespace google::cloud::odbc_bq_driver {
 
 using google::cloud::odbc_bigquery_client_interface::OauthMechanism;
 using google::cloud::odbc_bq_driver_internal::Authentication;
+using google::cloud::odbc_bq_driver_internal::BoundedCharLength;
 using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
 using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::Dsn;
@@ -47,6 +46,8 @@ using google::cloud::odbc_bq_driver_internal::Section;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using google::cloud::odbc_bq_driver_internal::UpdateTraceOption;
 using google::cloud::odbc_bq_driver_internal::ValidateAllowedAttributes;
+using google::cloud::odbc_bq_driver_internal::ValidateConnectionStringBuffers;
+using google::cloud::odbc_bq_driver_internal::ValidateInputStringLength;
 using google::cloud::odbc_internal::SQLStates;
 using google::cloud::odbc_internal::StatusRecord;
 using google::cloud::odbc_internal::StatusRecordOr;
@@ -64,21 +65,8 @@ std::string InputArgToString(SQLCHAR const* str, SQLSMALLINT len) {
   if (len == SQL_NTS) {
     return std::string(cstr);
   }
-  auto const max_len = static_cast<size_t>(len);
-  size_t actual_len = 0;
-  while (actual_len < max_len && cstr[actual_len] != '\0') {
-    ++actual_len;
-  }
-  return std::string(cstr, actual_len);
-}
-
-SQLSMALLINT FormattedOutputConnectionStringLen(std::string const& conn_string) {
-  size_t len = conn_string.length();
-  if (len > 0 && conn_string.back() != ';') {
-    ++len;
-  }
-  return static_cast<SQLSMALLINT>(
-      std::min<size_t>(len, std::numeric_limits<SQLSMALLINT>::max()));
+  return std::string(cstr,
+                     BoundedCharLength<char>(cstr, static_cast<size_t>(len)));
 }
 }  // namespace
 
@@ -246,22 +234,19 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
   handle_ref->SetUp(dsn_section, form.GetDSN());
   Authentication auth = CreateAuth(handle_ref->GetDsn());
   auto status = handle_ref->Connect(auth);
-
-  if (status.ok()) {
-    if (out_conn_str != nullptr) {
-      auto status_record = PopulateOutputConnectionString(
-          out_conn_str, out_conn_str_buflen, out_conn_str_len, conn_string);
-      if (!status_record.ok()) {
-        LOG(ERROR) << "HandleDriverPrompt::PopulateOutputConnectionString:: "
-                   << status_record.message;
-        return LogAndReturnCode(*handle_ref, status_record);
-      }
-    } else if (out_conn_str_len != nullptr) {
-      *out_conn_str_len = FormattedOutputConnectionStringLen(conn_string);
-    }
+  if (!status.ok()) {
+    LOG(ERROR) << "HandleDriverPrompt:: " << status.message << "\n";
+    return LogAndReturnCode(*handle_ref, status);
   }
-  LOG(ERROR) << "HandleDriverPrompt:: " << status.message << "\n";
-  return LogAndReturnCode(*handle_ref, status);
+
+  auto status_record = PopulateOutputConnectionString(
+      out_conn_str, out_conn_str_buflen, out_conn_str_len, conn_string);
+  if (!status_record.ok()) {
+    LOG(ERROR) << "HandleDriverPrompt::PopulateOutputConnectionString:: "
+               << status_record.message;
+    return LogAndReturnCode(*handle_ref, status_record);
+  }
+  return SQL_SUCCESS;
 }
 #endif  //_WIN32
 
@@ -301,17 +286,11 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
     return handle_result.GetCalculatedReturnCode();
   }
   auto* handle_ref = *handle_result;
-  if (in_conn_str_len < 0 && in_conn_str_len != SQL_NTS) {
-    auto status_record =
-        StatusRecord{SQLStates::k_HY090(), "Invalid string or buffer length"};
-    LOG(ERROR) << "SQLDriverConnect:: " << status_record.message;
-    return LogAndReturnCode(*handle_ref, status_record);
-  }
-  if (out_conn_str_buflen < 0) {
-    auto status_record =
-        StatusRecord{SQLStates::k_HY090(), "Invalid string or buffer length"};
-    LOG(ERROR) << "SQLDriverConnect:: " << status_record.message;
-    return LogAndReturnCode(*handle_ref, status_record);
+  auto validation_status =
+      ValidateConnectionStringBuffers(in_conn_str_len, out_conn_str_buflen);
+  if (!validation_status.ok()) {
+    LOG(ERROR) << "SQLDriverConnect:: " << validation_status.message;
+    return LogAndReturnCode(*handle_ref, validation_status);
   }
   std::string conn_string = InputArgToString(in_conn_str, in_conn_str_len);
 
@@ -382,22 +361,19 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
   handle_ref->SetUp(dsn_section, dsn_name);
   Authentication auth = CreateAuth(handle_ref->GetDsn());
   StatusRecord status = handle_ref->Connect(auth);
-
-  if (status.ok()) {
-    if (out_conn_str != nullptr) {
-      // Populate the output parameters as per the spec.
-      auto status_record = PopulateOutputConnectionString(
-          out_conn_str, out_conn_str_buflen, out_conn_str_len, conn_string);
-      if (!status_record.ok()) {
-        LOG(ERROR) << "SQLDriverConnect::PopulateOutputConnectionString:: "
-                   << status_record.message;
-        return LogAndReturnCode(*handle_ref, status_record);
-      }
-    } else if (out_conn_str_len != nullptr) {
-      *out_conn_str_len = FormattedOutputConnectionStringLen(conn_string);
-    }
+  if (!status.ok()) {
+    return LogAndReturnCode(*handle_ref, status);
   }
-  return LogAndReturnCode(*handle_ref, status);
+
+  // Populate the output parameters as per the spec.
+  auto status_record = PopulateOutputConnectionString(
+      out_conn_str, out_conn_str_buflen, out_conn_str_len, conn_string);
+  if (!status_record.ok()) {
+    LOG(ERROR) << "SQLDriverConnect::PopulateOutputConnectionString:: "
+               << status_record.message;
+    return LogAndReturnCode(*handle_ref, status_record);
+  }
+  return SQL_SUCCESS;
 }
 
 SQLRETURN SQLConnectInternal(SQLHDBC conn_handle, SQLCHAR* server_name,
@@ -413,23 +389,19 @@ SQLRETURN SQLConnectInternal(SQLHDBC conn_handle, SQLCHAR* server_name,
     return handle_result.GetCalculatedReturnCode();
   }
   auto& handle_ref = *(*handle_result);
-  if (server_name_len < 0 && server_name_len != SQL_NTS) {
-    auto status_record =
-        StatusRecord{SQLStates::k_HY090(), "Invalid server name length"};
-    LOG(ERROR) << "SQLConnect:: " << status_record.message;
-    return LogAndReturnCode(handle_ref, status_record);
-  }
-  if (user_name_len < 0 && user_name_len != SQL_NTS) {
-    auto status_record =
-        StatusRecord{SQLStates::k_HY090(), "Invalid user name length"};
-    LOG(ERROR) << "SQLConnect:: " << status_record.message;
-    return LogAndReturnCode(handle_ref, status_record);
-  }
-  if (auth_string_len < 0 && auth_string_len != SQL_NTS) {
-    auto status_record =
-        StatusRecord{SQLStates::k_HY090(), "Invalid auth string length"};
-    LOG(ERROR) << "SQLConnect:: " << status_record.message;
-    return LogAndReturnCode(handle_ref, status_record);
+  for (auto const& [len, msg] : {
+           std::pair<SQLSMALLINT, std::string_view>{
+               server_name_len, "Invalid server name length"},
+           std::pair<SQLSMALLINT, std::string_view>{user_name_len,
+                                                    "Invalid user name length"},
+           std::pair<SQLSMALLINT, std::string_view>{
+               auth_string_len, "Invalid auth string length"},
+       }) {
+    auto validation_status = ValidateInputStringLength(len, msg);
+    if (!validation_status.ok()) {
+      LOG(ERROR) << "SQLConnect:: " << validation_status.message;
+      return LogAndReturnCode(handle_ref, validation_status);
+    }
   }
 
   std::string dsn_name = InputArgToString(server_name, server_name_len);
@@ -596,17 +568,11 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
     return handle_result.GetCalculatedReturnCode();
   }
   auto* handle_ref = *handle_result;
-  if (in_conn_str_len < 0 && in_conn_str_len != SQL_NTS) {
-    auto status_record =
-        StatusRecord{SQLStates::k_HY090(), "Invalid string or buffer length"};
-    LOG(ERROR) << "SQLBrowseConnect:: " << status_record.message;
-    return LogAndReturnCode(*handle_ref, status_record);
-  }
-  if (out_conn_str_bufflen < 0) {
-    auto status_record =
-        StatusRecord{SQLStates::k_HY090(), "Invalid string or buffer length"};
-    LOG(ERROR) << "SQLBrowseConnect:: " << status_record.message;
-    return LogAndReturnCode(*handle_ref, status_record);
+  auto buf_validation_status =
+      ValidateConnectionStringBuffers(in_conn_str_len, out_conn_str_bufflen);
+  if (!buf_validation_status.ok()) {
+    LOG(ERROR) << "SQLBrowseConnect:: " << buf_validation_status.message;
+    return LogAndReturnCode(*handle_ref, buf_validation_status);
   }
 
   std::string conn_string = InputArgToString(in_conn_str, in_conn_str_len);
@@ -655,16 +621,12 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
   auto missing_att_str = GetMissingAttributesStr(handle_ref);
 
   if (missing_att_str) {
-    if (out_conn_str != nullptr) {
-      auto status_record = PopulateOutputConnectionString(
-          out_conn_str, out_conn_str_bufflen, out_conn_str_len,
-          *missing_att_str, false);
-      if (!status_record.ok()) {
-        LOG(ERROR) << "SQLBrowseConnect::PopulateOutputConnectionString:: "
-                   << status_record.message;
-      }
-    } else if (out_conn_str_len != nullptr) {
-      *out_conn_str_len = FormattedOutputConnectionStringLen(*missing_att_str);
+    auto status_record = PopulateOutputConnectionString(
+        out_conn_str, out_conn_str_bufflen, out_conn_str_len, *missing_att_str,
+        false);
+    if (!status_record.ok()) {
+      LOG(ERROR) << "SQLBrowseConnect::PopulateOutputConnectionString:: "
+                 << status_record.message;
     }
     return SQL_NEED_DATA;
   }
@@ -686,17 +648,13 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
                << ";";
 
     std::string constructed_str = str_stream.str();
-    if (out_conn_str != nullptr) {
-      auto status_record = PopulateOutputConnectionString(
-          out_conn_str, out_conn_str_bufflen, out_conn_str_len, constructed_str,
-          false);
-      if (!status_record.ok()) {
-        LOG(ERROR) << "SQLBrowseConnect::PopulateOutputConnectionString:: "
-                   << status_record.message;
-        return SQL_NEED_DATA;
-      }
-    } else if (out_conn_str_len != nullptr) {
-      *out_conn_str_len = FormattedOutputConnectionStringLen(constructed_str);
+    auto status_record = PopulateOutputConnectionString(
+        out_conn_str, out_conn_str_bufflen, out_conn_str_len, constructed_str,
+        false);
+    if (!status_record.ok()) {
+      LOG(ERROR) << "SQLBrowseConnect::PopulateOutputConnectionString:: "
+                 << status_record.message;
+      return SQL_NEED_DATA;
     }
   }
   return SQL_SUCCESS;
