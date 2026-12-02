@@ -815,19 +815,21 @@ LRESULT CALLBACK AdvanceOptions::AdvanceOptProc(HWND hwnd, UINT u_msg,
           if (HIWORD(w_param) == CBN_SELCHANGE) {
             HWND h_combo = GetDlgItem(hwnd, kIdcEncryptionKeyComboBox);
             HWND h_key_edit = GetDlgItem(hwnd, kIdcEncryptionKeyEdit);
-            char buffer[256] = {0};
-            int index = SendMessage(h_combo, CB_GETCURSEL, 0, 0);
+            auto const index =
+                static_cast<int>(SendMessage(h_combo, CB_GETCURSEL, 0, 0));
             if (index != CB_ERR) {
-              SendMessage(h_combo, CB_GETLBTEXT, index, (LPARAM)buffer);
-              if (strcmp(buffer, "Customer-managed encryption key") == 0) {
-                EnableWindow(h_key_edit, TRUE);
-              } else {
-                if (strcmp(buffer, "(Empty)") == 0) {
-                  // Clear the selection so combo shows no text
-                  SendMessage(h_combo, CB_SETCURSEL, (WPARAM)-1, 0);
+              if (auto selected = GetComboBoxItemText(h_combo, index)) {
+                if (*selected == "Customer-managed encryption key") {
+                  EnableWindow(h_key_edit, TRUE);
+                } else {
+                  if (*selected == "(Empty)") {
+                    // Clear the selection so combo shows no text
+                    SendMessage(h_combo, CB_SETCURSEL, static_cast<WPARAM>(-1),
+                                0);
+                  }
+                  SetWindowText(h_key_edit, "");
+                  EnableWindow(h_key_edit, FALSE);
                 }
-                SetWindowText(h_key_edit, "");
-                EnableWindow(h_key_edit, FALSE);
               }
             }
           }

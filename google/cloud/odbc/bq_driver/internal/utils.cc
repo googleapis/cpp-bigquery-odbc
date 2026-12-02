@@ -526,6 +526,45 @@ HWND CreateComboBox(HWND parent, int x, int y, int width, int height, int id) {
   return hwndCombo;
 }
 
+std::optional<std::string> GetComboBoxItemText(HWND h_combo, int index) {
+  if (h_combo == nullptr || index < 0) {
+    return std::nullopt;
+  }
+  LRESULT const len =
+      SendMessage(h_combo, CB_GETLBTEXTLEN, static_cast<WPARAM>(index), 0);
+  if (len == CB_ERR || len < 0) {
+    return std::nullopt;
+  }
+  auto const expected_len = static_cast<size_t>(len);
+  std::string text(expected_len + 1, '\0');
+  LRESULT const copied =
+      SendMessage(h_combo, CB_GETLBTEXT, static_cast<WPARAM>(index),
+                  reinterpret_cast<LPARAM>(text.data()));
+  if (copied == CB_ERR || copied < 0) {
+    return std::nullopt;
+  }
+  text.resize(std::min(static_cast<size_t>(copied), expected_len));
+  return text;
+}
+
+std::string GetWindowTextString(HWND hwnd) {
+  if (hwnd == nullptr) {
+    return {};
+  }
+  int const len = GetWindowTextLength(hwnd);
+  if (len <= 0 || len == std::numeric_limits<int>::max()) {
+    return {};
+  }
+  auto const expected_len = static_cast<size_t>(len);
+  std::string text(expected_len + 1, '\0');
+  int const copied = GetWindowText(hwnd, text.data(), len + 1);
+  if (copied <= 0) {
+    return {};
+  }
+  text.resize(std::min(static_cast<size_t>(copied), expected_len));
+  return text;
+}
+
 HWND CreateButton(HWND parent, char const* text, int x, int y, int width,
                   int height, int id) {
   HWND hButton = CreateWindowEx(

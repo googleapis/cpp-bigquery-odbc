@@ -42,6 +42,7 @@ extern HINSTANCE g_hDllInstance;
 #include <locale>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -344,6 +345,14 @@ HWND CreateLabel(HWND parent, char const* text, int x, int y, int width,
 HWND CreateEditBox(HWND parent, int x, int y, int width, int height, int id);
 
 HWND CreateComboBox(HWND parent, int x, int y, int width, int height, int id);
+
+// Reads the text of a combo box list item sized via CB_GETLBTEXTLEN.
+// Returns std::nullopt if the handle is null, index is invalid, or the read
+// fails.
+std::optional<std::string> GetComboBoxItemText(HWND h_combo, int index);
+
+// Reads window/control text sized dynamically via GetWindowTextLength.
+std::string GetWindowTextString(HWND hwnd);
 
 HWND CreateButton(HWND parent, char const* text, int x, int y, int width,
                   int height, int id);

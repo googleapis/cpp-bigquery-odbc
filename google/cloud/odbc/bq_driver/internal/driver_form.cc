@@ -908,17 +908,16 @@ void EvaluateFields(HWND hwnd) {
   char dsn_buffer[256] = {0};
   char key_buffer[256] = {0};
   char auth_buffer[256] = {0};
-  char catalog_buffer[256] = {0};
 
   GetWindowText(GetDlgItem(hwnd, kIdcDSNEdit), dsn_buffer, sizeof(dsn_buffer));
   GetWindowText(GetDlgItem(hwnd, kIdcKeyfileEdit), key_buffer,
                 sizeof(key_buffer));
   GetWindowText(GetDlgItem(hwnd, kIdcAuthBox), auth_buffer,
                 sizeof(auth_buffer));
-  GetWindowText(GetDlgItem(hwnd, kIdcCatlogBOX), catalog_buffer,
-                sizeof(catalog_buffer));
-  BOOL enable = dsn_buffer[0] != '\0' && auth_buffer[0] != '\0' &&
-                catalog_buffer[0] != '\0';
+  std::string const catalog_text =
+      GetWindowTextString(GetDlgItem(hwnd, kIdcCatlogBOX));
+  BOOL enable =
+      dsn_buffer[0] != '\0' && auth_buffer[0] != '\0' && !catalog_text.empty();
 
   bool is_adc = (strcmp(auth_buffer, "Application Default Credentials") == 0);
   if (strcmp(auth_buffer, "Service Authentication") == 0 ||
@@ -1111,12 +1110,12 @@ void CheckAuthentication(HWND hwnd) {
 
 void HandleSelectionChange(HWND hwnd, int control_id) {
   HWND h_control = GetDlgItem(hwnd, control_id);
-  int selected_index = SendMessage(h_control, CB_GETCURSEL, 0, 0);
+  auto const selected_index =
+      static_cast<int>(SendMessage(h_control, CB_GETCURSEL, 0, 0));
   if (selected_index != CB_ERR) {
-    char selected_value[256];
-    SendMessage(h_control, CB_GETLBTEXT, selected_index,
-                reinterpret_cast<LPARAM>(selected_value));
-    SetWindowText(h_control, selected_value);
+    if (auto selected_value = GetComboBoxItemText(h_control, selected_index)) {
+      SetWindowText(h_control, selected_value->c_str());
+    }
   }
   CheckAuthentication(hwnd);
   EvaluateFields(hwnd);
@@ -1325,15 +1324,8 @@ LRESULT CALLBACK DriverForm::WindowProc(HWND hwnd, UINT u_msg, WPARAM w_param,
             client_secret_.clear();
           }
 
-          HWND h_catalog_box = GetDlgItem(hwnd, kIdcCatlogBOX);
-          char catalog_buffer[256];
-          GetWindowText(h_catalog_box, catalog_buffer, sizeof(catalog_buffer));
-          catalog_ = catalog_buffer;
-
-          HWND h_dataset_box = GetDlgItem(hwnd, kIdcDatasetBOX);
-          char data_buffer[256];
-          GetWindowText(h_dataset_box, data_buffer, sizeof(data_buffer));
-          dataset_ = data_buffer;
+          catalog_ = GetWindowTextString(GetDlgItem(hwnd, kIdcCatlogBOX));
+          dataset_ = GetWindowTextString(GetDlgItem(hwnd, kIdcDatasetBOX));
 
           HWND h_encrypt_combo_box = GetDlgItem(hwnd, kIdcEncryptDataComboBox);
           char encrypt_buffer[256];
@@ -1380,13 +1372,10 @@ LRESULT CALLBACK DriverForm::WindowProc(HWND hwnd, UINT u_msg, WPARAM w_param,
           char auth_buffer[256];
           GetWindowText(h_auth_box, auth_buffer, sizeof(auth_buffer));
 
-          HWND h_catalog_box = GetDlgItem(hwnd, kIdcCatlogBOX);
-          char catalog_buffer[256];
-          GetWindowText(h_catalog_box, catalog_buffer, sizeof(catalog_buffer));
-
-          HWND h_dataset_box = GetDlgItem(hwnd, kIdcDatasetBOX);
-          char dataset_buffer[256];
-          GetWindowText(h_dataset_box, dataset_buffer, sizeof(dataset_buffer));
+          std::string const catalog_text =
+              GetWindowTextString(GetDlgItem(hwnd, kIdcCatlogBOX));
+          std::string const dataset_text =
+              GetWindowTextString(GetDlgItem(hwnd, kIdcDatasetBOX));
 
           HWND h_encrypt_combo_box = GetDlgItem(hwnd, kIdcEncryptDataComboBox);
           char encrypt_buffer[256];
@@ -1416,9 +1405,10 @@ LRESULT CALLBACK DriverForm::WindowProc(HWND hwnd, UINT u_msg, WPARAM w_param,
           DriverForm driver_form;
 
           auto attributes_map = BuildTestConnectionAttributes(
-              key_buffer, auth_buffer, catalog_buffer, dataset_buffer,
-              encrypt_buffer, min_tls_buffer, trusted_cert_buffer,
-              use_trusted_store, description_buffer, proxy_form, adv_form);
+              key_buffer, auth_buffer, catalog_text.c_str(),
+              dataset_text.c_str(), encrypt_buffer, min_tls_buffer,
+              trusted_cert_buffer, use_trusted_store, description_buffer,
+              proxy_form, adv_form);
 
           char refresh_token_buffer[4096] = {0};
           char client_id_buffer[256] = {0};
@@ -1544,10 +1534,9 @@ LRESULT CALLBACK DriverForm::WindowProc(HWND hwnd, UINT u_msg, WPARAM w_param,
                 }
                 g_suppress_dropdown = false;
               } else if (LOWORD(w_param) == kIdcDatasetBOX) {
-                char catalog_buffer[256] = {};
-                RetrieveFieldText(hwnd, kIdcCatlogBOX, catalog_buffer,
-                                  sizeof(catalog_buffer));
-                if (catalog_buffer[0] == '\0') {
+                std::string const catalog_text =
+                    GetWindowTextString(GetDlgItem(hwnd, kIdcCatlogBOX));
+                if (catalog_text.empty()) {
                   MessageBox(hwnd, "Please choose a Project first.",
                              "Missing Project", MB_OK | MB_ICONWARNING);
                   HWND h_dataset = GetDlgItem(hwnd, kIdcDatasetBOX);
@@ -1557,9 +1546,9 @@ LRESULT CALLBACK DriverForm::WindowProc(HWND hwnd, UINT u_msg, WPARAM w_param,
 
                   break;
                 }
-                auto status =
-                    HandleDropdown(hwnd, kIdcDatasetBOX, "DefaultDataset",
-                                   key_buffer, auth_buffer, catalog_buffer);
+                auto status = HandleDropdown(hwnd, kIdcDatasetBOX,
+                                             "DefaultDataset", key_buffer,
+                                             auth_buffer, catalog_text.c_str());
                 g_suppress_dropdown = !status.ok();
                 if (!status.ok()) {
                   MessageBox(hwnd, status.message.c_str(), "Error",
