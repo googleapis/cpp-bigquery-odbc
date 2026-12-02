@@ -15,69 +15,187 @@ if (-not $RemoveDSNs) {
     exit 0
 }
 
+function Test-ValidDsnName {
+    param (
+        [AllowEmptyString()]
+        [AllowNull()]
+        [string]$DsnName
+    )
+    if ([string]::IsNullOrWhiteSpace($DsnName)) {
+        return $false
+    }
+    if ($DsnName.Trim() -match '^\.+$') {
+        return $false
+    }
+    if ($DsnName -eq 'ODBC Data Sources') {
+        return $false
+    }
+    # Reject path separators, wildcard/escape characters, and control characters
+    # so DSN names always map to a single literal direct child key.
+    if ($DsnName -match '[\\/\*\?\[\]`\x00-\x1F\x7F]') {
+        return $false
+    }
+    return $true
+}
+
+function Get-RegistryKeyFullName {
+    param (
+        [string]$LiteralPath
+    )
+    $key = $null
+    try {
+        $key = Get-Item -LiteralPath $LiteralPath -ErrorAction SilentlyContinue
+        if ($key -is [Microsoft.Win32.RegistryKey]) {
+            return $key.Name
+        }
+    } catch {
+        return $null
+    } finally {
+        if ($null -ne $key) {
+            $key.Close()
+        }
+    }
+    return $null
+}
+
 function Test-DsnMatchesDll {
     param (
-        [string]$DsnRegistryPath
+        [string]$DsnRoot,
+        [string]$DsnName
     )
+    if (-not (Test-ValidDsnName -DsnName $DsnName)) {
+        return $false
+    }
     if ([string]::IsNullOrEmpty($DriverDll) -and [string]::IsNullOrEmpty($DriverPath)) {
         return $true
     }
-    if (Test-Path $DsnRegistryPath) {
-        try {
-            $dsnProps = Get-ItemProperty -Path $DsnRegistryPath -ErrorAction SilentlyContinue
-            if ($dsnProps -and $dsnProps.Driver) {
-                if (-not [string]::IsNullOrEmpty($DriverPath)) {
-                    $installDir = Split-Path -Parent $DriverPath
-                    if (-not [string]::IsNullOrEmpty($installDir) -and ($dsnProps.Driver -like "$installDir\*")) {
-                        return $true
-                    }
-                    if ($dsnProps.Driver -eq $DriverPath) {
-                        return $true
-                    }
-                }
-                if (-not [string]::IsNullOrEmpty($DriverDll)) {
-                    $dsnDllName = Split-Path -Leaf $dsnProps.Driver
-                    if ($dsnDllName -like "*$DriverDll*" -or $dsnProps.Driver -like "*$DriverDll*") {
-                        return $true
-                    }
+
+    $normalizedRoot = $DsnRoot.TrimEnd('\')
+    $expectedRootName = Get-RegistryKeyFullName -LiteralPath $normalizedRoot
+    if ([string]::IsNullOrEmpty($expectedRootName)) {
+        return $false
+    }
+
+    $dsnRegistryPath = "$normalizedRoot\$DsnName"
+    if (-not (Test-Path -LiteralPath $dsnRegistryPath)) {
+        return $false
+    }
+
+    $dsnKey = $null
+    try {
+        $dsnKey = Get-Item -LiteralPath $dsnRegistryPath -ErrorAction SilentlyContinue
+        if (-not ($dsnKey -is [Microsoft.Win32.RegistryKey])) {
+            return $false
+        }
+        if ($dsnKey.Name -ne "$expectedRootName\$DsnName") {
+            return $false
+        }
+        if (-not ($dsnKey.GetValueNames() -contains 'Driver')) {
+            return $false
+        }
+        if ($dsnKey.GetValueKind('Driver') -ne [Microsoft.Win32.RegistryValueKind]::String) {
+            return $false
+        }
+        $driverValue = $dsnKey.GetValue('Driver')
+        if (-not ($driverValue -is [string]) -or [string]::IsNullOrEmpty($driverValue)) {
+            return $false
+        }
+        if (-not [string]::IsNullOrEmpty($DriverPath)) {
+            $installDir = (Split-Path -Parent $DriverPath).TrimEnd('\')
+            if (-not [string]::IsNullOrEmpty($installDir)) {
+                $escapedInstallDir = [System.Management.Automation.WildcardPattern]::Escape($installDir)
+                if ($driverValue -like "$escapedInstallDir\*") {
+                    return $true
                 }
             }
-        } catch {}
+            if ($driverValue -eq $DriverPath) {
+                return $true
+            }
+        }
+        if (-not [string]::IsNullOrEmpty($DriverDll)) {
+            $escapedDriverDll = [System.Management.Automation.WildcardPattern]::Escape($DriverDll)
+            if ($driverValue -like "*$escapedDriverDll*") {
+                return $true
+            }
+        }
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $dsnKey) {
+            $dsnKey.Close()
+        }
     }
     return $false
 }
 
-# Get all user SIDs under HKEY_USERS, excluding system _Classes keys
-$all_sids = Get-ChildItem "Registry::HKEY_USERS" | Where-Object {
-    $_.Name -notmatch "_Classes$"
+function Remove-DsnEntry {
+    param (
+        [string]$DsnRoot,
+        [string]$SourcesPath,
+        [string]$DsnName
+    )
+    if (-not (Test-ValidDsnName -DsnName $DsnName)) {
+        return
+    }
+
+    $normalizedRoot = $DsnRoot.TrimEnd('\')
+    $expectedRootName = Get-RegistryKeyFullName -LiteralPath $normalizedRoot
+    if ([string]::IsNullOrEmpty($expectedRootName)) {
+        return
+    }
+
+    $dsnKeyPath = "$normalizedRoot\$DsnName"
+    if (Test-Path -LiteralPath $dsnKeyPath) {
+        $actualKeyName = Get-RegistryKeyFullName -LiteralPath $dsnKeyPath
+        if ([string]::IsNullOrEmpty($actualKeyName) -or ($actualKeyName -ne "$expectedRootName\$DsnName")) {
+            return
+        }
+        Remove-Item -LiteralPath $dsnKeyPath -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    Remove-ItemProperty -LiteralPath $SourcesPath -Name $DsnName -ErrorAction SilentlyContinue
 }
 
-foreach ($sid_entry in $all_sids) {
-    $sid = ($sid_entry.Name -split '\\')[-1]  # Extract SID
+function Get-DriverDsnNames {
+    param (
+        [string]$SourcesPath
+    )
+    $matchingDsns = @()
+    if (-not (Test-Path -LiteralPath $SourcesPath)) {
+        return $matchingDsns
+    }
 
-    $dsn_path_root = "Registry::HKEY_USERS\$sid\Software\ODBC\ODBC.INI"
-    $odbc_sources_path = "$dsn_path_root\ODBC Data Sources"
+    $sourcesKey = $null
+    try {
+        $sourcesKey = Get-Item -LiteralPath $SourcesPath -ErrorAction SilentlyContinue
+        if (-not ($sourcesKey -is [Microsoft.Win32.RegistryKey])) {
+            return $matchingDsns
+        }
 
-    if (Test-Path $odbc_sources_path) {
-        try {
-            $dsns = Get-ItemProperty -Path $odbc_sources_path
-            foreach ($property in $dsns.PSObject.Properties) {
-                $name = $property.Name
-                if ($name -notmatch "^PS.*") {
-                    $driver = $property.Value
-
-                    if ($driver -eq $DriverName) {
-                        if (Test-DsnMatchesDll -DsnRegistryPath "$dsn_path_root\$name") {
-                            # Delete DSN-specific registry entries
-                            Remove-Item -Path "$dsn_path_root\$name" -Recurse -Force -ErrorAction SilentlyContinue
-                            Remove-ItemProperty -Path $odbc_sources_path -Name $name -ErrorAction SilentlyContinue
-                        }
-                    }
-                }
+        foreach ($dsnName in $sourcesKey.GetValueNames()) {
+            if (-not (Test-ValidDsnName -DsnName $dsnName)) {
+                continue
             }
-        } catch {
+            try {
+                if ($sourcesKey.GetValueKind($dsnName) -ne [Microsoft.Win32.RegistryValueKind]::String) {
+                    continue
+                }
+                $driver = $sourcesKey.GetValue($dsnName)
+                if (($driver -is [string]) -and ($driver -eq $DriverName)) {
+                    $matchingDsns += $dsnName
+                }
+            } catch {
+                continue
+            }
+        }
+    } catch {
+    } finally {
+        if ($null -ne $sourcesKey) {
+            $sourcesKey.Close()
         }
     }
+
+    return $matchingDsns
 }
 
 function Load_UserHive {
@@ -86,8 +204,8 @@ function Load_UserHive {
         [string]$UserProfilePath
     )
     $ntuser_dat = Join-Path $UserProfilePath "NTUSER.DAT"
-    if (Test-Path $ntuser_dat) {
-        reg load "HKU\$Sid" "$ntuser_dat" | Out-Null
+    if (Test-Path -LiteralPath $ntuser_dat) {
+        & "$env:SystemRoot\System32\reg.exe" load "HKU\$Sid" "$ntuser_dat" | Out-Null
     }
 }
 
@@ -95,47 +213,42 @@ function Unload_UserHive {
     param (
         [string]$Sid
     )
-    reg unload "HKU\$Sid" | Out-Null
+    & "$env:SystemRoot\System32\reg.exe" unload "HKU\$Sid" | Out-Null
 }
 
 # User DSNs (HKU)
 $hku_path = "Registry::HKEY_USERS"
-$sids = Get-ChildItem -Path $hku_path | Where-Object { $_.Name -notmatch "_Classes$" }
+$sids = @(Get-ChildItem -LiteralPath $hku_path -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch "_Classes$" })
 
 # Supplement with user profiles
-$user_profiles = Get-ChildItem "C:\Users" | Where-Object {
-    Test-Path "$($_.FullName)\NTUSER.DAT"
-}
+$user_profiles = @(Get-ChildItem -LiteralPath "C:\Users" -ErrorAction SilentlyContinue | Where-Object {
+    Test-Path -LiteralPath (Join-Path $_.FullName "NTUSER.DAT")
+})
 
 foreach ($user in $user_profiles) {
     $user_path = $user.FullName
     $user_sid = (Get-CimInstance -Class Win32_UserAccount | Where-Object { $_.Name -eq $user.Name }).SID
-    if ($user_sid -and -not ($sids.Name -match [regex]::Escape($user_sid))) {
+    if (($user_sid -is [string]) -and -not [string]::IsNullOrEmpty($user_sid) -and -not ($sids.Name -match [regex]::Escape($user_sid))) {
         if (Load_UserHive -Sid $user_sid -UserProfilePath $user_path) {
-            $sids += Get-Item "Registry::HKEY_USERS\$user_sid"
+            $loaded_hive = Get-Item -LiteralPath "Registry::HKEY_USERS\$user_sid" -ErrorAction SilentlyContinue
+            if ($null -ne $loaded_hive) {
+                $sids += $loaded_hive
+            }
         }
     }
 }
 
 foreach ($sid in $sids) {
     $sid_name = $sid.PSChildName
+    if ([string]::IsNullOrWhiteSpace($sid_name) -or ($sid_name -match '[\\/]')) {
+        continue
+    }
     $user_dsn_root = "Registry::HKEY_USERS\$sid_name\Software\ODBC\ODBC.INI"
     $odbc_sources_path = "$user_dsn_root\ODBC Data Sources"
 
-    if (Test-Path $odbc_sources_path) {
-        $sources_key = Get-Item -Path $odbc_sources_path
-        $sources = $sources_key.GetValueNames()
-    } else {
-        continue
-    }
-
-    foreach ($dsn in $sources) {
-        $driver = $sources_key.GetValue($dsn)
-        if ($driver -eq $DriverName) {
-            if (Test-DsnMatchesDll -DsnRegistryPath "$user_dsn_root\$dsn") {
-                Remove-Item -Path "$user_dsn_root\$dsn" -Recurse -Force -ErrorAction SilentlyContinue
-                Remove-ItemProperty -Path $odbc_sources_path -Name $dsn -ErrorAction SilentlyContinue
-            }
+    foreach ($dsn in @(Get-DriverDsnNames -SourcesPath $odbc_sources_path)) {
+        if (Test-DsnMatchesDll -DsnRoot $user_dsn_root -DsnName $dsn) {
+            Remove-DsnEntry -DsnRoot $user_dsn_root -SourcesPath $odbc_sources_path -DsnName $dsn
         }
     }
 
@@ -145,18 +258,10 @@ foreach ($sid in $sids) {
 }
 
 foreach ($dsn_root in $SystemDsnRoots) {
-    $sources_path = "$dsn_root\ODBC Data Sources"
+    $normalized_dsn_root = $dsn_root.TrimEnd('\')
+    $sources_path = "$normalized_dsn_root\ODBC Data Sources"
 
-    if (Test-Path $sources_path) {
-        $dsns = Get-ItemProperty -Path $sources_path
-        foreach ($property in $dsns.PSObject.Properties) {
-            $dsn_name = $property.Name
-            $driver = $property.Value
-
-            if ($driver -eq $DriverName) {
-                Remove-Item -Path "$dsn_root\$dsn_name" -Recurse -Force -ErrorAction SilentlyContinue
-                Remove-ItemProperty -Path $sources_path -Name $dsn_name -ErrorAction SilentlyContinue
-            }
-        }
+    foreach ($dsn_name in @(Get-DriverDsnNames -SourcesPath $sources_path)) {
+        Remove-DsnEntry -DsnRoot $normalized_dsn_root -SourcesPath $sources_path -DsnName $dsn_name
     }
 }

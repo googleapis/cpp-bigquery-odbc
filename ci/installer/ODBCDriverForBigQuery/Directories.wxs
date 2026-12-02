@@ -33,6 +33,9 @@ limitations under the License.
 			</Directory>
 			<?endif?>
 
+			<!-- System folder, used as the working directory of custom actions -->
+			<Directory Id="SystemFolder" />
+
 		</Directory>
 
 	</Fragment>
