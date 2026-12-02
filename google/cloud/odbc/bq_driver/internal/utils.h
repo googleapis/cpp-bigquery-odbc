@@ -517,7 +517,7 @@ odbc_internal::StatusRecord AddLogTraceToRegistry(Section const& section);
 inline int GetWholeDigitCount(std::string& src_str) {
   int digit_count = 0;
   for (char ch : src_str) {
-    if (std::isdigit(ch)) {
+    if (std::isdigit(static_cast<unsigned char>(ch))) {
       ++digit_count;
     }
   }
