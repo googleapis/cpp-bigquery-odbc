@@ -1120,6 +1120,8 @@ SQLRETURN SQLExecuteInternal(SQLHSTMT statement_handle) {
   StatusRecord execute_status =
       ActuallyProcessExecute(stmt_handle, StmtStates::kStatementPrepared);
   if (execute_status.sql_state == SQLStates::k_SQL_NEED_DATA()) {
+    stmt_handle.SetCurrentParamIndex(0);
+    stmt_handle.SetIsPartialPutdataCalled(false);
     stmt_handle.SetStmtState(StmtStates::kNeedsParams);
     return SQL_NEED_DATA;
   }
@@ -1274,6 +1276,8 @@ SQLRETURN SQLExecDirectInternal(SQLHSTMT statement_handle,
   // *****************************************************************
   StatusRecord execute_status = ActuallyProcessExecDirect(stmt_handle);
   if (execute_status.sql_state == SQLStates::k_SQL_NEED_DATA()) {
+    stmt_handle.SetCurrentParamIndex(0);
+    stmt_handle.SetIsPartialPutdataCalled(false);
     stmt_handle.SetStmtState(StmtStates::kNeedsParams);
     return SQL_NEED_DATA;
   }
@@ -1496,14 +1500,17 @@ SQLRETURN SQLPutDataInternal(SQLHSTMT statement_handle, SQLPOINTER data,
     return SQL_SUCCESS;
   }
 
-  // Handling SQL_DATA_AT_EXEC and  SQL_LEN_DATA_AT_EXEC(size) and
+  // Handling SQL_DATA_AT_EXEC and SQL_LEN_DATA_AT_EXEC(size)
   SQLLEN column_size = -1;
-  if (*apd_rec.indicator_ptr <= SQL_LEN_DATA_AT_EXEC_OFFSET) {
-    // Calculate the column size from SQL_LEN_DATA_AT_EXEC(size)
-    column_size = -(*apd_rec.indicator_ptr - SQL_LEN_DATA_AT_EXEC_OFFSET);
-  } else if (*apd_rec.indicator_ptr == SQL_DATA_AT_EXEC && ipd_rec.length > 0) {
-    // Use the column size if provided in SQLBindParameter
-    column_size = ipd_rec.length;
+  if (apd_rec.indicator_ptr != nullptr) {
+    if (*apd_rec.indicator_ptr <= SQL_LEN_DATA_AT_EXEC_OFFSET) {
+      // Calculate the column size from SQL_LEN_DATA_AT_EXEC(size)
+      column_size = -(*apd_rec.indicator_ptr - SQL_LEN_DATA_AT_EXEC_OFFSET);
+    } else if (*apd_rec.indicator_ptr == SQL_DATA_AT_EXEC &&
+               ipd_rec.length > 0) {
+      // Use the column size if provided in SQLBindParameter
+      column_size = ipd_rec.length;
+    }
   }
 
   // Data Length Mismatch Handling
@@ -1563,17 +1570,19 @@ SQLRETURN SQLParamDataInternal(SQLHSTMT statement_handle,
   }
 
   DescriptorHandle& apd = handle->GetDescriptorHandle(DescriptorType::kAPD);
-  ++param_num;
-  while (param_num <= handle->GetParamCount()) {
-    auto param = apd.GetDescriptorRecord(param_num);
-    if ((!param.indicator_ptr) || (*(param.indicator_ptr) == SQL_NTS)) {
-      param_num++;
+  for (++param_num; param_num <= handle->GetParamCount(); ++param_num) {
+    if (!apd.HasDescriptorRecord(param_num)) {
+      continue;
+    }
+    DescriptorRecord& param = apd.GetDescriptorRecord(param_num);
+    if (param.indicator_ptr == nullptr) {
       continue;
     }
 
-    if (param.indicator_ptr != nullptr ||
-        *(param.indicator_ptr) == SQL_DATA_AT_EXEC ||
-        *(param.indicator_ptr) <= SQL_LEN_DATA_AT_EXEC(0)) {
+    SQLLEN const indicator = *param.indicator_ptr;
+    if (indicator == SQL_DATA_AT_EXEC ||
+        indicator <= SQL_LEN_DATA_AT_EXEC_OFFSET) {
+      param.data_buffer.clear();
       if (param_or_target_value != nullptr) {
         *param_or_target_value = param.data_ptr;
       }
@@ -1584,6 +1593,8 @@ SQLRETURN SQLParamDataInternal(SQLHSTMT statement_handle,
     }
   }
 
+  handle->SetCurrentParamIndex(0);
+  handle->SetIsPartialPutdataCalled(false);
   StatusRecord execute_status =
       ActuallyProcessExecute(*handle, StmtStates::kStatementPrepared, true);
   if (!execute_status.ok()) {

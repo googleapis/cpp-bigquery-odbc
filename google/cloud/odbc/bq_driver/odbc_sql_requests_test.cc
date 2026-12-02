@@ -984,4 +984,118 @@ TEST(SQLParamDataInternal, SuccessHandlesdataatexec) {
   EXPECT_EQ(stmt_handle.GetStmtState(), StmtStates::kNeedsPutData);
 }
 
+TEST(SQLParamDataInternal,
+     SkipsNonDaeAndMissingRecordsClearsBufferAndResetsWhenDone) {
+  ConnectionHandle conn_handle = CreateConnectionHandle(true);
+  DescriptorHandle ard(DescriptorType::kARD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle apd(DescriptorType::kAPD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ird(DescriptorType::kIRD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ipd(DescriptorType::kIPD, SQL_DESC_ALLOC_AUTO);
+  StatementHandle stmt_handle(&conn_handle, {ard, apd, ird, ipd});
+  stmt_handle.SetStmtState(StmtStates::kNeedsParams);
+
+  std::vector<google::cloud::bigquery_v2_minimal_internal::QueryParameter>
+      query_parameters = {{"col1", {"string"}, {""}},
+                          {"col2", {"string"}, {""}},
+                          {"col3", {"string"}, {""}},
+                          {"col4", {"string"}, {""}}};
+  stmt_handle.SetQueryParameters(query_parameters);
+
+  DescriptorHandle& stmt_apd =
+      stmt_handle.GetDescriptorHandle(DescriptorType::kAPD);
+
+  // Param 1: SQL_NULL_DATA (not DAE) -> should be skipped.
+  SQLLEN ind_null = SQL_NULL_DATA;
+  DescriptorRecord rec1;
+  rec1.indicator_ptr = &ind_null;
+  rec1.data_ptr = reinterpret_cast<SQLPOINTER>(0x1001);
+  stmt_apd.BindNewDescriptorRecord(1, rec1);
+
+  // Param 2: explicit length (not DAE) -> should be skipped.
+  SQLLEN ind_len = 5;
+  DescriptorRecord rec2;
+  rec2.indicator_ptr = &ind_len;
+  rec2.data_ptr = reinterpret_cast<SQLPOINTER>(0x1002);
+  stmt_apd.BindNewDescriptorRecord(2, rec2);
+
+  // Param 3: missing from APD -> should be skipped cleanly.
+
+  // Param 4: SQL_DATA_AT_EXEC with stale data_buffer -> should be selected and
+  // its stale data_buffer cleared.
+  int token4 = 42;
+  SQLLEN ind_dae = SQL_DATA_AT_EXEC;
+  DescriptorRecord rec4;
+  rec4.indicator_ptr = &ind_dae;
+  rec4.data_ptr = &token4;
+  rec4.data_buffer = {'s', 't', 'a', 'l', 'e'};
+  stmt_apd.BindNewDescriptorRecord(4, rec4);
+
+  SQLPOINTER param_or_target_value = nullptr;
+  SQLRETURN status = SQLParamDataInternal(&stmt_handle, &param_or_target_value);
+  EXPECT_EQ(SQL_NEED_DATA, status);
+  EXPECT_EQ(&token4, param_or_target_value);
+  EXPECT_EQ(4, stmt_handle.GetCurrentParamIndex());
+  EXPECT_EQ(StmtStates::kNeedsPutData, stmt_handle.GetStmtState());
+  EXPECT_FALSE(stmt_handle.GetIsPartialPutdataCalled());
+  EXPECT_TRUE(stmt_apd.GetDescriptorRecord(4).data_buffer.empty());
+
+  // Also verify SQL_LEN_DATA_AT_EXEC(20) on param 2 and index reset after all
+  // DAE parameters have been processed.
+  stmt_handle.SetCurrentParamIndex(0);
+  stmt_handle.SetStmtState(StmtStates::kNeedsParams);
+
+  SQLLEN ind_len_dae = SQL_LEN_DATA_AT_EXEC(20);
+  int token2 = 24;
+  stmt_apd.GetDescriptorRecord(2).indicator_ptr = &ind_len_dae;
+  stmt_apd.GetDescriptorRecord(2).data_ptr = &token2;
+  stmt_apd.GetDescriptorRecord(2).data_buffer = {'o', 'l', 'd'};
+  // Make param 4 non-DAE so param 2 is the only remaining DAE parameter.
+  SQLLEN ind_4_done = 3;
+  stmt_apd.GetDescriptorRecord(4).indicator_ptr = &ind_4_done;
+
+  param_or_target_value = nullptr;
+  status = SQLParamDataInternal(&stmt_handle, &param_or_target_value);
+  EXPECT_EQ(SQL_NEED_DATA, status);
+  EXPECT_EQ(&token2, param_or_target_value);
+  EXPECT_EQ(2, stmt_handle.GetCurrentParamIndex());
+  EXPECT_EQ(StmtStates::kNeedsPutData, stmt_handle.GetStmtState());
+  EXPECT_TRUE(stmt_apd.GetDescriptorRecord(2).data_buffer.empty());
+
+  // Supply partial put data and transition back to kNeedsParams to finish.
+  stmt_handle.SetIsPartialPutdataCalled(true);
+  stmt_handle.SetStmtState(StmtStates::kNeedsParams);
+  SQLParamDataInternal(&stmt_handle, &param_or_target_value);
+  EXPECT_EQ(0, stmt_handle.GetCurrentParamIndex());
+  EXPECT_FALSE(stmt_handle.GetIsPartialPutdataCalled());
+}
+
+TEST(SQLPutDataInternal, NullApdIndicatorPtrHandledSafely) {
+  StatementHandle stmt_handle =
+      CreateStmtHandleWithState(StmtStates::kNeedsPutData);
+
+  google::cloud::bigquery_v2_minimal_internal::QueryParameter query_param;
+  query_param.parameter_value.value = "";
+  stmt_handle.SetQueryParameters({query_param});
+  stmt_handle.SetCurrentParamIndex(1);
+
+  DescriptorRecord apd_rec;
+  apd_rec.indicator_ptr = nullptr;
+  stmt_handle.GetDescriptorHandle(DescriptorType::kAPD)
+      .BindNewDescriptorRecord(1, apd_rec);
+  DescriptorRecord ipd_rec;
+  stmt_handle.GetDescriptorHandle(DescriptorType::kIPD)
+      .BindNewDescriptorRecord(1, ipd_rec);
+
+  char const* test_data = "abc";
+  SQLRETURN status = SQLPutDataInternal(
+      &stmt_handle, const_cast<SQLPOINTER>(static_cast<void const*>(test_data)),
+      3);
+  EXPECT_EQ(SQL_SUCCESS, status);
+  EXPECT_TRUE(stmt_handle.GetIsPartialPutdataCalled());
+  auto const& buf = stmt_handle.GetDescriptorHandle(DescriptorType::kAPD)
+                        .GetDescriptorRecord(1)
+                        .data_buffer;
+  EXPECT_EQ(std::string(buf.begin(), buf.end()), "abc");
+}
+
 }  // namespace google::cloud::odbc_bq_driver
