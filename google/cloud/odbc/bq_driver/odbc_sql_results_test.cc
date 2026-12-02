@@ -20,6 +20,10 @@
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <array>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -799,5 +803,155 @@ TEST(SQLNativeSqlW, LargeSqlTruncationAndNullGuards) {
                                        out_wbuf.data(), 16, &out_len));
   EXPECT_EQ(SQLStates::k_HY090(),
             conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
+TEST(SQLColAttributeInternal, AllNumericAttributesOverwriteFullSqllen) {
+  StatementHandle stmt_handle =
+      CreateStmtHandleWithState(StmtStates::kStatementPrepared);
+  DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+
+  DescriptorRecord record1;
+  record1.auto_unique_value = SQL_TRUE;
+  record1.case_sensitive = SQL_FALSE;
+  record1.concise_type = SQL_BIGINT;  // negative (-5) tests sign extension
+  record1.datetime_interval_code = SQL_CODE_TIMESTAMP;
+  record1.datetime_interval_precision = 6;
+  record1.display_size = 20;
+  record1.fixed_prec_scale = SQL_TRUE;
+  record1.length = 19;
+  record1.nullable = SQL_NULLABLE;
+  record1.num_prec_radix = 10;
+  record1.octet_length = 8;
+  record1.precision = 19;
+  record1.scale = 2;
+  record1.searchable = SQL_PRED_BASIC;
+  record1.type = SQL_BIGINT;
+  record1.unnamed = SQL_NAMED;
+  record1.sql_desc_unsigned = SQL_FALSE;
+  record1.updatable = SQL_ATTR_READONLY;
+  ird.BindNewDescriptorRecord(1, record1);
+
+  DescriptorRecord record2;
+  record2.type = SQL_NUMERIC;
+  record2.concise_type = SQL_NUMERIC;
+  record2.nullable = SQL_NO_NULLS;
+  record2.precision = 38;
+  record2.scale = 9;
+  ird.BindNewDescriptorRecord(2, record2);
+
+  constexpr std::array<SQLLEN, 2> kSentinels = {
+      static_cast<SQLLEN>(0xDEADBEEFCAFEBABEULL),
+      static_cast<SQLLEN>(-1),
+  };
+
+  // Header numeric fields queried with column_number == 0.
+  std::vector<std::pair<SQLUSMALLINT, SQLLEN>> const header_cases = {
+      {SQL_DESC_ALLOC_TYPE, SQL_DESC_ALLOC_AUTO},
+      {SQL_DESC_COUNT, 2},
+  };
+  for (SQLLEN sentinel : kSentinels) {
+    for (auto const& [field_id, expected] : header_cases) {
+      SQLLEN out_val = sentinel;
+      SQLRETURN status = SQLColAttributeInternal(&stmt_handle, 0, field_id,
+                                                 nullptr, 0, nullptr, &out_val);
+      EXPECT_EQ(SQL_SUCCESS, status) << "field_id=" << field_id;
+      EXPECT_EQ(expected, out_val) << "field_id=" << field_id;
+    }
+  }
+
+  // All 18 numeric IRD record fields on column 1.
+  std::vector<std::pair<SQLUSMALLINT, SQLLEN>> const record1_cases = {
+      {SQL_DESC_AUTO_UNIQUE_VALUE, SQL_TRUE},
+      {SQL_DESC_CASE_SENSITIVE, SQL_FALSE},
+      {SQL_DESC_CONCISE_TYPE, SQL_BIGINT},
+      {SQL_DESC_DATETIME_INTERVAL_CODE, SQL_CODE_TIMESTAMP},
+      {SQL_DESC_DATETIME_INTERVAL_PRECISION, 6},
+      {SQL_DESC_DISPLAY_SIZE, 20},
+      {SQL_DESC_FIXED_PREC_SCALE, SQL_TRUE},
+      {SQL_DESC_LENGTH, 19},
+      {SQL_DESC_NULLABLE, SQL_NULLABLE},
+      {SQL_DESC_NUM_PREC_RADIX, 10},
+      {SQL_DESC_OCTET_LENGTH, 8},
+      {SQL_DESC_PRECISION, 19},
+      {SQL_DESC_SCALE, 2},
+      {SQL_DESC_SEARCHABLE, SQL_PRED_BASIC},
+      {SQL_DESC_TYPE, SQL_BIGINT},
+      {SQL_DESC_UNNAMED, SQL_NAMED},
+      {SQL_DESC_UNSIGNED, SQL_FALSE},
+      {SQL_DESC_UPDATABLE, SQL_ATTR_READONLY},
+  };
+  for (SQLLEN sentinel : kSentinels) {
+    for (auto const& [field_id, expected] : record1_cases) {
+      SQLLEN out_val = sentinel;
+      SQLRETURN status = SQLColAttributeInternal(&stmt_handle, 1, field_id,
+                                                 nullptr, 0, nullptr, &out_val);
+      EXPECT_EQ(SQL_SUCCESS, status) << "field_id=" << field_id;
+      EXPECT_EQ(expected, out_val) << "field_id=" << field_id;
+    }
+  }
+
+  // Positive SQL_DESC_TYPE / SQL_DESC_CONCISE_TYPE on column 2.
+  for (SQLLEN sentinel : kSentinels) {
+    SQLLEN out_val = sentinel;
+    EXPECT_EQ(SQL_SUCCESS,
+              SQLColAttributeInternal(&stmt_handle, 2, SQL_DESC_TYPE, nullptr,
+                                      0, nullptr, &out_val));
+    EXPECT_EQ(SQL_NUMERIC, out_val);
+
+    out_val = sentinel;
+    EXPECT_EQ(SQL_SUCCESS,
+              SQLColAttributeInternal(&stmt_handle, 2, SQL_DESC_CONCISE_TYPE,
+                                      nullptr, 0, nullptr, &out_val));
+    EXPECT_EQ(SQL_NUMERIC, out_val);
+  }
+
+  // Public SQLColAttribute entry point on SQL_DESC_COUNT.
+  auto col_count = static_cast<SQLLEN>(0xDEADBEEFCAFE0000ULL);
+  ASSERT_EQ(SQL_SUCCESS, ::SQLColAttribute(&stmt_handle, 0, SQL_DESC_COUNT,
+                                           nullptr, 0, nullptr, &col_count));
+  EXPECT_EQ(2, col_count);
+}
+
+TEST(SQLColAttributeInternal,
+     StringAttributeWritesOnlySmallIntLengthAndAcceptsNullPtr) {
+  StatementHandle stmt_handle =
+      CreateStmtHandleWithState(StmtStates::kStatementPrepared);
+  DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+
+  DescriptorRecord record;
+  record.name = "col_name";
+  record.label = "col_label";
+  ird.BindNewDescriptorRecord(1, record);
+
+  constexpr SQLSMALLINT kGuard = 0x5A5A;
+  std::array<SQLSMALLINT, 2> str_len = {0x7FFF, kGuard};
+  char buf[32] = {};
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLColAttributeInternal(&stmt_handle, 1, SQL_DESC_NAME, buf,
+                                    static_cast<SQLSMALLINT>(sizeof(buf)),
+                                    str_len.data(), nullptr));
+  EXPECT_EQ("col_name", std::string(buf));
+  EXPECT_EQ(8, str_len[0]);
+  EXPECT_EQ(kGuard, str_len[1]);
+
+  // Null StringLengthPtr is accepted.
+  std::array<char, 32> label_buf = {};
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLColAttributeInternal(
+                &stmt_handle, 1, SQL_DESC_LABEL, label_buf.data(),
+                static_cast<SQLSMALLINT>(label_buf.size()), nullptr, nullptr));
+  EXPECT_EQ("col_label", std::string(label_buf.data()));
+
+  // Negative BufferLength returns HY090 and leaves buffer untouched.
+  std::vector<char> guarded_buf(16, 'Z');
+  SQLSMALLINT err_len = 0;
+  EXPECT_EQ(SQL_ERROR,
+            SQLColAttributeInternal(&stmt_handle, 1, SQL_DESC_NAME,
+                                    guarded_buf.data(), -1, &err_len, nullptr));
+  ASSERT_FALSE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY090(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_EQ(std::string(16, 'Z'),
+            std::string(guarded_buf.data(), guarded_buf.size()));
 }
 }  // namespace google::cloud::odbc_bq_driver
