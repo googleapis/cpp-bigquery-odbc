@@ -18,6 +18,7 @@
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include "google/cloud/odbc/internal/sql_state_constants.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -348,6 +349,110 @@ inline odbc_internal::StatusRecord WriteWideToWireBufferTruncating(
 inline void WriteWireNul(void* dest, size_t char_index) {
   size_t const wire_sz = WireWcharSize();
   std::memset(static_cast<uint8_t*>(dest) + (char_index * wire_sz), 0, wire_sz);
+}
+
+// Copies `src` into `dest_data` within `dest_data.buflen` bytes. When
+// `null_terminate` is true (SQL_C_CHAR), reserves 1 byte for the NUL
+// terminator; when false (SQL_C_BINARY), copies raw bytes without NUL
+// termination. Always populates `*dest_data.result_len` with `src.size()`
+// on non-negative buffer lengths when `result_len` is non-null.
+inline odbc_internal::StatusRecord BoundedCopyToDataBuffer(
+    std::string_view src, DataBuffer const& dest_data, bool null_terminate) {
+  if (!dest_data.buf) {
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_HY090(),
+                                       "Destination buffer is null"};
+  }
+  if (dest_data.buflen < 0) {
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_HY090(),
+                                       "Buffer length is negative"};
+  }
+  if (dest_data.result_len != nullptr) {
+    *dest_data.result_len = static_cast<SQLLEN>(src.size());
+  }
+  size_t const capacity = static_cast<size_t>(dest_data.buflen);
+  if (null_terminate) {
+    if (capacity == 0) {
+      return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                         "String data, right truncated"};
+    }
+    auto* dest = reinterpret_cast<char*>(dest_data.buf);
+    if (src.size() < capacity) {
+      if (!src.empty()) {
+        std::memcpy(dest, src.data(), src.size());
+      }
+      dest[src.size()] = '\0';
+      return odbc_internal::StatusRecord::Ok();
+    }
+    size_t const copy_len = capacity - 1;
+    if (copy_len > 0) {
+      std::memcpy(dest, src.data(), copy_len);
+    }
+    dest[copy_len] = '\0';
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                       "String data, right truncated"};
+  }
+
+  size_t const copy_len = std::min(src.size(), capacity);
+  if (copy_len > 0) {
+    std::memcpy(dest_data.buf, src.data(), copy_len);
+  }
+  if (src.size() > capacity) {
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                       "Binary data, right truncated"};
+  }
+  return odbc_internal::StatusRecord::Ok();
+}
+
+// Copies wide string `src` into `dest_data` using the active wire encoding,
+// bounding writes to `dest_data.buflen` bytes and NUL-terminating when at
+// least one code unit fits. Sets `*dest_data.result_len` to total byte length.
+inline odbc_internal::StatusRecord BoundedWideCopyToDataBuffer(
+    std::wstring const& src, DataBuffer const& dest_data) {
+  if (!dest_data.buf) {
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_HY090(),
+                                       "Destination buffer is null"};
+  }
+  if (dest_data.buflen < 0) {
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_HY090(),
+                                       "Buffer length is negative"};
+  }
+#ifndef _WIN32
+  if (GetEffectiveWireEncoding() == WireEncoding::kUtf8) {
+    auto utf8_res = Utf16ToUtf8(src);
+    if (!utf8_res.Ok()) {
+      return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_HY000(),
+                                         "Conversion Failed"};
+    }
+    return BoundedCopyToDataBuffer(*utf8_res, dest_data,
+                                   /*null_terminate=*/true);
+  }
+#endif
+  size_t const wire_sz = WireWcharSize();
+  if (dest_data.result_len != nullptr) {
+    *dest_data.result_len = static_cast<SQLLEN>(src.size() * wire_sz);
+  }
+  size_t const unit_capacity = static_cast<size_t>(dest_data.buflen) / wire_sz;
+  if (unit_capacity == 0) {
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                       "String data, right truncated"};
+  }
+  if (src.size() < unit_capacity) {
+    if (src.empty()) {
+      WriteWireNul(dest_data.buf, 0);
+    } else {
+      WriteWideToWireBuffer(src, dest_data.buf, src.size(),
+                            /*null_terminate=*/true);
+    }
+    return odbc_internal::StatusRecord::Ok();
+  }
+  if (unit_capacity == 1) {
+    WriteWireNul(dest_data.buf, 0);
+  } else {
+    WriteWideToWireBuffer(src, dest_data.buf, unit_capacity - 1,
+                          /*null_terminate=*/true);
+  }
+  return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                     "String data, right truncated"};
 }
 
 inline odbc_internal::StatusRecord WStrToOutputBufferResponse(
