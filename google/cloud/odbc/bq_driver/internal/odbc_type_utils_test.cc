@@ -17,6 +17,7 @@
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include <gtest/gtest.h>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
@@ -108,19 +109,86 @@ TEST(StringValueToOutputBufferResponse,
   EXPECT_EQ(4, str_len);
 }
 
-TEST(StringValueToOutputBufferResponse, SuccessWhenDestBufferLenIsZero) {
+TEST(StringValueToOutputBufferResponse,
+     TruncationWithoutWriteWhenDestBufferLenIsZero) {
   std::string expected = "sample-test";
-  SQLSMALLINT str_len;
+  SQLSMALLINT str_len = 0;
   SQLSMALLINT buffer_len = 0;
-  SQLCHAR dest[15];
+  std::vector<SQLCHAR> dest(15, 0xABU);
 
   StatusRecord status_record = StringValueToOutputBufferResponse(
-      expected.c_str(), dest, buffer_len, &str_len);
+      expected, dest.data(), buffer_len, &str_len);
+
+  ASSERT_FALSE(status_record.ok());
+  EXPECT_EQ(SQLStates::k_01004(), status_record.sql_state);
+  EXPECT_EQ("String data, right truncated", status_record.message);
+  EXPECT_EQ(11, str_len);
+  for (SQLCHAR byte : dest) {
+    EXPECT_EQ(0xABU, byte);
+  }
+}
+
+TEST(StringValueToOutputBufferResponse,
+     SuccessWithoutWriteWhenSrcAndBufferLenAreZero) {
+  std::string expected;
+  SQLSMALLINT str_len = -1;
+  SQLSMALLINT buffer_len = 0;
+  std::vector<SQLCHAR> dest(4, 0xCDU);
+
+  StatusRecord status_record = StringValueToOutputBufferResponse(
+      expected, dest.data(), buffer_len, &str_len);
 
   ASSERT_TRUE(status_record.ok());
-  std::string actual = reinterpret_cast<char*>(dest);
-  EXPECT_EQ("", actual);
   EXPECT_EQ(0, str_len);
+  for (SQLCHAR byte : dest) {
+    EXPECT_EQ(0xCDU, byte);
+  }
+}
+
+TEST(StringValueToOutputBufferResponse, NullBufferLengthProbe) {
+  std::string expected = "sample-test";
+  SQLSMALLINT str_len = 0;
+
+  StatusRecord status_record = StringValueToOutputBufferResponse(
+      expected, nullptr, SQLSMALLINT{0}, &str_len);
+
+  ASSERT_TRUE(status_record.ok());
+  EXPECT_EQ(11, str_len);
+}
+
+TEST(StringValueToOutputBufferResponse, SingleByteBufferWritesOnlyNul) {
+  std::string expected = "sample-test";
+  SQLSMALLINT str_len = -1;
+  SQLSMALLINT buffer_len = 1;
+  std::vector<SQLCHAR> dest(4, 0xEFU);
+
+  StatusRecord status_record = StringValueToOutputBufferResponse(
+      expected, dest.data(), buffer_len, &str_len);
+
+  ASSERT_FALSE(status_record.ok());
+  EXPECT_EQ(SQLStates::k_01004(), status_record.sql_state);
+  EXPECT_EQ(0, str_len);
+  EXPECT_EQ('\0', dest[0]);
+  EXPECT_EQ(0xEFU, dest[1]);
+}
+
+TEST(StringValueToOutputBufferResponse, ClampsLengthToTargetIntegerMax) {
+  std::string large(40000U, 'x');
+  SQLSMALLINT str_len = 0;
+
+  StatusRecord null_status = StringValueToOutputBufferResponse(
+      large, nullptr, SQLSMALLINT{0}, &str_len);
+  ASSERT_TRUE(null_status.ok());
+  EXPECT_EQ(std::numeric_limits<SQLSMALLINT>::max(), str_len);
+
+  SQLCHAR canary = 0x5AU;
+  str_len = 0;
+  StatusRecord zero_status = StringValueToOutputBufferResponse(
+      large, &canary, SQLSMALLINT{0}, &str_len);
+  ASSERT_FALSE(zero_status.ok());
+  EXPECT_EQ(SQLStates::k_01004(), zero_status.sql_state);
+  EXPECT_EQ(std::numeric_limits<SQLSMALLINT>::max(), str_len);
+  EXPECT_EQ(0x5AU, canary);
 }
 
 TEST(StringValueToOutputBufferResponse, SuccessWhenStcLenLenIsZero) {
