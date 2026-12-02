@@ -1293,10 +1293,10 @@ void TestTranslationsFromBoolean(std::shared_ptr<ODBCHandles> conn,
         break;
       }
       case SQL_C_WCHAR: {
-        std::wstring wstr = reinterpret_cast<wchar_t*>(data);
-        std::wstring expected_wstr(expected.value.begin(),
-                                   expected.value.end());
-        EXPECT_STREQ(wstr.c_str(), expected_wstr.c_str());
+        auto length = static_cast<SQLINTEGER>(strlen_or_ind / sizeof(SQLWCHAR));
+        std::string returned_val =
+            ConvertSQLWCHARToString(reinterpret_cast<SQLWCHAR*>(data), length);
+        EXPECT_EQ(returned_val, expected.value);
         break;
       }
       case SQL_C_DOUBLE: {

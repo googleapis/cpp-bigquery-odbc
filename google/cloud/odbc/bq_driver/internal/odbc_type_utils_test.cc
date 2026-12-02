@@ -534,7 +534,7 @@ TEST(BoundedWideCopyToDataBuffer, FitAndExactFit) {
   size_t const wire_sz = WireWcharSize();
 
   {
-    SQLLEN const buflen = static_cast<SQLLEN>(10 * wire_sz);
+    auto const buflen = static_cast<SQLLEN>(10 * wire_sz);
     std::vector<uint8_t> buf(buflen + 8, 0xAA);
     SQLLEN res_len = -1;
     DataBuffer dest{SQL_C_WCHAR, buf.data(), buflen, &res_len};
@@ -551,7 +551,7 @@ TEST(BoundedWideCopyToDataBuffer, FitAndExactFit) {
     }
   }
   {
-    SQLLEN const buflen = static_cast<SQLLEN>(6 * wire_sz);  // 5 chars + NUL
+    auto const buflen = static_cast<SQLLEN>(6 * wire_sz);  // 5 chars + NUL
     std::vector<uint8_t> buf(buflen + 8, 0xAA);
     SQLLEN res_len = -1;
     DataBuffer dest{SQL_C_WCHAR, buf.data(), buflen, &res_len};
@@ -575,7 +575,7 @@ TEST(BoundedWideCopyToDataBuffer, TruncationAndUnalignedBuflen) {
 
   // Exact unit_capacity == src.size() (no room for NUL) -> truncates to 4 + NUL
   {
-    SQLLEN const buflen = static_cast<SQLLEN>(5 * wire_sz);
+    auto const buflen = static_cast<SQLLEN>(5 * wire_sz);
     std::vector<uint8_t> buf(buflen + 8, 0xBB);
     SQLLEN res_len = -1;
     DataBuffer dest{SQL_C_WCHAR, buf.data(), buflen, &res_len};
@@ -595,7 +595,7 @@ TEST(BoundedWideCopyToDataBuffer, TruncationAndUnalignedBuflen) {
 
   // unit_capacity == 1 -> writes only NUL
   {
-    SQLLEN const buflen = static_cast<SQLLEN>(wire_sz);
+    auto const buflen = static_cast<SQLLEN>(wire_sz);
     std::vector<uint8_t> buf(buflen + 8, 0xBB);
     SQLLEN res_len = -1;
     DataBuffer dest{SQL_C_WCHAR, buf.data(), buflen, &res_len};

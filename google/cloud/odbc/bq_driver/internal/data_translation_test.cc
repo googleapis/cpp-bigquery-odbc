@@ -533,7 +533,7 @@ TEST(ConvertFromStringDSValue, ToSqlCBinaryNonNumericAndExactFit) {
 
   // Exact fit: buflen == src_val.size(), no trailing NUL, guard bytes intact
   {
-    SQLLEN const buflen = static_cast<SQLLEN>(src_val.size());
+    auto const buflen = static_cast<SQLLEN>(src_val.size());
     std::vector<char> buf(buflen + 4, '\xBB');
     SQLLEN res_len = -1;
     DataBuffer data{SQL_C_BINARY, buf.data(), buflen, &res_len};
@@ -1580,7 +1580,7 @@ TEST(ConvertFromIntervalDSValue, DataTruncatedChar) {
 TEST(ConvertFromIntervalDSValue, CharBoundaryAndGuardBytes11Char) {
   DSValue src_dsval;
   std::string const interval_str = "4-2 0 0:0:0";  // 11 chars, 6 digits
-  ASSERT_EQ(interval_str.size(), 11u);
+  ASSERT_EQ(interval_str.size(), 11U);
   StringToDSValue(interval_str, src_dsval);
 
   for (SQLLEN buflen : {1, 6, 11, 12}) {
@@ -1603,7 +1603,7 @@ TEST(ConvertFromIntervalDSValue, CharBoundaryAndGuardBytes11Char) {
       EXPECT_STREQ(buf.data(), interval_str.c_str());
       EXPECT_EQ(res_len, 11);
     }
-    for (size_t i = static_cast<size_t>(buflen); i < buf.size(); ++i) {
+    for (auto i = static_cast<size_t>(buflen); i < buf.size(); ++i) {
       EXPECT_EQ(buf[i], '\xAA')
           << "Overrun at buflen=" << buflen << " idx=" << i;
     }
@@ -1614,7 +1614,7 @@ TEST(ConvertFromIntervalDSValue, CharBoundaryAndGuardBytes35Char) {
   DSValue src_dsval;
   // 35 chars total, 27 digits
   std::string const interval_str = "0-0  -1234567890 12:34:56.123456789";
-  ASSERT_EQ(interval_str.size(), 35u);
+  ASSERT_EQ(interval_str.size(), 35U);
   StringToDSValue(interval_str, src_dsval);
 
   for (SQLLEN buflen : {1, 27, 28, 32, 35, 36}) {
@@ -1637,7 +1637,7 @@ TEST(ConvertFromIntervalDSValue, CharBoundaryAndGuardBytes35Char) {
       EXPECT_STREQ(buf.data(), interval_str.c_str());
       EXPECT_EQ(res_len, 35);
     }
-    for (size_t i = static_cast<size_t>(buflen); i < buf.size(); ++i) {
+    for (auto i = static_cast<size_t>(buflen); i < buf.size(); ++i) {
       EXPECT_EQ(buf[i], '\xBB')
           << "Overrun at buflen=" << buflen << " idx=" << i;
     }
@@ -1844,7 +1844,7 @@ TEST(ConvertFromBooleanDSValue, WCharZeroSubWcharAndTruncation) {
 
   // Truncation: 3 code units -> "fa" + NUL, guard bytes untouched
   {
-    SQLLEN const buflen = static_cast<SQLLEN>(3 * wire_sz);
+    auto const buflen = static_cast<SQLLEN>(3 * wire_sz);
     std::vector<uint8_t> buf(static_cast<size_t>(buflen) + 8, 0xCC);
     SQLLEN res_len = -1;
     DataBuffer dest_data = {SQL_C_WCHAR, buf.data(), buflen, &res_len};
@@ -1856,7 +1856,7 @@ TEST(ConvertFromBooleanDSValue, WCharZeroSubWcharAndTruncation) {
         reinterpret_cast<SQLWCHAR const*>(buf.data()), SQL_NTS);
     ASSERT_TRUE(converted.Ok());
     EXPECT_EQ(*converted, "fa");
-    for (size_t i = static_cast<size_t>(buflen); i < buf.size(); ++i) {
+    for (auto i = static_cast<size_t>(buflen); i < buf.size(); ++i) {
       EXPECT_EQ(buf[i], 0xCC);
     }
   }
@@ -2117,7 +2117,7 @@ TEST(ConvertFromArrayDSValue, ToSqlCBinaryExactFitZeroNegativeAndNull) {
 
   // Exact fit: no NUL written, guard bytes untouched
   {
-    SQLLEN const buflen = static_cast<SQLLEN>(src_val.size());
+    auto const buflen = static_cast<SQLLEN>(src_val.size());
     std::vector<char> buf(buflen + 4, '\xDE');
     SQLLEN data_len = -1;
     DataBuffer data = {SQL_C_BINARY, buf.data(), buflen, &data_len};

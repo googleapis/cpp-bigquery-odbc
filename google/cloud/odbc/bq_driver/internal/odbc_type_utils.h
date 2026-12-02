@@ -259,7 +259,7 @@ inline odbc_internal::StatusRecord BoundedCopyToDataBuffer(
   if (dest_data.result_len != nullptr) {
     *dest_data.result_len = static_cast<SQLLEN>(src.size());
   }
-  size_t const capacity = static_cast<size_t>(dest_data.buflen);
+  auto const capacity = static_cast<size_t>(dest_data.buflen);
   if (null_terminate) {
     if (capacity == 0) {
       return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
