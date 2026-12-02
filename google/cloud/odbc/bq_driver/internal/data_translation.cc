@@ -332,6 +332,10 @@ odbc_internal::StatusRecord ConvertFromStringDSValue(DSValue const& src_dsval,
                                       src_len, required_chars,
                                       dest_data.result_len);
   }
+  if (dest_type == SQL_C_BINARY) {
+    return BoundedCopyToDataBuffer(src_view, dest_data,
+                                   /*null_terminate=*/false);
+  }
 
   std::string src_str(src_view);
 
@@ -784,15 +788,6 @@ odbc_internal::StatusRecord ConvertFromStringDSValue(DSValue const& src_dsval,
         return StatusRecord::Ok();
       }
       return StatusRecord{SQLStates::k_22003(), "Numeric value out of range"};
-    }
-    case SQL_C_BINARY: {
-      auto* dest_val = reinterpret_cast<SQLCHAR*>(dest_buf);
-      std::memcpy(dest_val, src_str.data(), src_str.size());
-      reinterpret_cast<char*>(dest_val)[src_str.size()] = '\0';
-      if (res_len) {
-        *res_len = static_cast<SQLLEN>(src_str.size());
-      }
-      return StatusRecord::Ok();
     }
     case SQL_C_NUMERIC: {
       SQL_NUMERIC_STRUCT numst;
@@ -1490,19 +1485,8 @@ StatusRecord ConvertFromArrayDSValue(DSValue const& src_dsval,
           reinterpret_cast<SQLLEN*>(dest_data.result_len));
     }
     case SQL_C_BINARY: {
-      if (dest_data.buflen < src_str.length()) {
-        std::memcpy(dest_data.buf, src_str.c_str(), dest_data.buflen - 1);
-        if (dest_data.result_len) {
-          *dest_data.result_len = dest_data.buflen - 1;
-        }
-        return StatusRecord{SQLStates::k_01004(),
-                            "Binary data, right truncated"};
-      }
-      std::memcpy(dest_data.buf, src_str.c_str(), src_str.length());
-      if (dest_data.result_len) {
-        *dest_data.result_len = src_str.length();
-      }
-      break;
+      return BoundedCopyToDataBuffer(src_str, dest_data,
+                                     /*null_terminate=*/false);
     }
     default: {
       return StatusRecord{SQLStates::k_HY000(), "Conversion is unsupported"};
@@ -1550,9 +1534,6 @@ odbc_internal::StatusRecord ConvertFromIntervalDSValue(DSValue const& src_dsval,
   SQLLEN buffer_length = dest_data.buflen;
   auto* res_len = reinterpret_cast<SQLLEN*>(dest_data.result_len);
 
-  constexpr int kIntervalCharLength = 30;
-  int interval_src_len = interval_src_str.length();
-
   if (!dest_buf) {
     return StatusRecord::Ok();
   }
@@ -1566,24 +1547,30 @@ odbc_internal::StatusRecord ConvertFromIntervalDSValue(DSValue const& src_dsval,
   switch (dest_type) {
     case SQL_C_CHAR: {
       char* dest = reinterpret_cast<char*>(dest_buf);
-      auto whole_digit_count = GetWholeDigitCount(interval_src_str);
-      if (buffer_length > kIntervalCharLength) {
+      auto const src_len = static_cast<SQLLEN>(interval_src_str.size());
+      auto const whole_digit_count =
+          static_cast<SQLLEN>(GetWholeDigitCount(interval_src_str));
+      if (buffer_length > src_len) {
+        std::memcpy(dest, interval_src_str.data(),
+                    static_cast<size_t>(src_len));
+        dest[src_len] = '\0';
         if (res_len) {
-          *res_len = interval_src_str.length();
+          *res_len = src_len;
         }
-        std::strncpy(dest, interval_src_str.c_str(), interval_src_len);
-        dest[interval_src_len] = '\0';
       } else if (buffer_length > whole_digit_count) {
-        if (res_len) {
-          *res_len = interval_src_str.length();
+        auto const copy_len = static_cast<size_t>(buffer_length - 1);
+        if (copy_len > 0) {
+          std::memcpy(dest, interval_src_str.data(), copy_len);
         }
-        std::strncpy(dest, interval_src_str.c_str(), interval_src_len);
-        dest[interval_src_len] = '\0';
+        dest[copy_len] = '\0';
+        if (res_len) {
+          *res_len = src_len;
+        }
         LOG(WARNING)
             << "ConvertFromIntervalDSValue:: Data truncated for SQL_C_CHAR.";
         status_record = StatusRecord{SQLStates::k_01004(), "Data truncated"};
       } else {
-        strncpy(dest, "Y-M D H:M:S", buffer_length - 1);
+        dest[0] = '\0';
         LOG(ERROR) << "ConvertFromIntervalDSValue:: Buffer length is "
                       "insufficient for SQL_C_CHAR.";
         status_record =
@@ -1724,46 +1711,18 @@ StatusRecord ConvertFromBooleanDSValue(DSValue const& src_dsval,
   StatusRecord status_record = StatusRecord::Ok();
   switch (dest_data.type) {
     case SQL_C_CHAR: {
-      auto* dest = reinterpret_cast<char*>(dest_data.buf);
-      SQLLEN len = src_str.size();
-      if (dest_data.buflen < len) {
-        std::memcpy(dest, src_str.c_str(), dest_data.buflen - 1);
-        dest[dest_data.buflen - 1] = '\0';
-        status_record =
-            StatusRecord{SQLStates::k_01004(), "String data, right truncated"};
-        LOG(WARNING)
-            << "ConvertFromBooleanDSValue:: String data, right truncated";
-      } else {
-        std::memcpy(dest, src_str.c_str(), len);
-        dest[len] = '\0';
-      }
-      if (dest_data.result_len) {
-        *dest_data.result_len = len;
-      }
-      break;
+      return BoundedCopyToDataBuffer(src_str, dest_data,
+                                     /*null_terminate=*/true);
     }
 
     case SQL_C_WCHAR: {
-      auto* dest = reinterpret_cast<wchar_t*>(dest_data.buf);
-      std::wstring wstr(src_str.begin(), src_str.end());
-      SQLLEN wstr_len = wstr.size();
-      size_t wchar_len = dest_data.buflen / sizeof(wchar_t);
-
-      if (wchar_len < wstr_len + 1) {
-        std::wcsncpy(dest, wstr.c_str(), wchar_len - 1);
-        dest[wchar_len - 1] = L'\0';
-        status_record =
-            StatusRecord{SQLStates::k_01004(), "String data, right truncated"};
-        LOG(WARNING)
-            << "ConvertFromBooleanDSValue:: String data, right truncated";
-      } else {
-        std::wcsncpy(dest, wstr.c_str(), wstr_len);
-        dest[wstr_len] = L'\0';
+      StatusRecordOr<std::wstring> wstr = Utf8ToUtf16(src_str);
+      if (!wstr.Ok()) {
+        LOG(ERROR) << "ConvertFromBooleanDSValue::Utf8ToUtf16:: "
+                   << wstr.GetStatusRecord().message;
+        return StatusRecord{SQLStates::k_HY000(), "Conversion Failed"};
       }
-      if (dest_data.result_len) {
-        *dest_data.result_len = wstr_len * sizeof(wchar_t);
-      }
-      break;
+      return BoundedWideCopyToDataBuffer(*wstr, dest_data);
     }
 
     case SQL_C_BINARY: {
