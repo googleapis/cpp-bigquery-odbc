@@ -1547,8 +1547,8 @@ odbc_internal::StatusRecord ConvertFromIntervalDSValue(DSValue const& src_dsval,
   switch (dest_type) {
     case SQL_C_CHAR: {
       char* dest = reinterpret_cast<char*>(dest_buf);
-      SQLLEN const src_len = static_cast<SQLLEN>(interval_src_str.size());
-      SQLLEN const whole_digit_count =
+      auto const src_len = static_cast<SQLLEN>(interval_src_str.size());
+      auto const whole_digit_count =
           static_cast<SQLLEN>(GetWholeDigitCount(interval_src_str));
       if (buffer_length > src_len) {
         std::memcpy(dest, interval_src_str.data(),
@@ -1558,7 +1558,7 @@ odbc_internal::StatusRecord ConvertFromIntervalDSValue(DSValue const& src_dsval,
           *res_len = src_len;
         }
       } else if (buffer_length > whole_digit_count) {
-        size_t const copy_len = static_cast<size_t>(buffer_length - 1);
+        auto const copy_len = static_cast<size_t>(buffer_length - 1);
         if (copy_len > 0) {
           std::memcpy(dest, interval_src_str.data(), copy_len);
         }
