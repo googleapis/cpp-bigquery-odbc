@@ -16,6 +16,7 @@
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include <gtest/gtest.h>
+#include <algorithm>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -458,6 +459,38 @@ TEST(WriteWideToWireBufferTruncating, Utf16WireEncodingTruncatesAndTerminates) {
   EXPECT_EQ(static_cast<uint16_t>('l'), buf[2]);
   EXPECT_EQ(0U, buf[3]);
   EXPECT_EQ(0xBEEFU, buf[4]);
+}
+
+TEST(WStrToOutputBufferResponse, Utf8WireEncodingUsesUtf8ByteLength) {
+  struct EncodingGuard {
+    ~EncodingGuard() { SetWcharEncodingFromConfig(""); }
+  } guard;
+  SetWcharEncodingFromConfig("UTF-8");
+
+  // "aé" -> 2 wide chars, 3 UTF-8 bytes
+  auto wstr_or = Utf8ToUtf16("a\xC3\xA9");
+  ASSERT_TRUE(wstr_or.Ok());
+  auto const src_len = static_cast<SQLINTEGER>(wstr_or->size());
+
+  // Buffer of 4 bytes fits 3 UTF-8 bytes + NUL without overflow.
+  std::vector<unsigned char> buf(6, 0xCCU);
+  SQLLEN res_len = 0;
+  StatusRecord ok_status = WStrToOutputBufferResponse(
+      *wstr_or, buf.data(), 4, src_len, src_len + 1, &res_len);
+  EXPECT_TRUE(ok_status.ok());
+  EXPECT_EQ(3, res_len);
+  EXPECT_STREQ("a\xC3\xA9", reinterpret_cast<char const*>(buf.data()));
+  EXPECT_EQ(0xCCU, buf[4]);
+
+  // Buffer of 3 bytes cannot fit 3 UTF-8 bytes + NUL -> returns 22003 without
+  // writing past buffer bounds.
+  std::fill(buf.begin(), buf.end(), 0xCCU);
+  res_len = -1;
+  StatusRecord small_status = WStrToOutputBufferResponse(
+      *wstr_or, buf.data(), 3, src_len, src_len + 1, &res_len);
+  EXPECT_FALSE(small_status.ok());
+  EXPECT_EQ(SQLStates::k_22003(), small_status.sql_state);
+  EXPECT_EQ(std::vector<unsigned char>(6, 0xCCU), buf);
 }
 #endif
 

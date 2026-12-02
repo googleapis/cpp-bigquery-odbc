@@ -13,6 +13,8 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_driver/odbc_sql_results.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_internal_commons.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_commons.h"
 #include "google/cloud/odbc/bq_driver/odbc_descriptor.h"
 #include "google/cloud/odbc/bq_driver/odbc_diagnostics.h"
@@ -20,6 +22,11 @@
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -799,5 +806,609 @@ TEST(SQLNativeSqlW, LargeSqlTruncationAndNullGuards) {
                                        out_wbuf.data(), 16, &out_len));
   EXPECT_EQ(SQLStates::k_HY090(),
             conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
+namespace {
+
+using google::cloud::odbc_bq_driver_internal::BqConvertSQLWCHARToString;
+using google::cloud::odbc_bq_driver_internal::BQDataType;
+using google::cloud::odbc_bq_driver_internal::DSRow;
+using google::cloud::odbc_bq_driver_internal::DSValue;
+using google::cloud::odbc_bq_driver_internal::kNullValue;
+using google::cloud::odbc_bq_driver_internal::ResultSet;
+using google::cloud::odbc_bq_driver_internal::StringToDSValue;
+using google::cloud::odbc_bq_driver_internal::WireWcharSize;
+
+DSValue MakeDSValue(std::string const& s) {
+  DSValue v;
+  StringToDSValue(s, v);
+  return v;
+}
+
+StatementHandle MakeSingleRowHandle(
+    std::vector<std::pair<BQDataType, DSValue>> const& columns) {
+  StatementHandle handle =
+      CreateStmtHandleWithState(StmtStates::kStatementExecutedWithRs);
+  ResultSet result_set;
+  DSRow row;
+  for (size_t i = 0; i < columns.size(); ++i) {
+    result_set.row_schema.push_back(
+        {static_cast<int>(i), columns[i].first, false});
+    row.push_back(columns[i].second);
+  }
+  result_set.rows.push_back(std::move(row));
+  result_set.cursor = 0;
+  handle.SetResultSet(result_set);
+  return handle;
+}
+
+}  // namespace
+
+TEST(SQLGetData, FixedLengthCTypesOnStringColumnWithZeroAndSmallBuffer) {
+  StatementHandle handle = MakeSingleRowHandle({
+      {BQDataType::kString, MakeDSValue("12345")},
+      {BQDataType::kString, MakeDSValue("3.14159")},
+      {BQDataType::kString, MakeDSValue("42")},
+  });
+
+  // SQL_C_SBIGINT with BufferLength = 0 and BufferLength < ds_val.size()
+  int64_t out_i64 = 0;
+  SQLLEN ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_SBIGINT, &out_i64, 0, &ind));
+  EXPECT_EQ(12345, out_i64);
+  EXPECT_EQ(static_cast<SQLLEN>(sizeof(int64_t)), ind);
+
+  out_i64 = 0;
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_SBIGINT, &out_i64, 4, &ind));
+  EXPECT_EQ(12345, out_i64);
+  EXPECT_EQ(static_cast<SQLLEN>(sizeof(int64_t)), ind);
+
+  // Repeated call must not attempt piecewise staging or OOB reads.
+  out_i64 = 0;
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_SBIGINT, &out_i64, 4, &ind));
+  EXPECT_EQ(12345, out_i64);
+
+  // SQL_C_DOUBLE with BufferLength = 0 and BufferLength < ds_val.size()
+  SQLDOUBLE out_double = 0.0;
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 2, SQL_C_DOUBLE, &out_double, 0, &ind));
+  EXPECT_DOUBLE_EQ(3.14159, out_double);
+  EXPECT_EQ(static_cast<SQLLEN>(sizeof(SQLDOUBLE)), ind);
+
+  out_double = 0.0;
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 2, SQL_C_DOUBLE, &out_double, 2, &ind));
+  EXPECT_DOUBLE_EQ(3.14159, out_double);
+
+  // SQL_C_INTERVAL_YEAR with BufferLength = 0 and BufferLength = 1
+  SQL_INTERVAL_STRUCT out_interval = {};
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS, SQLGetDataInternal(&handle, 3, SQL_C_INTERVAL_YEAR,
+                                            &out_interval, 0, &ind));
+  EXPECT_EQ(static_cast<SQLINTERVAL>(SQL_C_INTERVAL_YEAR),
+            out_interval.interval_type);
+  EXPECT_EQ(42U, out_interval.intval.year_month.year);
+  EXPECT_EQ(static_cast<SQLLEN>(sizeof(SQL_INTERVAL_STRUCT)), ind);
+
+  out_interval = {};
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS, SQLGetDataInternal(&handle, 3, SQL_C_INTERVAL_YEAR,
+                                            &out_interval, 1, &ind));
+  EXPECT_EQ(42U, out_interval.intval.year_month.year);
+}
+
+TEST(SQLGetData, SubWcharAndZeroBufferLengthsDoNotUnderflowOrWrite) {
+  StatementHandle handle = MakeSingleRowHandle({
+      {BQDataType::kString, MakeDSValue("hello")},
+      {BQDataType::kString, MakeDSValue("")},
+  });
+  size_t const wire_sz = WireWcharSize();
+
+  // SQL_C_CHAR with BufferLength = 0 leaves guard bytes untouched and returns
+  // 01004 with full byte length.
+  constexpr uint8_t kGuard = 0xA5U;
+  std::vector<uint8_t> guard_buf(16, kGuard);
+  SQLLEN ind = -1;
+  ASSERT_EQ(
+      SQL_SUCCESS_WITH_INFO,
+      SQLGetDataInternal(&handle, 1, SQL_C_CHAR, guard_buf.data(), 0, &ind));
+  EXPECT_EQ(5, ind);
+  EXPECT_EQ(std::vector<uint8_t>(16, kGuard), guard_buf);
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_01004(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+
+  // Follow-up full read after length probe succeeds cleanly.
+  std::vector<char> char_buf(8, '\x7F');
+  ASSERT_EQ(SQL_SUCCESS, SQLGetDataInternal(&handle, 1, SQL_C_CHAR,
+                                            char_buf.data(), 6, &ind));
+  EXPECT_EQ(5, ind);
+  EXPECT_STREQ("hello", char_buf.data());
+
+  // SQL_C_CHAR with BufferLength = 1 writes only NUL terminator.
+  std::fill(guard_buf.begin(), guard_buf.end(), kGuard);
+  ASSERT_EQ(
+      SQL_SUCCESS_WITH_INFO,
+      SQLGetDataInternal(&handle, 1, SQL_C_CHAR, guard_buf.data(), 1, &ind));
+  EXPECT_EQ(5, ind);
+  EXPECT_EQ(0U, guard_buf[0]);
+  EXPECT_EQ(kGuard, guard_buf[1]);
+
+  // SQL_C_WCHAR with every sub-wchar BufferLength in [0, WireWcharSize() - 1]
+  // writes nothing and returns 01004 with full wide byte length.
+  for (size_t buf_len = 0; buf_len < wire_sz; ++buf_len) {
+    std::fill(guard_buf.begin(), guard_buf.end(), kGuard);
+    ind = -1;
+    ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+              SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, guard_buf.data(),
+                                 static_cast<SQLLEN>(buf_len), &ind))
+        << "buf_len=" << buf_len;
+    EXPECT_EQ(static_cast<SQLLEN>(5U * wire_sz), ind);
+    EXPECT_EQ(std::vector<uint8_t>(16, kGuard), guard_buf);
+    ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(SQLStates::k_01004(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+
+  // SQL_C_WCHAR with BufferLength == WireWcharSize() writes a single full wide
+  // NUL and leaves trailing guard bytes untouched.
+  std::fill(guard_buf.begin(), guard_buf.end(), kGuard);
+  ind = -1;
+  ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+            SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, guard_buf.data(),
+                               static_cast<SQLLEN>(wire_sz), &ind));
+  EXPECT_EQ(static_cast<SQLLEN>(5U * wire_sz), ind);
+  for (size_t i = 0; i < wire_sz; ++i) {
+    EXPECT_EQ(0U, guard_buf[i]);
+  }
+  EXPECT_EQ(kGuard, guard_buf[wire_sz]);
+
+  // Empty string with BufferLength = 0 (CHAR) and sub-wchar (WCHAR) does not
+  // write out of bounds.
+  std::fill(guard_buf.begin(), guard_buf.end(), kGuard);
+  ASSERT_EQ(
+      SQL_SUCCESS_WITH_INFO,
+      SQLGetDataInternal(&handle, 2, SQL_C_CHAR, guard_buf.data(), 0, &ind));
+  EXPECT_EQ(0, ind);
+  EXPECT_EQ(std::vector<uint8_t>(16, kGuard), guard_buf);
+
+  if (wire_sz > 1U) {
+    std::fill(guard_buf.begin(), guard_buf.end(), kGuard);
+    ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+              SQLGetDataInternal(&handle, 2, SQL_C_WCHAR, guard_buf.data(),
+                                 static_cast<SQLLEN>(wire_sz - 1U), &ind));
+    EXPECT_EQ(0, ind);
+    EXPECT_EQ(std::vector<uint8_t>(16, kGuard), guard_buf);
+  }
+}
+
+TEST(SQLGetData, PiecewiseCharAndBinaryReportRemainingLengthAndGuardBounds) {
+  StatementHandle handle = MakeSingleRowHandle({
+      {BQDataType::kString, MakeDSValue("abcdefghij")},
+      {BQDataType::kString, MakeDSValue("hello")},
+      {BQDataType::kString, MakeDSValue("0123456789")},
+  });
+
+  // Piecewise SQL_C_CHAR with pre-filled non-zero buffer.
+  constexpr uint8_t kFill = 0xCCU;
+  std::vector<uint8_t> buf(8, kFill);
+  SQLLEN ind = 0;
+  std::string assembled;
+
+  std::vector<SQLLEN> const expected_remaining = {10, 7, 4, 1};
+  std::vector<std::string> const expected_chunks = {"abc", "def", "ghi", "j"};
+  for (size_t i = 0; i < expected_chunks.size(); ++i) {
+    std::fill(buf.begin(), buf.end(), kFill);
+    SQLRETURN const rc =
+        SQLGetDataInternal(&handle, 1, SQL_C_CHAR, buf.data(), 4, &ind);
+    bool const is_last = (i + 1 == expected_chunks.size());
+    ASSERT_EQ(is_last ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO, rc);
+    EXPECT_EQ(expected_remaining[i], ind);
+    EXPECT_STREQ(expected_chunks[i].c_str(),
+                 reinterpret_cast<char const*>(buf.data()));
+    EXPECT_EQ(kFill, buf[4]);
+    if (is_last) {
+      EXPECT_TRUE(handle.GetDiagnostics().GetStatusRecords().empty());
+    } else {
+      ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+      EXPECT_EQ(SQLStates::k_01004(),
+                handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+    }
+    assembled.append(reinterpret_cast<char const*>(buf.data()));
+  }
+  EXPECT_EQ("abcdefghij", assembled);
+
+  // BufferLength == ds_val.size() (no room for NUL) stages and splits cleanly.
+  std::fill(buf.begin(), buf.end(), kFill);
+  ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+            SQLGetDataInternal(&handle, 2, SQL_C_CHAR, buf.data(), 5, &ind));
+  EXPECT_EQ(5, ind);
+  EXPECT_STREQ("hell", reinterpret_cast<char const*>(buf.data()));
+  EXPECT_EQ(kFill, buf[5]);
+
+  std::fill(buf.begin(), buf.end(), kFill);
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 2, SQL_C_CHAR, buf.data(), 5, &ind));
+  EXPECT_EQ(1, ind);
+  EXPECT_STREQ("o", reinterpret_cast<char const*>(buf.data()));
+  EXPECT_EQ(kFill, buf[5]);
+
+  // Piecewise SQL_C_BINARY writes no NUL terminator and respects guard bytes.
+  std::fill(buf.begin(), buf.end(), kFill);
+  ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+            SQLGetDataInternal(&handle, 3, SQL_C_BINARY, buf.data(), 0, &ind));
+  EXPECT_EQ(10, ind);
+  EXPECT_EQ(kFill, buf[0]);
+
+  std::string bin_assembled;
+  std::vector<SQLLEN> const expected_bin_rem = {10, 6, 2};
+  std::vector<size_t> const expected_bin_copy = {4, 4, 2};
+  for (size_t i = 0; i < expected_bin_rem.size(); ++i) {
+    std::fill(buf.begin(), buf.end(), kFill);
+    SQLRETURN const rc =
+        SQLGetDataInternal(&handle, 3, SQL_C_BINARY, buf.data(), 4, &ind);
+    bool const is_last = (i + 1 == expected_bin_rem.size());
+    ASSERT_EQ(is_last ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO, rc);
+    EXPECT_EQ(expected_bin_rem[i], ind);
+    EXPECT_EQ(kFill, buf[expected_bin_copy[i]]);
+    bin_assembled.append(reinterpret_cast<char const*>(buf.data()),
+                         expected_bin_copy[i]);
+  }
+  EXPECT_EQ("0123456789", bin_assembled);
+}
+
+TEST(SQLGetData, PiecewiseWcharUnalignedBufferAndFullWideNulOnFinalChunk) {
+  // 6 Unicode code points: "aébcde" (non-ASCII + ASCII).
+  std::string const input =
+      "a\xC3\xA9"
+      "bcde";
+  StatementHandle handle =
+      MakeSingleRowHandle({{BQDataType::kString, MakeDSValue(input)}});
+  size_t const wire_sz = WireWcharSize();
+
+  // Room for 2 wide chars + 1 wide NUL + 1 unaligned trailing byte.
+  size_t const unaligned_len = (3U * wire_sz) + 1U;
+  constexpr uint8_t kFill = 0xEEU;
+  std::vector<uint8_t> buf(unaligned_len + 8U, kFill);
+  SQLLEN ind = 0;
+  std::string assembled;
+
+  std::vector<size_t> const expected_rem_chars = {6U, 4U, 2U};
+  for (size_t i = 0; i < expected_rem_chars.size(); ++i) {
+    std::fill(buf.begin(), buf.end(), kFill);
+    SQLRETURN const rc =
+        SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, buf.data(),
+                           static_cast<SQLLEN>(unaligned_len), &ind);
+    bool const is_last = (i + 1 == expected_rem_chars.size());
+    ASSERT_EQ(is_last ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO, rc);
+    EXPECT_EQ(static_cast<SQLLEN>(expected_rem_chars[i] * wire_sz), ind);
+
+    // Every chunk (especially the final chunk over 0xEE-filled storage) must
+    // have a complete WireWcharSize()-byte NUL terminator immediately after
+    // the 2 copied wide characters, leaving the unaligned trailing byte and
+    // guard bytes untouched.
+    size_t const payload_bytes = 2U * wire_sz;
+    for (size_t b = 0; b < wire_sz; ++b) {
+      EXPECT_EQ(0U, buf[payload_bytes + b])
+          << "chunk=" << i << " nul_byte=" << b;
+    }
+    EXPECT_EQ(kFill, buf[3U * wire_sz]);
+    EXPECT_EQ(kFill, buf[unaligned_len]);
+
+    auto decoded = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(buf.data()), SQL_NTS);
+    ASSERT_TRUE(decoded.Ok());
+    assembled.append(*decoded);
+  }
+  EXPECT_EQ(input, assembled);
+}
+
+#ifndef _WIN32
+TEST(SQLGetData, PiecewiseWcharRespectsConfiguredWcharEncodings) {
+  struct EncodingGuard {
+    ~EncodingGuard() {
+      google::cloud::odbc_bq_driver_internal::SetWcharEncodingFromConfig("");
+    }
+  } guard;
+
+  // 1. UTF-16LE (WireWcharSize() == 2 even when sizeof(SQLWCHAR) == 4):
+  // Ensure wide NUL is written at byte offset 6..7 (not index 3 * 4 = 12).
+  google::cloud::odbc_bq_driver_internal::SetWcharEncodingFromConfig(
+      "UTF-16LE");
+  ASSERT_EQ(2U, WireWcharSize());
+  {
+    StatementHandle handle =
+        MakeSingleRowHandle({{BQDataType::kString, MakeDSValue("abcdef")}});
+    constexpr uint8_t kFill = 0xEEU;
+    std::vector<uint8_t> buf(24, kFill);
+    SQLLEN ind = 0;
+
+    // Sub-wchar BufferLength = 1 writes nothing.
+    ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+              SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, buf.data(), 1, &ind));
+    EXPECT_EQ(12, ind);
+    EXPECT_EQ(std::vector<uint8_t>(24, kFill), buf);
+
+    // BufferLength = 8 (3 UTF-16LE chars + 2-byte NUL).
+    ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+              SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, buf.data(), 8, &ind));
+    EXPECT_EQ(12, ind);
+    EXPECT_EQ(0U, buf[6]);
+    EXPECT_EQ(0U, buf[7]);
+    for (size_t i = 8; i < buf.size(); ++i) {
+      EXPECT_EQ(kFill, buf[i]) << "OOB write at byte " << i;
+    }
+    auto part1 = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(buf.data()), SQL_NTS);
+    ASSERT_TRUE(part1.Ok());
+    EXPECT_EQ("abc", *part1);
+
+    std::fill(buf.begin(), buf.end(), kFill);
+    ASSERT_EQ(SQL_SUCCESS,
+              SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, buf.data(), 8, &ind));
+    EXPECT_EQ(6, ind);
+    EXPECT_EQ(0U, buf[6]);
+    EXPECT_EQ(0U, buf[7]);
+    EXPECT_EQ(kFill, buf[8]);
+    auto part2 = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(buf.data()), SQL_NTS);
+    ASSERT_TRUE(part2.Ok());
+    EXPECT_EQ("def", *part2);
+  }
+
+  // 2. UTF-8 (WireWcharSize() == 1) with non-ASCII input.
+  google::cloud::odbc_bq_driver_internal::SetWcharEncodingFromConfig("UTF-8");
+  ASSERT_EQ(1U, WireWcharSize());
+  {
+    std::string const input = "a\xC3\xA9z";  // 4 UTF-8 bytes
+    StatementHandle handle =
+        MakeSingleRowHandle({{BQDataType::kString, MakeDSValue(input)}});
+    constexpr uint8_t kFill = 0xEEU;
+    std::vector<uint8_t> buf(8, kFill);
+    SQLLEN ind = 0;
+
+    ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+              SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, buf.data(), 3, &ind));
+    EXPECT_EQ(4, ind);
+    EXPECT_EQ(0U, buf[2]);
+    EXPECT_EQ(kFill, buf[3]);
+    std::string assembled(reinterpret_cast<char const*>(buf.data()));
+
+    std::fill(buf.begin(), buf.end(), kFill);
+    ASSERT_EQ(SQL_SUCCESS,
+              SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, buf.data(), 3, &ind));
+    EXPECT_EQ(2, ind);
+    EXPECT_EQ(0U, buf[2]);
+    EXPECT_EQ(kFill, buf[3]);
+    assembled.append(reinterpret_cast<char const*>(buf.data()));
+    EXPECT_EQ(input, assembled);
+  }
+}
+#endif
+
+TEST(SQLGetData, StructColumnFullAndPiecewiseCharAndWchar) {
+  std::string const raw_struct = R"({"f":[{"v":"x"}]})";
+  std::string const expected_wrapped = R"({"v":{"f":[{"v":"x"}]}})";
+  std::string const float_struct = R"({"a":1e9,"b":1e9})";
+  std::string const expected_float_wrapped =
+      R"({"v":{"a":1000000000.0,"b":1000000000.0}})";
+  StatementHandle handle = MakeSingleRowHandle({
+      {BQDataType::kStruct, MakeDSValue(raw_struct)},
+      {BQDataType::kStruct, MakeDSValue(float_struct)},
+  });
+  size_t const wire_sz = WireWcharSize();
+
+  // Full read as SQL_C_CHAR (even when buffer >= raw_struct.size(), wrapped
+  // JSON +6 bytes must not be truncated).
+  std::vector<char> char_buf(64, '\x5A');
+  SQLLEN ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_CHAR, char_buf.data(),
+                               static_cast<SQLLEN>(char_buf.size()), &ind));
+  EXPECT_EQ(static_cast<SQLLEN>(expected_wrapped.size()), ind);
+  EXPECT_STREQ(expected_wrapped.c_str(), char_buf.data());
+
+  // Full read as SQL_C_WCHAR.
+  std::vector<uint8_t> wbuf((expected_wrapped.size() + 4U) * wire_sz, 0x5AU);
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, wbuf.data(),
+                               static_cast<SQLLEN>(wbuf.size()), &ind));
+  EXPECT_EQ(static_cast<SQLLEN>(expected_wrapped.size() * wire_sz), ind);
+  for (size_t b = 0; b < wire_sz; ++b) {
+    EXPECT_EQ(0U, wbuf[(expected_wrapped.size() * wire_sz) + b]);
+  }
+  auto decoded_full = BqConvertSQLWCHARToString(
+      reinterpret_cast<SQLWCHAR const*>(wbuf.data()), SQL_NTS);
+  ASSERT_TRUE(decoded_full.Ok());
+  EXPECT_EQ(expected_wrapped, *decoded_full);
+
+  // Piecewise read of STRUCT as SQL_C_WCHAR.
+  size_t const chunk_buf_bytes = 6U * wire_sz;  // 5 chars + 1 wide NUL
+  std::vector<uint8_t> chunk_buf(chunk_buf_bytes + 4U, 0x5AU);
+  std::string assembled;
+  for (int iter = 0; iter < 16; ++iter) {
+    std::fill(chunk_buf.begin(), chunk_buf.end(), 0x5AU);
+    SQLRETURN const rc =
+        SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, chunk_buf.data(),
+                           static_cast<SQLLEN>(chunk_buf_bytes), &ind);
+    ASSERT_TRUE(rc == SQL_SUCCESS || rc == SQL_SUCCESS_WITH_INFO);
+    auto part = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(chunk_buf.data()), SQL_NTS);
+    ASSERT_TRUE(part.Ok());
+    assembled.append(*part);
+    if (rc == SQL_SUCCESS) {
+      break;
+    }
+  }
+  EXPECT_EQ(expected_wrapped, assembled);
+
+  // STRUCT whose JSON re-serialization expands beyond +6 bytes succeeds in full
+  // for both SQL_C_CHAR and SQL_C_WCHAR.
+  std::fill(char_buf.begin(), char_buf.end(), '\x5A');
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 2, SQL_C_CHAR, char_buf.data(),
+                               static_cast<SQLLEN>(char_buf.size()), &ind));
+  EXPECT_EQ(static_cast<SQLLEN>(expected_float_wrapped.size()), ind);
+  EXPECT_STREQ(expected_float_wrapped.c_str(), char_buf.data());
+
+  std::vector<uint8_t> float_wbuf(
+      (expected_float_wrapped.size() + 4U) * wire_sz, 0x5AU);
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 2, SQL_C_WCHAR, float_wbuf.data(),
+                               static_cast<SQLLEN>(float_wbuf.size()), &ind));
+  EXPECT_EQ(static_cast<SQLLEN>(expected_float_wrapped.size() * wire_sz), ind);
+  auto decoded_float = BqConvertSQLWCHARToString(
+      reinterpret_cast<SQLWCHAR const*>(float_wbuf.data()), SQL_NTS);
+  ASSERT_TRUE(decoded_float.Ok());
+  EXPECT_EQ(expected_float_wrapped, *decoded_float);
+}
+
+#ifndef _WIN32
+TEST(SQLGetData, FailedStagedConversionReturnsErrorWithoutStaleData) {
+  std::string const prior_secret =
+      "PRIOR_COLUMN_CONTENT_SHOULD_NEVER_LEAK_0123456789";
+  DSValue const invalid_utf8_bytes = {'\xFF', '\xFE', '\xFD',
+                                      '\xFC', '\xFB', '\xFA'};
+  StatementHandle handle = MakeSingleRowHandle({
+      {BQDataType::kString, MakeDSValue(prior_secret)},
+      {BQDataType::kBytes, invalid_utf8_bytes},
+      {BQDataType::kString, invalid_utf8_bytes},
+  });
+  size_t const wire_sz = WireWcharSize();
+
+  // Populate ResultSet::translated_data with a partial SQL_C_WCHAR fetch of
+  // column 1.
+  std::vector<uint8_t> wbuf(4U * wire_sz, 0xABU);
+  SQLLEN ind = 0;
+  ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+            SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, wbuf.data(),
+                               static_cast<SQLLEN>(wbuf.size()), &ind));
+  ASSERT_FALSE(handle.GetResultSet().translated_data.data.empty());
+
+  // Column 2 (invalid-UTF-8 BYTES) fails conversion; must return SQL_ERROR,
+  // clear staged buffer, and leave caller buffer untouched.
+  std::fill(wbuf.begin(), wbuf.end(), 0xABU);
+  ASSERT_EQ(SQL_ERROR,
+            SQLGetDataInternal(&handle, 2, SQL_C_WCHAR, wbuf.data(),
+                               static_cast<SQLLEN>(2U * wire_sz), &ind));
+  EXPECT_EQ(std::vector<uint8_t>(4U * wire_sz, 0xABU), wbuf);
+  EXPECT_TRUE(handle.GetResultSet().translated_data.data.empty());
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY000(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+
+  // Repeat with column 3 (invalid-UTF-8 STRING) after re-populating staged
+  // buffer from column 1.
+  ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+            SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, wbuf.data(),
+                               static_cast<SQLLEN>(wbuf.size()), &ind));
+  std::fill(wbuf.begin(), wbuf.end(), 0xABU);
+  ASSERT_EQ(SQL_ERROR,
+            SQLGetDataInternal(&handle, 3, SQL_C_WCHAR, wbuf.data(),
+                               static_cast<SQLLEN>(2U * wire_sz), &ind));
+  EXPECT_EQ(std::vector<uint8_t>(4U * wire_sz, 0xABU), wbuf);
+  EXPECT_TRUE(handle.GetResultSet().translated_data.data.empty());
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY000(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+
+  // Also verify across rows when advancing with SQLFetchInternal.
+  StatementHandle multi_row =
+      CreateStmtHandleWithState(StmtStates::kStatementExecutedWithRs);
+  ResultSet multi_rs;
+  multi_rs.row_schema.push_back({0, BQDataType::kString, false});
+  multi_rs.rows.push_back({MakeDSValue(prior_secret)});
+  multi_rs.rows.push_back({invalid_utf8_bytes});
+  multi_rs.cursor = 0;
+  multi_row.SetResultSet(multi_rs);
+
+  ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+            SQLGetDataInternal(&multi_row, 1, SQL_C_WCHAR, wbuf.data(),
+                               static_cast<SQLLEN>(wbuf.size()), &ind));
+  ASSERT_EQ(SQL_SUCCESS, SQLFetchInternal(&multi_row));
+  std::fill(wbuf.begin(), wbuf.end(), 0xABU);
+  ASSERT_EQ(SQL_ERROR,
+            SQLGetDataInternal(&multi_row, 1, SQL_C_WCHAR, wbuf.data(),
+                               static_cast<SQLLEN>(2U * wire_sz), &ind));
+  EXPECT_EQ(std::vector<uint8_t>(4U * wire_sz, 0xABU), wbuf);
+  EXPECT_TRUE(multi_row.GetResultSet().translated_data.data.empty());
+}
+#endif
+
+TEST(SQLGetData, NullValuesWithSmallBuffersAndTypeChangeBetweenCalls) {
+  StatementHandle handle = MakeSingleRowHandle({
+      {BQDataType::kString, kNullValue},
+      {BQDataType::kString, MakeDSValue("abcdefgh")},
+  });
+  constexpr uint8_t kGuard = 0x55U;
+  std::vector<uint8_t> buf(16, kGuard);
+  SQLLEN ind = 0;
+
+  // NULL values with zero/small buffers across variable and fixed C types.
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_CHAR, buf.data(), 0, &ind));
+  EXPECT_EQ(SQL_NULL_DATA, ind);
+  EXPECT_EQ(std::vector<uint8_t>(16, kGuard), buf);
+
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, buf.data(), 0, &ind));
+  EXPECT_EQ(SQL_NULL_DATA, ind);
+  EXPECT_EQ(std::vector<uint8_t>(16, kGuard), buf);
+
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_WCHAR, buf.data(), 1, &ind));
+  EXPECT_EQ(SQL_NULL_DATA, ind);
+  EXPECT_EQ(std::vector<uint8_t>(16, kGuard), buf);
+
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_BINARY, buf.data(), 0, &ind));
+  EXPECT_EQ(SQL_NULL_DATA, ind);
+  EXPECT_EQ(std::vector<uint8_t>(16, kGuard), buf);
+
+  int64_t out_i64 = 777;
+  ind = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDataInternal(&handle, 1, SQL_C_SBIGINT, &out_i64, 0, &ind));
+  EXPECT_EQ(SQL_NULL_DATA, ind);
+  EXPECT_EQ(777, out_i64);
+
+  // NULL value without indicator pointer returns 22002.
+  ASSERT_EQ(SQL_ERROR,
+            SQLGetDataInternal(&handle, 1, SQL_C_CHAR, buf.data(), 0, nullptr));
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_22002(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+
+  // Changing target C type between multipart calls on the same column fails
+  // with HY000.
+  ASSERT_EQ(SQL_SUCCESS_WITH_INFO,
+            SQLGetDataInternal(&handle, 2, SQL_C_CHAR, buf.data(), 4, &ind));
+  EXPECT_STREQ("abc", reinterpret_cast<char const*>(buf.data()));
+
+  ASSERT_EQ(SQL_ERROR,
+            SQLGetDataInternal(&handle, 2, SQL_C_WCHAR, buf.data(), 8, &ind));
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY000(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_THAT(handle.GetDiagnostics().GetStatusRecords()[0].message,
+              HasSubstr("Changing types between multipart SQLGetData() calls "
+                        "is not supported"));
+
+  ASSERT_EQ(SQL_ERROR,
+            SQLGetDataInternal(&handle, 2, SQL_C_SBIGINT, &out_i64, 0, &ind));
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY000(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
 }
 }  // namespace google::cloud::odbc_bq_driver

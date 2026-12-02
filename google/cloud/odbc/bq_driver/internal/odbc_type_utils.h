@@ -328,6 +328,41 @@ inline odbc_internal::StatusRecord WStrToOutputBufferResponse(
     return status_record;
   }
 
+#ifndef _WIN32
+  if (GetEffectiveWireEncoding() == WireEncoding::kUtf8) {
+    auto utf8_res = Utf16ToUtf8(wstr);
+    if (!utf8_res.Ok()) {
+      return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_HY000(),
+                                         "UTF-8 wire conversion failed"};
+    }
+    std::string const& utf8_str = *utf8_res;
+    auto const utf8_len = static_cast<SQLLEN>(utf8_str.size());
+    if (buffer_length > utf8_len) {
+      if (res_len) {
+        *res_len = utf8_len;
+      }
+      if (dest_buf) {
+        if (!utf8_str.empty()) {
+          std::memcpy(dest_buf, utf8_str.data(), utf8_str.size());
+        }
+        static_cast<char*>(dest_buf)[utf8_str.size()] = '\0';
+      }
+      return status_record;
+    }
+    if (supp_max_len <= src_len && supp_max_len <= buffer_length &&
+        buffer_length > 0) {
+      auto trunc_status = WriteWideToWireBufferTruncating(
+          wstr, dest_buf, static_cast<size_t>(buffer_length));
+      if (res_len) {
+        *res_len = buffer_length;
+      }
+      return trunc_status;
+    }
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_22003(),
+                                       "Buffer length is insufficient"};
+  }
+#endif
+
   if (buffer_length > src_len) {
     if (res_len) {
       *res_len = src_len * static_cast<SQLLEN>(wire_sz);
