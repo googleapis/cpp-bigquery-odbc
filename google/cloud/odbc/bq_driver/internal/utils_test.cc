@@ -489,6 +489,27 @@ TEST(BqConvertSQLWCHARToString, SuccessEmptystring) {
   EXPECT_STREQ("", result_str->c_str());
 }
 
+TEST(BqConvertSQLWCHARToString, SqllenLength) {
+  std::wstring query(L"SELECT 123");
+  std::vector<SQLWCHAR> sql_w_str(query.begin(), query.end());
+  sql_w_str.emplace_back(L'\0');
+
+  SQLLEN full_len = static_cast<SQLLEN>(query.size());
+  auto full_res = BqConvertSQLWCHARToString(sql_w_str.data(), full_len);
+  ASSERT_STATUS_RECORD_OK(full_res);
+  EXPECT_EQ(*full_res, "SELECT 123");
+
+  SQLLEN prefix_len = 6;
+  auto prefix_res = BqConvertSQLWCHARToString(sql_w_str.data(), prefix_len);
+  ASSERT_STATUS_RECORD_OK(prefix_res);
+  EXPECT_EQ(*prefix_res, "SELECT");
+
+  SQLLEN nts_len = SQL_NTS;
+  auto nts_res = BqConvertSQLWCHARToString(sql_w_str.data(), nts_len);
+  ASSERT_STATUS_RECORD_OK(nts_res);
+  EXPECT_EQ(*nts_res, "SELECT 123");
+}
+
 TEST(UnicodeConversion, SuccessUtf16ToUtf8) {
   std::wstring wstr = L"आपका स्वागत है";
   std::vector<wchar_t> sql_w_str(wstr.begin(), wstr.end());
@@ -746,6 +767,15 @@ TEST(Base64Encode, Failure) {
   EXPECT_NE(Base64Encode(reinterpret_cast<uint8_t const*>("ABC"), 3),
             "WRONG_OUTPUT");
   EXPECT_NE(Base64Encode(reinterpret_cast<uint8_t const*>("XYZ"), 3), "WFlh");
+}
+
+TEST(Base64Encode, SizeTLength) {
+  uint8_t const payload[] = {0x48, 0x65, 0x6c, 0x6c, 0x6f};  // "Hello"
+  size_t zero_len = 0;
+  size_t payload_len = sizeof(payload);
+
+  EXPECT_EQ(Base64Encode(payload, zero_len), "");
+  EXPECT_EQ(Base64Encode(payload, payload_len), "SGVsbG8=");
 }
 
 #ifdef _WIN32

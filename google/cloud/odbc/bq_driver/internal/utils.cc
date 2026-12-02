@@ -1018,7 +1018,7 @@ odbc_internal::StatusRecordOr<std::wstring> Utf8ToUtf16(
 }
 
 odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
-    SQLWCHAR const* in_str, SQLINTEGER in_str_len) {
+    SQLWCHAR const* in_str, SQLLEN in_str_len) {
   if (in_str == nullptr) {
     return StatusRecord{SQLStates::k_HY000(), "in_str string is empty/Null"};
   }
@@ -1029,7 +1029,7 @@ odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
   }
   if (in_str_len == SQL_NTS || in_str_len == 0) {
     in_str_len =
-        static_cast<SQLINTEGER>(std::char_traits<SQLWCHAR>::length(in_str));
+        static_cast<SQLLEN>(std::char_traits<SQLWCHAR>::length(in_str));
   }
   std::wstring wstr(in_str, in_str + in_str_len);
   return Utf16ToUtf8(wstr);
@@ -1041,14 +1041,14 @@ odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
       if (utf32[0] == 0) {
         return std::string();
       }
-      SQLINTEGER count = in_str_len;
+      SQLLEN count = in_str_len;
       if (count == SQL_NTS || count == 0) {
         count = 0;
         while (utf32[count] != 0) ++count;
       }
       std::wstring wstr;
       wstr.reserve(count);
-      for (SQLINTEGER i = 0; i < count; ++i) {
+      for (SQLLEN i = 0; i < count; ++i) {
         wstr.push_back(static_cast<wchar_t>(utf32[i]));
       }
       return Utf16ToUtf8(wstr);
@@ -1058,14 +1058,14 @@ odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
       if (utf16[0] == 0) {
         return std::string();
       }
-      SQLINTEGER count = in_str_len;
+      SQLLEN count = in_str_len;
       if (count == SQL_NTS || count == 0) {
         count = 0;
         while (utf16[count] != 0) ++count;
       }
       std::wstring wstr;
       wstr.reserve(count);
-      for (SQLINTEGER i = 0; i < count; ++i) {
+      for (SQLLEN i = 0; i < count; ++i) {
         wstr.push_back(static_cast<wchar_t>(utf16[i]));
       }
       return Utf16ToUtf8(wstr);
@@ -1355,7 +1355,7 @@ StatusRecord PopulateOutputConnectionString(SQLCHAR* out_conn_str,
   return StatusRecord::Ok();
 }
 
-std::string Base64Encode(uint8_t const* data, int length) {
+std::string Base64Encode(uint8_t const* data, size_t length) {
   std::string encoded_str;
   uint32_t val = 0;
   int val_b = -6;
