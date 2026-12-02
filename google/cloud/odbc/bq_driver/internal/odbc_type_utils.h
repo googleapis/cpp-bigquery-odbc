@@ -18,8 +18,10 @@
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include "google/cloud/odbc/internal/sql_state_constants.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <string_view>
 #include <type_traits>
@@ -101,9 +103,11 @@ inline SQLPOINTER ToSqlPointer(T x) {
 template <typename U>
 odbc_internal::StatusRecord StringValueToOutputBufferResponse(
     std::string_view src, SQLPOINTER buffer_ptr, U buffer_len, U* str_len_ptr) {
-  auto src_len = src.length();
+  auto const src_len = src.length();
+  constexpr auto kMaxLen = static_cast<size_t>(std::numeric_limits<U>::max());
+  auto const clamped_src_len = static_cast<U>(std::min(src_len, kMaxLen));
   if (str_len_ptr) {
-    *str_len_ptr = static_cast<U>(src_len);
+    *str_len_ptr = clamped_src_len;
   }
   if (!buffer_ptr) {
     return odbc_internal::StatusRecord::Ok();
@@ -113,24 +117,34 @@ odbc_internal::StatusRecord StringValueToOutputBufferResponse(
                                        "Buffer length is negative"};
   }
 
-  char* dest = reinterpret_cast<char*>(buffer_ptr);
+  if (buffer_len == 0) {
+    if (src_len == 0) {
+      return odbc_internal::StatusRecord::Ok();
+    }
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                       "String data, right truncated"};
+  }
 
-  if (src_len == 0 || buffer_len == 0) {
+  auto* dest = reinterpret_cast<char*>(buffer_ptr);
+
+  if (src_len == 0) {
     *dest = '\0';
     if (str_len_ptr) {
       *str_len_ptr = 0;
     }
     return odbc_internal::StatusRecord::Ok();
   }
-  if (src_len < buffer_len) {
+  if (src_len < static_cast<size_t>(buffer_len)) {
     std::memcpy(dest, src.data(), src_len);
     dest[src_len] = '\0';
     if (str_len_ptr) {
-      *str_len_ptr = static_cast<U>(src_len);
+      *str_len_ptr = clamped_src_len;
     }
     return odbc_internal::StatusRecord::Ok();
   }
-  std::memcpy(dest, src.data(), (buffer_len - 1));
+  if (buffer_len > 1) {
+    std::memcpy(dest, src.data(), static_cast<size_t>(buffer_len - 1));
+  }
   dest[buffer_len - 1] = '\0';
   if (str_len_ptr) {
     *str_len_ptr = static_cast<U>(buffer_len - 1);
