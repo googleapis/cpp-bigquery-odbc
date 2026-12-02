@@ -301,7 +301,6 @@ TEST(ExternalAuthentication, SuccessByoidPropsSetWithPoolUser) {
 }
 
 TEST(ExternalAuthentication, SuccessByoidPropsSetWithoutPoolUser) {
-  ScopedEnvVar clear_env_ud("GOOGLE_CLOUD_UNIVERSE_DOMAIN", std::nullopt);
   auto credentials =
       CreateCredentials({OauthMechanism::kExternalUser, "", "test-aud-url",
                          R"({"file": "test-creds-src"})", "",
@@ -358,8 +357,6 @@ TEST(UniverseDomainValidation, RejectsMalformedHostnames) {
 }
 
 TEST(EffectiveUniverseDomain, ResolutionAndValidation) {
-  ScopedEnvVar clear_env_ud("GOOGLE_CLOUD_UNIVERSE_DOMAIN", std::nullopt);
-
   // Default empty resolves to googleapis.com.
   ConnProps props{};
   auto default_ud = GetEffectiveUniverseDomain(props);
@@ -373,6 +370,15 @@ TEST(EffectiveUniverseDomain, ResolutionAndValidation) {
   auto tpc_ud = GetEffectiveUniverseDomain(props);
   ASSERT_STATUS_RECORD_OK(tpc_ud);
   EXPECT_EQ(*tpc_ud, "s3nsapis.fr");
+
+  // Connection property takes precedence over options without rejecting an
+  // unused lower-priority option.
+  Options ignored_opts;
+  ignored_opts.set<::google::cloud::internal::UniverseDomainOption>(
+      "https://ignored.example.com");
+  auto conn_prop_wins = GetEffectiveUniverseDomain(props, ignored_opts);
+  ASSERT_STATUS_RECORD_OK(conn_prop_wins);
+  EXPECT_EQ(*conn_prop_wins, "s3nsapis.fr");
 
   // EnableGCD=true with empty UniverseDomain and no PSC is rejected (HY024).
   ConnProps empty_gcd_props{};
@@ -390,22 +396,29 @@ TEST(EffectiveUniverseDomain, ResolutionAndValidation) {
   ASSERT_STATUS_RECORD_OK(psc_ud);
   EXPECT_EQ(*psc_ud, "googleapis.com");
 
-  // GOOGLE_CLOUD_UNIVERSE_DOMAIN overrides and is validated.
+  // UniverseDomainOption is used and validated when connection property is
+  // empty.
+  Options valid_opts;
+  valid_opts.set<::google::cloud::internal::UniverseDomainOption>(
+      "APIS-TPCLP.GOOG");
+  auto opt_ud = GetEffectiveUniverseDomain(ConnProps{}, valid_opts);
+  ASSERT_STATUS_RECORD_OK(opt_ud);
+  EXPECT_EQ(*opt_ud, "apis-tpclp.goog");
+
+  Options invalid_opts;
+  invalid_opts.set<::google::cloud::internal::UniverseDomainOption>(
+      "https://bad.example.com");
+  EXPECT_THAT(GetEffectiveUniverseDomain(ConnProps{}, invalid_opts),
+              StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
+                             HasSubstr("Invalid UniverseDomain")));
+
+  // GOOGLE_CLOUD_UNIVERSE_DOMAIN env var is not used as a hidden fallback.
   {
     ScopedEnvVar set_env_ud("GOOGLE_CLOUD_UNIVERSE_DOMAIN",
                             std::string("apis-tpclp.goog"));
-    ConnProps env_props{};
-    auto env_ud = GetEffectiveUniverseDomain(env_props);
-    ASSERT_STATUS_RECORD_OK(env_ud);
-    EXPECT_EQ(*env_ud, "apis-tpclp.goog");
-  }
-  {
-    ScopedEnvVar bad_env_ud("GOOGLE_CLOUD_UNIVERSE_DOMAIN",
-                            std::string("https://bad.example.com"));
-    ConnProps env_props{};
-    EXPECT_THAT(GetEffectiveUniverseDomain(env_props),
-                StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
-                               HasSubstr("Invalid UniverseDomain")));
+    auto env_ignored_ud = GetEffectiveUniverseDomain(ConnProps{});
+    ASSERT_STATUS_RECORD_OK(env_ignored_ud);
+    EXPECT_EQ(*env_ignored_ud, "googleapis.com");
   }
 }
 
@@ -464,7 +477,6 @@ TEST(CredentialsUniverseDomainJson, ExtractsAndValidatesFields) {
 }
 
 TEST(ServiceAuthentication, UniverseDomainMatchAndMismatch) {
-  ScopedEnvVar clear_env_ud("GOOGLE_CLOUD_UNIVERSE_DOMAIN", std::nullopt);
   ScopedTempFile gdu_sa(MakeServiceAccountJson());
   ScopedTempFile tpc_sa(MakeServiceAccountJson("s3nsapis.fr"));
 
@@ -500,7 +512,6 @@ TEST(ServiceAuthentication, UniverseDomainMatchAndMismatch) {
 }
 
 TEST(UserAuthentication, UniverseDomainMatchAndMismatch) {
-  ScopedEnvVar clear_env_ud("GOOGLE_CLOUD_UNIVERSE_DOMAIN", std::nullopt);
   ScopedTempFile gdu_user(MakeUserAccountJson());
   ScopedTempFile tpc_user(MakeUserAccountJson("s3nsapis.fr"));
 
@@ -527,7 +538,6 @@ TEST(UserAuthentication, UniverseDomainMatchAndMismatch) {
 }
 
 TEST(ExternalAuthentication, UniverseDomainMatchAndMismatch) {
-  ScopedEnvVar clear_env_ud("GOOGLE_CLOUD_UNIVERSE_DOMAIN", std::nullopt);
   ScopedTempFile gdu_ext(MakeExternalAccountJson());
   ScopedTempFile tpc_ext(MakeExternalAccountJson("s3nsapis.fr"));
 
@@ -564,7 +574,6 @@ TEST(ExternalAuthentication, UniverseDomainMatchAndMismatch) {
 }
 
 TEST(DefaultApplicationAuthentication, FileAndMetadataUniverseDomainChecks) {
-  ScopedEnvVar clear_env_ud("GOOGLE_CLOUD_UNIVERSE_DOMAIN", std::nullopt);
   ScopedTempFile gdu_adc(MakeServiceAccountJson("googleapis.com"));
   ScopedTempFile tpc_adc(MakeServiceAccountJson("s3nsapis.fr"));
 

@@ -13,14 +13,11 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_handle.h"
-#include "google/cloud/odbc/bq_client_interface/setenv.h"
 #include "google/cloud/odbc/internal/sql_state_constants.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/internal/getenv.h"
 #include <gtest/gtest.h>
 #include <filesystem>
-#include <fstream>
-#include <optional>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -897,27 +894,14 @@ TEST(ConnectionHandle, DsnSetupEnableGcdAndUniverseDomain) {
 }
 
 TEST(ConnectionHandle, ConnectValidatesUniverseDomainAndCredentials) {
-  struct ScopedCleanup {
-    std::optional<std::string> prev_env =
-        google::cloud::internal::GetEnv("GOOGLE_CLOUD_UNIVERSE_DOMAIN");
-    std::string temp_path =
-        (std::filesystem::temp_directory_path() / "conn_handle_ud_test_sa.json")
-            .string();
-    ScopedCleanup() {
-      odbc_bigquery_client_interface::SetEnv("GOOGLE_CLOUD_UNIVERSE_DOMAIN",
-                                             std::nullopt);
-      std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
-      out << R"({"type":"service_account","project_id":"p","private_key_id":"k",)"
-             R"("private_key":"-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n",)"
-             R"("client_email":"sa@p.iam.gserviceaccount.com","client_id":"1"})";
-    }
-    ~ScopedCleanup() {
-      std::error_code ec;
-      std::filesystem::remove(temp_path, ec);
-      odbc_bigquery_client_interface::SetEnv("GOOGLE_CLOUD_UNIVERSE_DOMAIN",
-                                             prev_env);
-    }
-  } cleanup;
+  std::string test_data_path =
+      google::cloud::internal::GetEnv("CPP_BIGQUERY_ODBC_DRIVER_TEST_DATA_PATH")
+          .value_or("");
+  ASSERT_FALSE(test_data_path.empty())
+      << "CPP_BIGQUERY_ODBC_DRIVER_TEST_DATA_PATH must be set";
+  std::string gdu_sa_path =
+      (std::filesystem::path(test_data_path) / "gdu_service_account.json")
+          .string();
 
   Section dsn_section;
   ConnectionHandle default_handle;
@@ -928,7 +912,7 @@ TEST(ConnectionHandle, ConnectValidatesUniverseDomainAndCredentials) {
   // Malformed UniverseDomain fails with HY024.
   Authentication bad_domain_auth;
   bad_domain_auth.conn_props.auth_mechanism = OauthMechanism::kServiceAccount;
-  bad_domain_auth.conn_props.credentials_file_path = cleanup.temp_path;
+  bad_domain_auth.conn_props.credentials_file_path = gdu_sa_path;
   bad_domain_auth.conn_props.gcd.universe_domain = "https://attacker.example";
   ConnectionHandle conn_handle_1;
   StatusRecord status_1 = conn_handle_1.Connect(bad_domain_auth);
@@ -939,7 +923,7 @@ TEST(ConnectionHandle, ConnectValidatesUniverseDomainAndCredentials) {
   // Mismatched UniverseDomain against GDU credentials fails with 28000.
   Authentication mismatch_auth;
   mismatch_auth.conn_props.auth_mechanism = OauthMechanism::kServiceAccount;
-  mismatch_auth.conn_props.credentials_file_path = cleanup.temp_path;
+  mismatch_auth.conn_props.credentials_file_path = gdu_sa_path;
   mismatch_auth.conn_props.gcd.enable_gcd = true;
   mismatch_auth.conn_props.gcd.universe_domain = "attacker.example";
   ConnectionHandle conn_handle_2;

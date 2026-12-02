@@ -44,7 +44,6 @@ using google::cloud::odbc_internal::StatusRecordOr;
 
 auto const kSelfSignedJwtEnvVar =
     "GOOGLE_CLOUD_CPP_EXPERIMENTAL_DISABLE_SELF_SIGNED_JWT";
-auto constexpr kUniverseDomainEnvVar = "GOOGLE_CLOUD_UNIVERSE_DOMAIN";
 std::size_t constexpr kMaxDnsDomainLength = 253;
 std::size_t constexpr kMaxDnsLabelLength = 63;
 int constexpr kMaxImpersonationChainDepth = 16;
@@ -231,19 +230,19 @@ StatusRecord ValidateUniverseDomain(absl::string_view universe_domain) {
 
 StatusRecordOr<std::string> GetEffectiveUniverseDomain(
     ConnProps const& conn_props, Options const& options) {
-  if (conn_props.gcd.enable_gcd && conn_props.gcd.universe_domain.empty() &&
-      conn_props.psc.empty()) {
-    return StatusRecord{
-        SQLStates::k_HY024(),
-        "Invalid UniverseDomain: value cannot be empty when EnableGCD is "
-        "enabled"};
-  }
-
   if (!conn_props.gcd.universe_domain.empty()) {
     auto status = ValidateUniverseDomain(conn_props.gcd.universe_domain);
     if (!status.ok()) {
       return status;
     }
+    return absl::AsciiStrToLower(conn_props.gcd.universe_domain);
+  }
+
+  if (conn_props.gcd.enable_gcd && conn_props.psc.empty()) {
+    return StatusRecord{
+        SQLStates::k_HY024(),
+        "Invalid UniverseDomain: value cannot be empty when EnableGCD is "
+        "enabled"};
   }
 
   if (options.has<::google::cloud::internal::UniverseDomainOption>()) {
@@ -254,33 +253,6 @@ StatusRecordOr<std::string> GetEffectiveUniverseDomain(
       if (!status.ok()) {
         return status;
       }
-    }
-  }
-
-  auto env_ud = GetEnv(kUniverseDomainEnvVar);
-  if (env_ud && !env_ud->empty()) {
-    auto status = ValidateUniverseDomain(*env_ud);
-    if (!status.ok()) {
-      return status;
-    }
-    if (!conn_props.gcd.universe_domain.empty() &&
-        !absl::EqualsIgnoreCase(*env_ud, conn_props.gcd.universe_domain)) {
-      LOG(WARNING) << "GetEffectiveUniverseDomain:: " << kUniverseDomainEnvVar
-                   << " (" << *env_ud
-                   << ") overrides configured UniverseDomain ("
-                   << conn_props.gcd.universe_domain << ")";
-    }
-    return absl::AsciiStrToLower(*env_ud);
-  }
-
-  if (!conn_props.gcd.universe_domain.empty()) {
-    return absl::AsciiStrToLower(conn_props.gcd.universe_domain);
-  }
-
-  if (options.has<::google::cloud::internal::UniverseDomainOption>()) {
-    auto const& opt_ud =
-        options.get<::google::cloud::internal::UniverseDomainOption>();
-    if (!opt_ud.empty()) {
       return absl::AsciiStrToLower(opt_ud);
     }
   }
