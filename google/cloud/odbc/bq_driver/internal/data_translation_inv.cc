@@ -20,12 +20,18 @@
 
 #include "google/cloud/odbc/bq_driver/internal/data_translation_inv.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include <limits>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
 using odbc_internal::SQLStates;
 using odbc_internal::StatusRecord;
 using odbc_internal::StatusRecordOr;
+
+namespace {
+constexpr SQLLEN kMaxParameterOctetLength =
+    std::numeric_limits<SQLINTEGER>::max();
+}  // namespace
 
 // Assuming src_data has c_type of SQL_C_CHAR or SQL_C_WCHAR, this function
 // returns a string which should be set to QueryParameter::parameter_value.
@@ -58,13 +64,26 @@ StatusRecordOr<std::string> ConvertFromCharBuffer(DataBuffer& src_data,
       break;
     }
     case SQL_C_WCHAR: {
+      if (result_len > kMaxParameterOctetLength) {
+        LOG(WARNING) << "ConvertFromCharBuffer:: Octet length exceeds max: "
+                     << result_len;
+        return StatusRecord{SQLStates::k_HY090(),
+                            "Invalid string or buffer length"};
+      }
+      if (result_len > 0 && static_cast<size_t>(result_len) < WireWcharSize()) {
+        LOG(WARNING) << "ConvertFromCharBuffer:: Octet length shorter than one "
+                        "wide character: "
+                     << result_len;
+        return StatusRecord{SQLStates::k_HY090(),
+                            "Invalid string or buffer length"};
+      }
       auto* wchar_buf = static_cast<SQLWCHAR*>(src_buf);
       if ((result_len > 0) || (result_len == SQL_NTS)) {
-        if (result_len > 0) {
-          result_len /= WireWcharSize();
-        }
-        auto utf8_res = BqConvertSQLWCHARToString(
-            wchar_buf, static_cast<SQLINTEGER>(result_len));
+        SQLLEN wchar_len =
+            (result_len > 0)
+                ? (result_len / static_cast<SQLLEN>(WireWcharSize()))
+                : SQL_NTS;
+        auto utf8_res = BqConvertSQLWCHARToString(wchar_buf, wchar_len);
         if (!utf8_res) {
           LOG(ERROR) << "ConvertFromCharBuffer::BqConvertSQLWCHARToString:: "
                         "UTF-8 conversion failed ";
@@ -289,6 +308,12 @@ StatusRecordOr<std::string> ConvertFromBinaryBuffer(DataBuffer& src_data,
         << "ConvertFromBinaryBuffer:: Invalid source buffer or result length";
     return StatusRecord{SQLStates::k_HY000(), "Invalid binary data"};
   }
+  if (*src_result_len > kMaxParameterOctetLength) {
+    LOG(ERROR) << "ConvertFromBinaryBuffer:: Octet length exceeds max: "
+               << *src_result_len;
+    return StatusRecord{SQLStates::k_HY090(),
+                        "Invalid string or buffer length"};
+  }
 
   switch (sql_type) {
     case SQL_CHAR:
@@ -300,7 +325,7 @@ StatusRecordOr<std::string> ConvertFromBinaryBuffer(DataBuffer& src_data,
     case SQL_BINARY:
     case SQL_VARBINARY:
     case SQL_LONGVARBINARY: {
-      return Base64Encode(src_val, static_cast<int>(*src_result_len));
+      return Base64Encode(src_val, static_cast<size_t>(*src_result_len));
     }
     default:
       LOG(WARNING) << "ConvertFromBinaryBuffer:: Conversion is unsupported for "
