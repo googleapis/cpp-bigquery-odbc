@@ -438,7 +438,8 @@ TEST(WriteRowset, SkipsAllNullArdRecordInMultiRowFetch) {
       {0, BQDataType::kInt64},
       {1, BQDataType::kInt64},
   };
-  DSValue v10, v20;
+  DSValue v10;
+  DSValue v20;
   ArithmeticToDSValue<SQLBIGINT>(10, v10);
   ArithmeticToDSValue<SQLBIGINT>(20, v20);
   // Include a NULL value in col 0 on row 1 to ensure all-null ARD skips cleanly
@@ -501,7 +502,8 @@ TEST(WriteRowset, IndicatorOnlyArdRecordWithBindOffsetAndRowNum) {
       {1, BQDataType::kString},
   };
 
-  DSValue int_val, str_val;
+  DSValue int_val;
+  DSValue str_val;
   ArithmeticToDSValue<SQLBIGINT>(12345, int_val);
   StringToDSValue("hello", str_val);
   // Batch 1: row 0 is NULL, row 1 (row_num >= 1) is non-NULL.
