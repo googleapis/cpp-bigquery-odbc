@@ -453,6 +453,8 @@ SQLRETURN SQLFreeStmtInternal(SQLHSTMT statement_handle, SQLUSMALLINT option) {
       DescriptorHandle& apd =
           stmt_handle.GetDescriptorHandle(DescriptorType::kAPD);
       StatusRecord status = apd.UnbindAllDescriptorRecordsFrom(0);
+      stmt_handle.SetCurrentParamIndex(0);
+      stmt_handle.SetIsPartialPutdataCalled(false);
       return LogAndReturnCode(stmt_handle, status);
     }
   }

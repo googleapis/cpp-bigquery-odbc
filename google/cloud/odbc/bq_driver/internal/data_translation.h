@@ -93,6 +93,10 @@ inline odbc_internal::StatusRecord ConvertFromArithmeticDSValue(
   SQLSMALLINT dest_type = dest_data.type;
   SQLPOINTER dest_buf = dest_data.buf;
   SQLLEN* res_len = dest_data.result_len;
+  if (!dest_buf) {
+    LOG(ERROR) << "ConvertFromArithmeticDSValue:: Destination buffer is null";
+    return StatusRecord{SQLStates::k_HY090(), "Destination buffer is null"};
+  }
   // Ref:
   // https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver16
   // to understand the ODBC C data types and their typedefs
