@@ -140,20 +140,23 @@ StatusRecord ConstructPositionalQueryParams(
                           "The bound param buffer was null"};
     }
 
-    // If a data buffer is needed (e.g., for SQLPutData or SQLParamData) and
-    // it's not empty, use it; otherwise, use the original pointer from the
-    // application.
-    SQLPOINTER buff =
-        ((is_data_buff_req && is_data_at_exec) && !apd_rec.data_buffer.empty())
-            ? static_cast<SQLPOINTER>(apd_rec.data_buffer.data())
-            : apd_rec.data_ptr;
-    if (buff && !((is_data_buff_req && is_data_at_exec) &&
-                  !apd_rec.data_buffer.empty())) {
-      buff = static_cast<char*>(buff) + bind_offset + row_offset;
-    }
-
     DataBuffer data;
     if (is_data_buff_req && is_data_at_exec) {
+      SQLLEN const min_required_bytes = GetElemSize(apd_rec.concise_type, 0);
+      if (static_cast<SQLLEN>(apd_rec.data_buffer.size()) <
+          min_required_bytes) {
+        LOG(ERROR) << "ConstructPositionalQueryParams:: Data-at-execution "
+                      "buffer too small for parameter "
+                   << (param_ind + 1);
+        return StatusRecord{SQLStates::k_HY090(),
+                            "Invalid string or buffer length"};
+      }
+      // Never fall back to apd_rec.data_ptr (which is a caller DAE token, not
+      // a data buffer).
+      SQLPOINTER buff =
+          apd_rec.data_buffer.empty()
+              ? nullptr
+              : static_cast<SQLPOINTER>(apd_rec.data_buffer.data());
       owned_octet_lengths.push_back(static_cast<SQLLEN>(
           apd_rec.data_buffer
               .size()));  // Handle stack-use-after-scope for octet_length
@@ -161,6 +164,10 @@ StatusRecord ConstructPositionalQueryParams(
       data = {apd_rec.concise_type, buff, *temp_octet_length_ptr,
               temp_octet_length_ptr};
     } else {
+      SQLPOINTER buff = apd_rec.data_ptr;
+      if (buff) {
+        buff = static_cast<char*>(buff) + bind_offset + row_offset;
+      }
       data = {apd_rec.concise_type, buff, apd_rec.octet_length,
               octet_length_ptr};
     }

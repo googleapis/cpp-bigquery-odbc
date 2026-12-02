@@ -13,12 +13,14 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_driver/internal/data_translation_inv.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <fuzztest/fuzztest.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <vector>
 
@@ -403,6 +405,45 @@ TEST(ConvertFromBuffer, FromSqlCWcharInvalidBufferLength) {
   EXPECT_EQ(conv_status.GetStatusRecord().message, "Invalid buffer length");
 }
 
+TEST(ConvertFromBuffer, FromSqlCWcharOctetLengthTooLarge) {
+  if constexpr (sizeof(SQLLEN) > sizeof(SQLINTEGER)) {
+    SQLWCHAR wstr[2] = {L'A', 0};
+    SQLLEN data_size = static_cast<SQLLEN>(0x100000000LL);
+    DataBuffer data = {SQL_C_WCHAR, wstr, data_size, &data_size};
+
+    StatusRecordOr<std::string> conv_status = ConvertFromBuffer(data, SQL_CHAR);
+    EXPECT_FALSE(conv_status);
+    EXPECT_EQ(conv_status.GetStatusRecord().sql_state, SQLStates::k_HY090());
+    EXPECT_EQ(conv_status.GetStatusRecord().message,
+              "Invalid string or buffer length");
+  }
+}
+
+TEST(ConvertFromBuffer, FromSqlCWcharLengthShorterThanOneCharacter) {
+  std::vector<uint8_t> wide_buf(WireWcharSize(), 0);
+  WriteWideToWireBuffer(L"A", wide_buf.data(), 1, /*null_terminate=*/false);
+
+  for (SQLLEN byte_len = 1; byte_len < static_cast<SQLLEN>(WireWcharSize());
+       ++byte_len) {
+    SQLLEN data_size = byte_len;
+    DataBuffer data = {SQL_C_WCHAR, wide_buf.data(), data_size, &data_size};
+
+    StatusRecordOr<std::string> conv_status = ConvertFromBuffer(data, SQL_CHAR);
+    EXPECT_FALSE(conv_status);
+    EXPECT_EQ(conv_status.GetStatusRecord().sql_state, SQLStates::k_HY090());
+    EXPECT_EQ(conv_status.GetStatusRecord().message,
+              "Invalid string or buffer length");
+  }
+
+  SQLLEN exact_one_char_bytes = static_cast<SQLLEN>(WireWcharSize());
+  DataBuffer valid_data = {SQL_C_WCHAR, wide_buf.data(), exact_one_char_bytes,
+                           &exact_one_char_bytes};
+  StatusRecordOr<std::string> valid_status =
+      ConvertFromBuffer(valid_data, SQL_CHAR);
+  ASSERT_STATUS_RECORD_OK(valid_status);
+  EXPECT_EQ(*valid_status, "A");
+}
+
 TEST(ConvertFromBuffer, FromSqlCBit) {
   SQLCHAR bit_val_false = 0;
   SQLCHAR bit_val_true = 1;
@@ -501,6 +542,22 @@ TEST(ConvertFromBuffer, FromSqlCBinary) {
             SQLStates::k_HY000());
   EXPECT_EQ(conversion_result.GetStatusRecord().message,
             "Conversion is unsupported");
+}
+
+TEST(ConvertFromBuffer, FromSqlCBinaryOctetLengthTooLarge) {
+  if constexpr (sizeof(SQLLEN) > sizeof(SQLINTEGER)) {
+    uint8_t binary_data[] = {0x12, 0x34, 0x56, 0x78};
+    SQLLEN data_size = static_cast<SQLLEN>(0x80000000LL);
+    DataBuffer binary_buf = {SQL_C_BINARY, binary_data, data_size, &data_size};
+
+    StatusRecordOr<std::string> conversion_result =
+        ConvertFromBuffer(binary_buf, SQL_VARBINARY);
+    EXPECT_FALSE(conversion_result);
+    EXPECT_EQ(conversion_result.GetStatusRecord().sql_state,
+              SQLStates::k_HY090());
+    EXPECT_EQ(conversion_result.GetStatusRecord().message,
+              "Invalid string or buffer length");
+  }
 }
 
 TEST(ConvertFromBuffer, FromSqlNumericToAllTypes) {
