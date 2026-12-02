@@ -24,6 +24,17 @@ limitations under the License.
     <?define DLLName = "google_cloud_odbc_bq_driver32" ?>
 <?endif?>
 
+<!-- Explicit security descriptor for INSTALLFOLDER and AssetsFolder, applied
+     with PermissionEx (MsiLockPermissionsEx, Windows Installer 5.0) so a custom
+     install location does not inherit write access from its parent folder:
+       O:S-1-5-32-544               Owner: Builtin Administrators
+       G:S-1-5-18                   Group: SYSTEM
+       D:PAI                        Protected DACL (no inheritance from parent), auto-inherited
+       (A;OICI;FA;;;S-1-5-18)       Allow SYSTEM: Full Access
+       (A;OICI;FA;;;S-1-5-32-544)   Allow Builtin Administrators: Full Access
+       (A;OICI;FRFX;;;S-1-5-32-545) Allow Builtin Users: File Read + Execute -->
+<?define InstallFolderSddl = "O:S-1-5-32-544G:S-1-5-18D:PAI(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)(A;OICI;FRFX;;;S-1-5-32-545)" ?>
+
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
     <Fragment>
@@ -36,9 +47,14 @@ limitations under the License.
             <ComponentRef Id="DeleteDSNScriptComponent" />
         </ComponentGroup>
 
+<!-- Runs as LocalSystem, so the executable and the script are referenced by
+     full path and the working directory is a system folder.
+     [WindowsFolder]System32 is used rather than [SystemFolder] (SysWOW64 on
+     64-bit Windows) to keep native PowerShell and therefore the registry view
+     that SystemDsnRoots expects. -->
 <CustomAction Id="RemoveAllDriverDSNs"
-              Directory="AssetsFolder"
-              ExeCommand="powershell.exe -NoProfile -ExecutionPolicy Bypass -File delete_dsns_all_users.ps1 -RemoveDSNs -DriverDll &quot;$(var.DLLName).dll&quot; -DriverPath &quot;[INSTALLFOLDER]$(var.DLLName).dll&quot; -SystemDsnRoots &quot;$(var.SystemDsnRoot)&quot;"
+              Directory="SystemFolder"
+              ExeCommand="&quot;[WindowsFolder]System32\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[AssetsFolder]delete_dsns_all_users.ps1&quot; -RemoveDSNs -DriverDll &quot;$(var.DLLName).dll&quot; -DriverPath &quot;[INSTALLFOLDER]$(var.DLLName).dll&quot; -SystemDsnRoots &quot;$(var.SystemDsnRoot)&quot;"
               Execute="deferred"
               Impersonate="no"
               Return="ignore"/>
@@ -77,7 +93,12 @@ limitations under the License.
                 </Directory>
 
             <Component Id="CreateAndRemoveFolder" Guid="*">
-                <CreateFolder />
+                <CreateFolder>
+                    <PermissionEx Id="InstallFolderPermissions" Sddl="$(var.InstallFolderSddl)" />
+                </CreateFolder>
+                <CreateFolder Directory="AssetsFolder">
+                    <PermissionEx Id="AssetsFolderPermissions" Sddl="$(var.InstallFolderSddl)" />
+                </CreateFolder>
                 <RemoveFolder Id="INSTALLFOLDER" On="uninstall" />
                 <RegistryValue Root="HKCU" Key="Software\[Manufacturer]\[ProductName]" Name="installed" Type="integer" Value="1" KeyPath="yes" />
             </Component>
