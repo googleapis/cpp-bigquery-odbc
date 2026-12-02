@@ -13,6 +13,8 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_execute_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
@@ -241,6 +243,76 @@ TEST(ConstructPositionalQueryParams, InvalidConversion) {
   EXPECT_FALSE(status_record.ok());
   EXPECT_EQ(status_record.sql_state, SQLStates::k_HY000());
   EXPECT_EQ(status_record.message, "Conversion is unsupported");
+}
+
+TEST(ConstructPositionalQueryParams, DataAtExecFixedSizeTypeShortData) {
+  DescriptorHandle apd(DescriptorType::kAPD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ipd(DescriptorType::kIPD, SQL_DESC_ALLOC_AUTO);
+
+  SQLLEN ind = SQL_DATA_AT_EXEC;
+  PopulateDescriptors(apd, ipd, 1, SQL_C_SBIGINT, SQL_BIGINT,
+                      reinterpret_cast<SQLPOINTER>(1), 0, &ind);
+
+  QueryParameter int_param;
+  int_param.parameter_type.type = "INT64";
+
+  // Empty data_buffer with bogus DAE token must fail with HY090 without
+  // dereferencing data_ptr.
+  std::vector<QueryParameter> query_params = {int_param};
+  StatusRecord status_record = ConstructPositionalQueryParams(
+      apd, ipd, query_params, /*is_data_buff_req=*/true);
+  EXPECT_FALSE(status_record.ok());
+  EXPECT_EQ(status_record.sql_state, SQLStates::k_HY090());
+  EXPECT_EQ(status_record.message, "Invalid string or buffer length");
+
+  // 7-byte buffer is shorter than sizeof(SQLBIGINT) (8 bytes) -> HY090.
+  DescriptorRecord& apd_rec = apd.GetDescriptorRecord(1);
+  apd_rec.data_buffer.assign(7, '\0');
+  status_record = ConstructPositionalQueryParams(apd, ipd, query_params,
+                                                 /*is_data_buff_req=*/true);
+  EXPECT_FALSE(status_record.ok());
+  EXPECT_EQ(status_record.sql_state, SQLStates::k_HY090());
+  EXPECT_EQ(status_record.message, "Invalid string or buffer length");
+
+  // Full 8-byte SQLBIGINT buffer succeeds.
+  SQLBIGINT val = 42;
+  apd_rec.data_buffer.assign(reinterpret_cast<char const*>(&val),
+                             reinterpret_cast<char const*>(&val) + sizeof(val));
+  status_record = ConstructPositionalQueryParams(apd, ipd, query_params,
+                                                 /*is_data_buff_req=*/true);
+  EXPECT_TRUE(status_record.ok());
+  EXPECT_EQ(query_params[0].parameter_value.value, "42");
+}
+
+TEST(ConstructPositionalQueryParams, DataAtExecWcharShorterThanOneCharacter) {
+  DescriptorHandle apd(DescriptorType::kAPD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ipd(DescriptorType::kIPD, SQL_DESC_ALLOC_AUTO);
+
+  SQLLEN ind = SQL_DATA_AT_EXEC;
+  PopulateDescriptors(apd, ipd, 1, SQL_C_WCHAR, SQL_WCHAR,
+                      reinterpret_cast<SQLPOINTER>(1), 0, &ind);
+
+  QueryParameter str_param;
+  str_param.parameter_type.type = "STRING";
+  std::vector<QueryParameter> query_params = {str_param};
+
+  DescriptorRecord& apd_rec = apd.GetDescriptorRecord(1);
+  if (WireWcharSize() > 1) {
+    apd_rec.data_buffer.assign(1, 'A');
+    StatusRecord status_record = ConstructPositionalQueryParams(
+        apd, ipd, query_params, /*is_data_buff_req=*/true);
+    EXPECT_FALSE(status_record.ok());
+    EXPECT_EQ(status_record.sql_state, SQLStates::k_HY090());
+    EXPECT_EQ(status_record.message, "Invalid string or buffer length");
+  }
+
+  apd_rec.data_buffer.resize(WireWcharSize());
+  WriteWideToWireBuffer(L"A", apd_rec.data_buffer.data(), 1,
+                        /*null_terminate=*/false);
+  StatusRecord status_record = ConstructPositionalQueryParams(
+      apd, ipd, query_params, /*is_data_buff_req=*/true);
+  EXPECT_TRUE(status_record.ok());
+  EXPECT_EQ(query_params[0].parameter_value.value, "A");
 }
 
 TEST(ExecuteScript, InvalidStatementHandle) {
