@@ -143,10 +143,13 @@ SQLRETURN RecordHandleDiagnostic(SQLHANDLE handle,
 
 SQLRETURN WriteUtf8AsWideOutput(SQLHANDLE handle, std::string const& utf8_value,
                                 void* out_buf, size_t capacity_units,
-                                size_t* out_wire_units) {
+                                size_t* out_wire_units,
+                                bool record_diagnostic = true) {
   StatusRecordOr<std::wstring> utf16_val = Utf8ToUtf16(utf8_value);
   if (!utf16_val) {
-    return RecordHandleDiagnostic(handle, utf16_val.GetStatusRecord());
+    return record_diagnostic
+               ? RecordHandleDiagnostic(handle, utf16_val.GetStatusRecord())
+               : utf16_val.GetCalculatedReturnCode();
   }
   if (out_wire_units) {
     *out_wire_units = WireCharCount(*utf16_val);
@@ -155,7 +158,8 @@ SQLRETURN WriteUtf8AsWideOutput(SQLHANDLE handle, std::string const& utf8_value,
     StatusRecord write_status =
         WriteWideToWireBufferTruncating(*utf16_val, out_buf, capacity_units);
     if (!write_status.ok()) {
-      return RecordHandleDiagnostic(handle, write_status);
+      return record_diagnostic ? RecordHandleDiagnostic(handle, write_status)
+                               : write_status.CalculateReturnCode();
     }
   }
   return SQL_SUCCESS;
@@ -2494,8 +2498,6 @@ SQLRETURN SQL_API SQLGetDiagFieldW(SQLSMALLINT handleType, SQLHANDLE handle,
                                    SQLPOINTER diagInfo,
                                    SQLSMALLINT diagInfoBufferLen,
                                    SQLSMALLINT* diagInfoStringLen) {
-  SQLRETURN rc = SQL_SUCCESS;
-  SQLRETURN status;
   InitializeTracing("SQLGetDiagFieldW");
 
   HandleLock lock(handle, handleType);
@@ -2503,49 +2505,33 @@ SQLRETURN SQL_API SQLGetDiagFieldW(SQLSMALLINT handleType, SQLHANDLE handle,
     HandleLockError(handleType, handle, "SQLGetDiagFieldW");
     return SQL_ERROR;
   }
-  SQLPOINTER updated_diag_info;
-  SQLCHAR diag_info[kBufferLength] = "Not Set";
-  SQLSMALLINT diag_info_str_len = 0;
-  StatusRecordOr<std::wstring> updated_out_diag_info_status;
-  if (IsDiagIdentifierString(diagIdentifier)) {
-    updated_diag_info = (SQLPOINTER)diag_info;
-  } else {
-    updated_diag_info = diagInfo;
+
+  if (!IsDiagIdentifierString(diagIdentifier)) {
+    return google::cloud::odbc_bq_driver::SQLGetDiagFieldInternal(
+        handleType, handle, recNumber, diagIdentifier, diagInfo,
+        diagInfoBufferLen, diagInfoStringLen);
   }
 
-  // Handle Unicode conversion of input parameters.
-  // Call to common internal function for SQLGetDiagField and SQLGetDiagFieldW
-  // in odbc_diagnostics.h.
-  rc = google::cloud::odbc_bq_driver::SQLGetDiagFieldInternal(
-      handleType, handle, recNumber, diagIdentifier, updated_diag_info,
-      static_cast<SQLSMALLINT>(kBufferLength), &diag_info_str_len);
-
-  // Handle Unicode conversion of output parameters.
-  if (SQL_SUCCEEDED(rc) && diag_info_str_len > 0) {
-    std::memset(diagInfo, '\0', diagInfoBufferLen);
-    if (IsDiagIdentifierString(diagIdentifier)) {
-      updated_out_diag_info_status =
-          ConvertSQLPointerToSQLWChar(updated_diag_info, diagInfoBufferLen);
-      if (!updated_out_diag_info_status) {
-        return updated_out_diag_info_status.GetCalculatedReturnCode();
-      }
-      {
-        size_t const wire_sz = WireWcharSize();
-        size_t const dest_chars =
-            static_cast<size_t>(diagInfoBufferLen) / wire_sz;
-        size_t const to_copy =
-            std::min<size_t>(updated_out_diag_info_status->size(), dest_chars);
-        diag_info_str_len =
-            static_cast<SQLLEN>(updated_out_diag_info_status->size() * wire_sz);
-        WriteWideToWireBuffer(*updated_out_diag_info_status, diagInfo, to_copy);
-      }
-
-    } else {
-      std::memcpy(diagInfo, updated_diag_info, diagInfoBufferLen);
-    }
+  std::string utf8_diag_info;
+  SQLRETURN rc = google::cloud::odbc_bq_driver::SQLGetDiagFieldStringInternal(
+      handleType, handle, recNumber, diagIdentifier, diagInfoBufferLen,
+      &utf8_diag_info);
+  if (rc != SQL_SUCCESS) {
+    return rc;
   }
-  if (diagInfoStringLen) *diagInfoStringLen = diag_info_str_len;
 
+  size_t const wire_sz = WireWcharSize();
+  size_t const capacity_units =
+      diagInfo ? (static_cast<size_t>(diagInfoBufferLen) / wire_sz) : 0;
+  size_t wire_units = 0;
+  rc = WriteUtf8AsWideOutput(handle, utf8_diag_info, diagInfo, capacity_units,
+                             &wire_units, /*record_diagnostic=*/false);
+  if (!SQL_SUCCEEDED(rc)) {
+    return rc;
+  }
+  if (diagInfoStringLen) {
+    *diagInfoStringLen = SaturatingLength<SQLSMALLINT>(wire_units * wire_sz);
+  }
   return rc;
 }
 
@@ -2597,11 +2583,6 @@ SQLRETURN SQL_API SQLGetDiagRecW(SQLSMALLINT handleType, SQLHANDLE handle,
                                  SQLINTEGER* nativeError, SQLWCHAR* messageText,
                                  SQLSMALLINT messageTextBufferLen,
                                  SQLSMALLINT* messageTextLen) {
-  SQLRETURN rc = SQL_SUCCESS;
-  SQLRETURN status;
-  SQLCHAR sql_state_buffer[kBufferLength] = {0};
-  SQLCHAR* message_text_buffer = reinterpret_cast<SQLCHAR*>(messageText);
-  SQLSMALLINT message_text_buffer_len = 0;
   InitializeTracing("SQLGetDiagRecW");
 
   HandleLock lock(handle, handleType);
@@ -2609,42 +2590,37 @@ SQLRETURN SQL_API SQLGetDiagRecW(SQLSMALLINT handleType, SQLHANDLE handle,
     HandleLockError(handleType, handle, "SQLGetDiagRecW");
     return SQL_ERROR;
   }
-  // Handle Unicode conversion of input parameters.
-  // Call to common internal function for SQLGetDiagRec and SQLGetDiagRecW
-  // in odbc_diagnostics.h.
-  rc = google::cloud::odbc_bq_driver::SQLGetDiagRecInternal(
-      handleType, handle, recNumber, sql_state_buffer, nativeError,
-      message_text_buffer, messageTextBufferLen, &message_text_buffer_len);
 
-  // Handle Unicode conversion of output parameters.
+  std::string utf8_sql_state;
+  std::string utf8_message_text;
+  SQLRETURN rc = google::cloud::odbc_bq_driver::SQLGetDiagRecStringInternal(
+      handleType, handle, recNumber, messageTextBufferLen, &utf8_sql_state,
+      nativeError, &utf8_message_text);
+  if (rc != SQL_SUCCESS) {
+    return rc;
+  }
 
   if (sqlState) {
-    StatusRecordOr<std::wstring> utf16_sql_state =
-        Utf8ToUtf16((char*)sql_state_buffer);
+    // SQLState is always 5 characters + terminating NUL (6 code units).
+    StatusRecordOr<std::wstring> utf16_sql_state = Utf8ToUtf16(utf8_sql_state);
     if (!utf16_sql_state) {
       return utf16_sql_state.GetCalculatedReturnCode();
     }
-    WriteWideToWireBuffer(*utf16_sql_state, sqlState, utf16_sql_state->size(),
-                          /*null_terminate=*/true);
+    WriteWideToWireBufferTruncating(*utf16_sql_state, sqlState, 6);
   }
 
-  if (messageText && message_text_buffer_len > 0) {
-    StatusRecordOr<std::wstring> utf16_msg_txt =
-        Utf8ToUtf16((char*)message_text_buffer);
-    if (!utf16_msg_txt) {
-      return utf16_msg_txt.GetCalculatedReturnCode();
-    }
-    {
-      // messageTextBufferLen is in SQLWCHAR characters per ODBC spec.
-      size_t const dest_chars = static_cast<size_t>(messageTextBufferLen);
-      size_t const to_copy =
-          std::min<size_t>(utf16_msg_txt->size(), dest_chars);
-      std::memset(messageText, '\0', dest_chars * WireWcharSize());
-      WriteWideToWireBuffer(*utf16_msg_txt, messageText, to_copy);
-    }
+  size_t const capacity_units =
+      messageText ? static_cast<size_t>(messageTextBufferLen) : 0;
+  size_t wire_units = 0;
+  rc = WriteUtf8AsWideOutput(handle, utf8_message_text, messageText,
+                             capacity_units, &wire_units,
+                             /*record_diagnostic=*/false);
+  if (!SQL_SUCCEEDED(rc)) {
+    return rc;
   }
-  if (messageTextLen) *messageTextLen = message_text_buffer_len;
-
+  if (messageTextLen) {
+    *messageTextLen = SaturatingLength<SQLSMALLINT>(wire_units);
+  }
   return rc;
 }
 
