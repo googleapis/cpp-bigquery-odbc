@@ -38,8 +38,9 @@ limitations under the License.
            Manufacturer="!(loc.Company)"
            UpgradeCode="$(var.UpgradeCode)">
 
-		<!-- Provide package details -->
-		<Package InstallerVersion="200"
+		<!-- Provide package details. InstallerVersion 500 (Windows Installer 5.0)
+		     is required for the PermissionEx folder ACLs in Components.wsx. -->
+		<Package InstallerVersion="500"
              Compressed="yes"
              InstallScope="perMachine"
              Platform="$(var.Platform)"
