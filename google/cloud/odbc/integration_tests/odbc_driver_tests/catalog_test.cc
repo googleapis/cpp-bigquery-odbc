@@ -17,6 +17,7 @@
 #include "google/cloud/odbc/testing/odbc_utils/statement.h"
 #include "gmock/gmock.h"
 #include <chrono>
+#include <cstdint>
 #include <thread>
 
 namespace google::cloud::odbc_tests {
@@ -2653,6 +2654,156 @@ TEST(CatalogTest, ANSI_SQLSpecialColumns_SQL_ROWVER) {
       SQL_SCOPE_SESSION, SQL_NO_NULLS, true);
 
   EXPECT_TRUE(special_columns.empty());
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLColumnPrivileges_ExistingTable) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
+
+  // Create a table using the existing test dataset.
+  std::string const table_name =
+      kTableNamePrefix + "SQLColumnPrivileges_TEST";
+
+  Table table(kDatasetName + "." + table_name);
+  table.Create(conn, "(StringField STRING)", true);
+
+  ASSERT_EQ(Disconnect(conn), SQL_SUCCESS);
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
+
+  // Verify that SQLColumnPrivileges is supported.
+  SQLUSMALLINT supported = SQL_FALSE;
+  ASSERT_EQ(SQLGetFunctions(conn->hdbc, SQL_API_SQLCOLUMNPRIVILEGES,
+                            &supported),
+            SQL_SUCCESS);
+  EXPECT_EQ(supported, SQL_TRUE);
+
+  // Request privileges for an existing table and column.
+  auto status = SQLColumnPrivilegesA(
+      conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+      ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+      ToSqlChar(table_name.c_str()), SQL_NTS,
+      ToSqlChar("StringField"), SQL_NTS);
+
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  SQLSMALLINT count = 0;
+  EXPECT_EQ(SQLNumResultCols(conn->hstmt, &count), SQL_SUCCESS);
+  EXPECT_EQ(count, 8);
+  EXPECT_EQ(SQLFetch(conn->hstmt), SQL_NO_DATA);
+  EXPECT_EQ(SQLCloseCursor(conn->hstmt), SQL_SUCCESS);
+
+  // Clean up the test table.
+  table.Drop(conn, true);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLColumnPrivileges_EmptyResultSet) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
+
+  SQLCHAR table[] = "column_privileges_test";
+  SQLCHAR pattern[] = "%";
+  ASSERT_EQ(SQLColumnPrivilegesA(conn->hstmt, nullptr, 0, nullptr, 0, table,
+                                 SQL_NTS, pattern, SQL_NTS),
+            SQL_SUCCESS);
+
+  // Match the existing SQLStatistics metadata expectations.
+  SQLSMALLINT const table_name_nullable =
+      kIsBqDriver ? SQL_NO_NULLS : SQL_NULLABLE;
+  ExpectedColMetadata const expected[] = {
+      {"TABLE_CAT", SQL_WVARCHAR, 128, 0, SQL_NULLABLE},
+      {"TABLE_SCHEM", SQL_WVARCHAR, 1024, 0, SQL_NULLABLE},
+      {"TABLE_NAME", SQL_WVARCHAR, 1024, 0, table_name_nullable},
+      {"COLUMN_NAME", SQL_WVARCHAR, 128, 0, SQL_NO_NULLS},
+      {"GRANTOR", SQL_WVARCHAR, 1024, 0, SQL_NULLABLE},
+      {"GRANTEE", SQL_WVARCHAR, 1024, 0, SQL_NO_NULLS},
+      {"PRIVILEGE", SQL_WVARCHAR, 32, 0, SQL_NO_NULLS},
+      {"IS_GRANTABLE", SQL_WVARCHAR, 3, 0, SQL_NULLABLE}};
+
+  SQLSMALLINT count = 0;
+  ASSERT_EQ(SQLNumResultCols(conn->hstmt, &count), SQL_SUCCESS);
+  ASSERT_EQ(count, static_cast<SQLSMALLINT>(std::size(expected)));
+  VerifyResultSetMetadata(conn->hstmt, count, expected);
+  EXPECT_EQ(SQLFetch(conn->hstmt), SQL_NO_DATA);
+  ASSERT_EQ(SQLCloseCursor(conn->hstmt), SQL_SUCCESS);
+
+  ASSERT_EQ(SQLColumnPrivilegesA(conn->hstmt, nullptr, 0, nullptr, 0, table,
+                                 SQL_NTS, nullptr, 0),
+            SQL_SUCCESS);
+  EXPECT_EQ(SQLFetch(conn->hstmt), SQL_NO_DATA);
+  EXPECT_EQ(SQLCloseCursor(conn->hstmt), SQL_SUCCESS);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLColumnPrivileges_UnicodeAndValidation) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
+
+  auto verify_empty = [&] {
+    SQLSMALLINT count = 0;
+    ASSERT_EQ(SQLNumResultCols(conn->hstmt, &count), SQL_SUCCESS);
+    EXPECT_EQ(count, 8);
+    EXPECT_EQ(SQLFetch(conn->hstmt), SQL_NO_DATA);
+    ASSERT_EQ(SQLCloseCursor(conn->hstmt), SQL_SUCCESS);
+  };
+
+  auto test_unicode = [&](auto wire_char) {
+    using WireChar = decltype(wire_char);
+    alignas(SQLWCHAR) WireChar catalog[] = {'p', 0};
+    alignas(SQLWCHAR) WireChar schema[] = {'d', 0};
+    alignas(SQLWCHAR) WireChar table[] = {'t', 0x00E9, 's', 't', 0};
+    alignas(SQLWCHAR) WireChar column[] = {'c', 0};
+    alignas(SQLWCHAR) WireChar pattern[] = {'%', 0};
+    auto wide = [](WireChar* value) {
+      return reinterpret_cast<SQLWCHAR*>(value);
+    };
+
+    ASSERT_EQ(SQLColumnPrivilegesW(conn->hstmt, nullptr, 0, nullptr, 0,
+                                   wide(table), SQL_NTS, wide(pattern),
+                                   SQL_NTS),
+              SQL_SUCCESS);
+    ASSERT_NO_FATAL_FAILURE(verify_empty());
+
+    ASSERT_EQ(SQLColumnPrivilegesW(conn->hstmt, wide(catalog), 1,
+                                   wide(schema), 1, wide(table), 4,
+                                   wide(column), 1),
+              SQL_SUCCESS);
+    ASSERT_NO_FATAL_FAILURE(verify_empty());
+
+    ASSERT_EQ(SQLColumnPrivilegesW(conn->hstmt, nullptr, 0, nullptr, 0,
+                                   nullptr, 0, wide(column), SQL_NTS),
+              SQL_ERROR);
+    SQLCHAR state[6] = {};
+    SQLCHAR message[256] = {};
+    SQLINTEGER native_error = 0;
+    SQLSMALLINT message_length = 0;
+    ASSERT_EQ(SQLGetDiagRecA(SQL_HANDLE_STMT, conn->hstmt, 1, state,
+                             &native_error, message, sizeof(message),
+                             &message_length),
+              SQL_SUCCESS);
+    EXPECT_STREQ("HY009", reinterpret_cast<char const*>(state));
+
+    ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_METADATA_ID,
+                             reinterpret_cast<SQLPOINTER>(SQL_TRUE), 0),
+              SQL_SUCCESS);
+    EXPECT_EQ(SQLColumnPrivilegesW(conn->hstmt, nullptr, 0, nullptr, 0,
+                                   wide(table), 4, wide(column), 1),
+              SQL_ERROR);
+    ASSERT_EQ(SQLColumnPrivilegesW(conn->hstmt, wide(catalog), 1,
+                                   wide(schema), 1, wide(table), 4,
+                                   wide(column), 1),
+              SQL_SUCCESS);
+    ASSERT_NO_FATAL_FAILURE(verify_empty());
+  };
+
+  // unixODBC uses 16-bit wide buffers. The test environment must configure
+  // the driver's wire encoding to match before allocating ODBC handles.
+  if (kIsUnixODBC && sizeof(SQLWCHAR) != sizeof(std::uint16_t)) {
+    test_unicode(std::uint16_t{});
+  } else {
+    test_unicode(SQLWCHAR{});
+  }
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
