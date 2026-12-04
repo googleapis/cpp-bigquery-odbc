@@ -26,6 +26,8 @@
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
+#include <map>
+#include <new>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -351,6 +353,184 @@ SQLRETURN SQLPrimaryKeysInternal(SQLHSTMT stmt_handle,
   handle.SetResultSet(result_set);
   handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
   return rc;
+}
+
+namespace {
+
+struct ColumnPrivilegeField {
+  char const* name;
+  SQLSMALLINT size;
+  SQLSMALLINT nullable;
+};
+
+constexpr ColumnPrivilegeField kColumnPrivilegeFields[] = {
+    {"TABLE_CAT", 128, SQL_NULLABLE},
+    {"TABLE_SCHEM", 1024, SQL_NULLABLE},
+    {"TABLE_NAME", 1024, SQL_NO_NULLS},
+    {"COLUMN_NAME", 128, SQL_NO_NULLS},
+    {"GRANTOR", 1024, SQL_NULLABLE},
+    {"GRANTEE", 1024, SQL_NO_NULLS},
+    {"PRIVILEGE", 32, SQL_NO_NULLS},
+    {"IS_GRANTABLE", 3, SQL_NULLABLE},
+};
+
+// For SQL_NTS, look for a zero wire unit without reading more than the
+// advertised limit plus the terminator. Explicit lengths do not require a
+// null terminator and may describe an empty buffer.
+StatusRecord ValidatePrivilegeName(void const* name, SQLSMALLINT length,
+                                   SQLUSMALLINT max_length,
+                                   SQLULEN unit_size) {
+  if (length < 0 && length != SQL_NTS) {
+    return {SQLStates::k_HY090(), "Invalid name length"};
+  }
+  if (name == nullptr) return StatusRecord::Ok();
+  if (length == SQL_NTS) {
+    auto const* bytes = static_cast<unsigned char const*>(name);
+    for (SQLULEN i = 0; i <= max_length; ++i) {
+      bool zero = true;
+      for (SQLULEN j = 0; j < unit_size; ++j) {
+        if (bytes[i * unit_size + j] != 0) {
+          zero = false;
+          break;
+        }
+      }
+      if (zero) return StatusRecord::Ok();
+    }
+  } else if (length <= max_length) {
+    return StatusRecord::Ok();
+  }
+  return {SQLStates::k_HY090(), "Name exceeds maximum supported length"};
+}
+
+}  // namespace
+
+SQLRETURN SQLColumnPrivilegesInternal(
+    SQLHSTMT stmt_handle, void const* catalog_name, SQLSMALLINT catalog_name_len,
+    void const* schema_name, SQLSMALLINT schema_name_len, void const* table_name,
+    SQLSMALLINT table_name_len, void const* column_name,
+    SQLSMALLINT column_name_len, SQLULEN unit_size) {
+  namespace internal = google::cloud::odbc_bq_driver_internal;
+  LOG(INFO) << "SQLColumnPrivilegesInternal:: Start";
+  auto handle_result = ValidateStatementHandle(stmt_handle);
+  if (!handle_result) return handle_result.GetCalculatedReturnCode();
+  StatementHandle& handle = *(*handle_result);
+
+  switch (handle.GetStmtState()) {
+    case StmtStates::kStatementExecutedWithRs:
+      return LogAndReturnCode(
+          handle, StatusRecord{SQLStates::k_24000(), "Cursor is open"});
+    case StmtStates::kStatementAsyncPrepare:
+    case StmtStates::kStatementAsyncExecute:
+    case StmtStates::kStatementStillExecuting:
+    case StmtStates::kNeedsParams:
+    case StmtStates::kNeedsPutData:
+      return LogAndReturnCode(
+          handle, StatusRecord{SQLStates::k_HY010(), "Function sequence error"});
+    default:
+      break;
+  }
+
+  auto* conn = handle.GetConnectionHandle();
+  if (conn == nullptr) {
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_HY013(),
+                             "Internal connection handle is null"});
+  }
+  if (!conn->IsConnected()) {
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_08S01(),
+                             "Connection to the data source is broken"});
+  }
+  auto metadata_id = handle.GetAttribute(SQL_ATTR_METADATA_ID);
+  if (!metadata_id) return LogAndReturnCode(handle, metadata_id);
+
+  if (table_name == nullptr ||
+      (*metadata_id == SQL_TRUE &&
+       (catalog_name == nullptr || schema_name == nullptr ||
+        column_name == nullptr))) {
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_HY009(), "Required name is null"});
+  }
+  if (unit_size != 1 && unit_size != 2 && unit_size != 4) {
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_HY000(), "Invalid name unit size"});
+  }
+
+  struct NameArgument {
+    void const* name;
+    SQLSMALLINT length;
+    SQLUSMALLINT max_length;
+  };
+  NameArgument const arguments[] = {
+      {catalog_name, catalog_name_len, internal::kMaxCatalogNameLen},
+      {schema_name, schema_name_len, internal::kMaxSchemaNameLen},
+      {table_name, table_name_len, internal::kMaxTableNameLen},
+      {column_name, column_name_len, internal::kMaxColNameLen},
+  };
+  for (auto const& argument : arguments) {
+    auto status = ValidatePrivilegeName(argument.name, argument.length,
+                                        argument.max_length, unit_size);
+    if (!status.ok()) return LogAndReturnCode(handle, status);
+  }
+
+  try {
+    // BigQuery IAM and column policies do not map directly to SQL column
+    // grants. Expose the catalog schema without inventing privilege rows.
+    ResultSet result_set;
+    std::map<std::string, internal::ColumnSchema> metadata_schema;
+    int index = 0;
+    for (auto const& field : kColumnPrivilegeFields) {
+      internal::ColumnSchema schema{index++, internal::BQDataType::kString};
+      metadata_schema.emplace(field.name, schema);
+      result_set.row_schema.emplace_back(schema);
+    }
+    auto table_schema = BuildTableSchemaFromRowSchema(result_set.row_schema,
+                                                     metadata_schema);
+    if (!table_schema) return LogAndReturnCode(handle, table_schema);
+
+    // Build and validate the new metadata before replacing the current IRD.
+    DescriptorHandle new_ird(DescriptorType::kIRD);
+    new_ird.SetConnectionHandle(conn);
+    TableReference table_fields;
+    auto status = StatementHandle::PopulateIrd(new_ird, *table_schema,
+                                               table_fields, true);
+    if (!status.ok()) return LogAndReturnCode(handle, status);
+    SQLSMALLINT ordinal = 1;
+    for (auto const& field : kColumnPrivilegeFields) {
+      auto& record = new_ird.GetDescriptorRecord(ordinal++);
+      status = record.SetConciseType(SQL_WVARCHAR, DescriptorType::kIRD);
+      if (!status.ok()) return LogAndReturnCode(handle, status);
+      record.type_name = "WVARCHAR";
+      record.local_type_name = "WVARCHAR";
+      record.length = field.size;
+      record.precision = field.size;
+      record.scale = 0;
+      record.nullable = field.nullable;
+      record.case_sensitive = SQL_FALSE;
+      record.searchable = SQL_UNSEARCHABLE;
+      status = record.SetDisplaySize(SQL_WVARCHAR, field.size, field.size);
+      if (!status.ok()) return LogAndReturnCode(handle, status);
+      status = record.SetOctetLength(SQL_WVARCHAR, field.size, field.size);
+      if (!status.ok()) return LogAndReturnCode(handle, status);
+    }
+
+    auto& ird = handle.GetDescriptorHandle(DescriptorType::kIRD);
+    ird.SetConnectionHandle(conn);
+    status = ird.SetDescriptorRecords(new_ird.GetDescriptorRecords());
+    if (!status.ok()) return LogAndReturnCode(handle, status);
+
+    // Do not fetch pages or Storage API rows from a previous SQL statement.
+    handle.GetPagingInfo() = {};
+    handle.SetDSResults(DSResults{});
+    handle.ClearReadRowsIterator();
+    handle.ClearReadRowsStream();
+    handle.SetResultSet(result_set);
+    handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
+    return SQL_SUCCESS;
+  } catch (std::bad_alloc const&) {
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_HY001(), "Memory allocation failed"});
+  }
 }
 
 SQLRETURN SQLSpecialColumnsInternal(
