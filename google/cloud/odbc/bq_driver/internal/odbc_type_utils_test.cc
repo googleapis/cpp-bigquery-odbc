@@ -16,6 +16,8 @@
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include <gtest/gtest.h>
+#include <cstring>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -367,6 +369,305 @@ TEST(WStrToOutputBufferResponse, FailureWhenBufferLenIsNegative) {
   ASSERT_FALSE(status_record.ok());
   EXPECT_EQ(SQLStates::k_22003(), status_record.sql_state);
   EXPECT_EQ("Buffer length is insufficient", status_record.message);
+}
+
+TEST(BoundedCopyToDataBuffer, CharFit) {
+  std::string const src = "hello";
+  SQLLEN const buflen = 10;
+  std::vector<char> buf(buflen + 4, '\xAA');
+  SQLLEN res_len = -1;
+  DataBuffer dest{SQL_C_CHAR, buf.data(), buflen, &res_len};
+
+  StatusRecord status =
+      BoundedCopyToDataBuffer(src, dest, /*null_terminate=*/true);
+
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(res_len, 5);
+  EXPECT_STREQ(buf.data(), "hello");
+  for (size_t i = buflen; i < buf.size(); ++i) {
+    EXPECT_EQ(buf[i], '\xAA');
+  }
+}
+
+TEST(BoundedCopyToDataBuffer, CharExactFit) {
+  std::string const src = "hello";
+  SQLLEN const buflen = 6;  // 5 chars + NUL
+  std::vector<char> buf(buflen + 4, '\xAA');
+  SQLLEN res_len = -1;
+  DataBuffer dest{SQL_C_CHAR, buf.data(), buflen, &res_len};
+
+  StatusRecord status =
+      BoundedCopyToDataBuffer(src, dest, /*null_terminate=*/true);
+
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(res_len, 5);
+  EXPECT_STREQ(buf.data(), "hello");
+  for (size_t i = buflen; i < buf.size(); ++i) {
+    EXPECT_EQ(buf[i], '\xAA');
+  }
+}
+
+TEST(BoundedCopyToDataBuffer, CharTruncation) {
+  std::string const src = "hello";
+  SQLLEN const buflen = 5;  // Equal to src.size(), room for 4 chars + NUL
+  std::vector<char> buf(buflen + 4, '\xAA');
+  SQLLEN res_len = -1;
+  DataBuffer dest{SQL_C_CHAR, buf.data(), buflen, &res_len};
+
+  StatusRecord status =
+      BoundedCopyToDataBuffer(src, dest, /*null_terminate=*/true);
+
+  EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+  EXPECT_EQ(status.message, "String data, right truncated");
+  EXPECT_EQ(res_len, 5);
+  EXPECT_STREQ(buf.data(), "hell");
+  for (size_t i = buflen; i < buf.size(); ++i) {
+    EXPECT_EQ(buf[i], '\xAA');
+  }
+}
+
+TEST(BoundedCopyToDataBuffer, CharBuflenZero) {
+  std::string const src = "hello";
+  std::vector<char> buf(4, '\xAA');
+  SQLLEN res_len = -1;
+  DataBuffer dest{SQL_C_CHAR, buf.data(), 0, &res_len};
+
+  StatusRecord status =
+      BoundedCopyToDataBuffer(src, dest, /*null_terminate=*/true);
+
+  EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+  EXPECT_EQ(res_len, 5);
+  for (char c : buf) {
+    EXPECT_EQ(c, '\xAA');
+  }
+}
+
+TEST(BoundedCopyToDataBuffer, BinaryFitAndExactFit) {
+  std::string const src = "abcde";
+  {
+    SQLLEN const buflen = 8;
+    std::vector<char> buf(buflen + 4, '\xBB');
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_BINARY, buf.data(), buflen, &res_len};
+
+    StatusRecord status =
+        BoundedCopyToDataBuffer(src, dest, /*null_terminate=*/false);
+
+    EXPECT_TRUE(status.ok());
+    EXPECT_EQ(res_len, 5);
+    EXPECT_EQ(std::string(buf.data(), 5), "abcde");
+    EXPECT_EQ(buf[5], '\xBB');  // No NUL terminator written for SQL_C_BINARY
+  }
+  {
+    SQLLEN const buflen = 5;  // Exact fit
+    std::vector<char> buf(buflen + 4, '\xBB');
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_BINARY, buf.data(), buflen, &res_len};
+
+    StatusRecord status =
+        BoundedCopyToDataBuffer(src, dest, /*null_terminate=*/false);
+
+    EXPECT_TRUE(status.ok());
+    EXPECT_EQ(res_len, 5);
+    EXPECT_EQ(std::string(buf.data(), 5), "abcde");
+    for (size_t i = buflen; i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], '\xBB');
+    }
+  }
+}
+
+TEST(BoundedCopyToDataBuffer, BinaryTruncationAndZeroBuflen) {
+  std::string const src = "abcdefgh";
+  {
+    SQLLEN const buflen = 4;
+    std::vector<char> buf(buflen + 4, '\xCC');
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_BINARY, buf.data(), buflen, &res_len};
+
+    StatusRecord status =
+        BoundedCopyToDataBuffer(src, dest, /*null_terminate=*/false);
+
+    EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(status.message, "Binary data, right truncated");
+    EXPECT_EQ(res_len, 8);
+    EXPECT_EQ(std::string(buf.data(), buflen), "abcd");
+    for (size_t i = buflen; i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], '\xCC');
+    }
+  }
+  {
+    std::vector<char> buf(4, '\xCC');
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_BINARY, buf.data(), 0, &res_len};
+
+    StatusRecord status =
+        BoundedCopyToDataBuffer(src, dest, /*null_terminate=*/false);
+
+    EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(res_len, 8);
+    for (char c : buf) {
+      EXPECT_EQ(c, '\xCC');
+    }
+  }
+}
+
+TEST(BoundedCopyToDataBuffer, NegativeBuflenAndNullBuffer) {
+  char buf[8] = {'\xDD'};
+  SQLLEN res_len = 99;
+  DataBuffer neg_dest{SQL_C_CHAR, buf, -1, &res_len};
+  StatusRecord neg_status =
+      BoundedCopyToDataBuffer("abc", neg_dest, /*null_terminate=*/true);
+  EXPECT_EQ(neg_status.sql_state, SQLStates::k_HY090());
+  EXPECT_EQ(neg_status.message, "Buffer length is negative");
+  EXPECT_EQ(res_len, 99);
+
+  DataBuffer null_dest{SQL_C_BINARY, nullptr, 8, &res_len};
+  StatusRecord null_status =
+      BoundedCopyToDataBuffer("abc", null_dest, /*null_terminate=*/false);
+  EXPECT_EQ(null_status.sql_state, SQLStates::k_HY090());
+  EXPECT_EQ(null_status.message, "Destination buffer is null");
+  EXPECT_EQ(res_len, 99);
+}
+
+TEST(BoundedWideCopyToDataBuffer, FitAndExactFit) {
+  std::wstring const src = L"hello";
+  size_t const wire_sz = WireWcharSize();
+
+  {
+    auto const buflen = static_cast<SQLLEN>(10 * wire_sz);
+    std::vector<uint8_t> buf(buflen + 8, 0xAA);
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_WCHAR, buf.data(), buflen, &res_len};
+
+    StatusRecord status = BoundedWideCopyToDataBuffer(src, dest);
+    EXPECT_TRUE(status.ok());
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(5 * wire_sz));
+    auto converted = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(buf.data()), SQL_NTS);
+    ASSERT_TRUE(converted.Ok());
+    EXPECT_EQ(*converted, "hello");
+    for (size_t i = buflen; i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], 0xAA);
+    }
+  }
+  {
+    auto const buflen = static_cast<SQLLEN>(6 * wire_sz);  // 5 chars + NUL
+    std::vector<uint8_t> buf(buflen + 8, 0xAA);
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_WCHAR, buf.data(), buflen, &res_len};
+
+    StatusRecord status = BoundedWideCopyToDataBuffer(src, dest);
+    EXPECT_TRUE(status.ok());
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(5 * wire_sz));
+    auto converted = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(buf.data()), SQL_NTS);
+    ASSERT_TRUE(converted.Ok());
+    EXPECT_EQ(*converted, "hello");
+    for (size_t i = buflen; i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], 0xAA);
+    }
+  }
+}
+
+TEST(BoundedWideCopyToDataBuffer, TruncationAndUnalignedBuflen) {
+  std::wstring const src = L"hello";
+  size_t const wire_sz = WireWcharSize();
+
+  // Exact unit_capacity == src.size() (no room for NUL) -> truncates to 4 + NUL
+  {
+    auto const buflen = static_cast<SQLLEN>(5 * wire_sz);
+    std::vector<uint8_t> buf(buflen + 8, 0xBB);
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_WCHAR, buf.data(), buflen, &res_len};
+
+    StatusRecord status = BoundedWideCopyToDataBuffer(src, dest);
+    EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(status.message, "String data, right truncated");
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(5 * wire_sz));
+    auto converted = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(buf.data()), SQL_NTS);
+    ASSERT_TRUE(converted.Ok());
+    EXPECT_EQ(*converted, "hell");
+    for (size_t i = buflen; i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], 0xBB);
+    }
+  }
+
+  // unit_capacity == 1 -> writes only NUL
+  {
+    auto const buflen = static_cast<SQLLEN>(wire_sz);
+    std::vector<uint8_t> buf(buflen + 8, 0xBB);
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_WCHAR, buf.data(), buflen, &res_len};
+
+    StatusRecord status = BoundedWideCopyToDataBuffer(src, dest);
+    EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(5 * wire_sz));
+    auto converted = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(buf.data()), SQL_NTS);
+    ASSERT_TRUE(converted.Ok());
+    EXPECT_EQ(*converted, "");
+    for (size_t i = buflen; i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], 0xBB);
+    }
+  }
+}
+
+TEST(BoundedWideCopyToDataBuffer, BuflenZeroSubWcharNegativeAndNull) {
+  std::wstring const src = L"hello";
+  size_t const wire_sz = WireWcharSize();
+
+  // buflen == 0
+  {
+    std::vector<uint8_t> buf(8, 0xCC);
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_WCHAR, buf.data(), 0, &res_len};
+
+    StatusRecord status = BoundedWideCopyToDataBuffer(src, dest);
+    EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(5 * wire_sz));
+    for (uint8_t b : buf) {
+      EXPECT_EQ(b, 0xCC);
+    }
+  }
+
+  // Sub-wchar buflen (e.g. 1 byte when wire_sz >= 2)
+  if (wire_sz > 1) {
+    std::vector<uint8_t> buf(8, 0xCC);
+    SQLLEN res_len = -1;
+    DataBuffer dest{SQL_C_WCHAR, buf.data(), static_cast<SQLLEN>(wire_sz - 1),
+                    &res_len};
+
+    StatusRecord status = BoundedWideCopyToDataBuffer(src, dest);
+    EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(5 * wire_sz));
+    for (uint8_t b : buf) {
+      EXPECT_EQ(b, 0xCC);
+    }
+  }
+
+  // Negative buflen
+  {
+    std::vector<uint8_t> buf(8, 0xCC);
+    SQLLEN res_len = 42;
+    DataBuffer dest{SQL_C_WCHAR, buf.data(), -4, &res_len};
+
+    StatusRecord status = BoundedWideCopyToDataBuffer(src, dest);
+    EXPECT_EQ(status.sql_state, SQLStates::k_HY090());
+    EXPECT_EQ(status.message, "Buffer length is negative");
+    EXPECT_EQ(res_len, 42);
+  }
+
+  // Null buffer
+  {
+    SQLLEN res_len = 42;
+    DataBuffer dest{SQL_C_WCHAR, nullptr, 16, &res_len};
+
+    StatusRecord status = BoundedWideCopyToDataBuffer(src, dest);
+    EXPECT_EQ(status.sql_state, SQLStates::k_HY090());
+    EXPECT_EQ(status.message, "Destination buffer is null");
+    EXPECT_EQ(res_len, 42);
+  }
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal
