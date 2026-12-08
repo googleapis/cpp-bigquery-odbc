@@ -393,40 +393,39 @@ LRESULT CALLBACK LogTraceDialog::LogTraceProc(HWND hwnd, UINT u_msg,
         case kIdclogTraceBox: {
           if (HIWORD(w_param) == CBN_SELCHANGE) {
             HWND h_log_trace = GetDlgItem(hwnd, kIdclogTraceBox);
-            int selected_index =
-                (int)SendMessage(h_log_trace, CB_GETCURSEL, 0, 0);
+            auto const selected_index =
+                static_cast<int>(SendMessage(h_log_trace, CB_GETCURSEL, 0, 0));
 
             if (selected_index != CB_ERR) {
-              char selected_value[256];
-              SendMessage(h_log_trace, CB_GETLBTEXT, selected_index,
-                          (LPARAM)selected_value);
+              if (auto selected_value =
+                      GetComboBoxItemText(h_log_trace, selected_index)) {
+                HWND h_log_file_edit = GetDlgItem(hwnd, kIdcLogFileEdit);
+                HWND h_log_browse_btn = GetDlgItem(hwnd, kIdcLogBrowseBtn);
+                HWND h_max_files_edit =
+                    GetDlgItem(hwnd, kIdcMaxFilesEdit);  // Get max files edit
+                HWND h_max_size_edit =
+                    GetDlgItem(hwnd, kIdcMaxSizeEdit);  // Get max size edit
 
-              HWND h_log_file_edit = GetDlgItem(hwnd, kIdcLogFileEdit);
-              HWND h_log_browse_btn = GetDlgItem(hwnd, kIdcLogBrowseBtn);
-              HWND h_max_files_edit =
-                  GetDlgItem(hwnd, kIdcMaxFilesEdit);  // Get max files edit
-              HWND h_max_size_edit =
-                  GetDlgItem(hwnd, kIdcMaxSizeEdit);  // Get max size edit
+                // Enable Browse button for all log levels except LOG_OFF
+                BOOL enable_controls =
+                    (*selected_value != kLogOff) ? TRUE : FALSE;
+                EnableWindow(h_log_file_edit, enable_controls);
+                EnableWindow(h_log_browse_btn, enable_controls);
+                EnableWindow(h_max_files_edit,
+                             enable_controls);  // Disable max files if LOG_OFF
+                EnableWindow(h_max_size_edit,
+                             enable_controls);  // Disable max size if LOG_OFF
+                log_level_ = *selected_value;
+                HWND h_path_edit = GetDlgItem(hwnd, kIdcLogFileEdit);
+                char path_buffer[256] = {0};
+                GetWindowTextA(h_path_edit, path_buffer, sizeof(path_buffer));
 
-              // Enable Browse button for all log levels except LOG_OFF
-              BOOL enable_controls =
-                  (strcmp(selected_value, kLogOff.c_str()) != 0);
-              EnableWindow(h_log_file_edit, enable_controls);
-              EnableWindow(h_log_browse_btn, enable_controls);
-              EnableWindow(h_max_files_edit,
-                           enable_controls);  // Disable max files if LOG_OFF
-              EnableWindow(h_max_size_edit,
-                           enable_controls);  // Disable max size if LOG_OFF
-              log_level_ = selected_value;
-              HWND h_path_edit = GetDlgItem(hwnd, kIdcLogFileEdit);
-              char path_buffer[256] = {0};
-              GetWindowTextA(h_path_edit, path_buffer, sizeof(path_buffer));
-
-              HWND h_ok_button = GetDlgItem(hwnd, kIdcLogBtnOk);
-              if (path_buffer[0] == '\0') {
-                EnableWindow(h_ok_button, FALSE);
-              } else {
-                EnableWindow(h_ok_button, TRUE);
+                HWND h_ok_button = GetDlgItem(hwnd, kIdcLogBtnOk);
+                if (path_buffer[0] == '\0') {
+                  EnableWindow(h_ok_button, FALSE);
+                } else {
+                  EnableWindow(h_ok_button, TRUE);
+                }
               }
             }
           }
@@ -458,14 +457,14 @@ LRESULT CALLBACK LogTraceDialog::LogTraceProc(HWND hwnd, UINT u_msg,
         }
         case kIdcLogBtnOk: {
           HWND h_log_trace = GetDlgItem(hwnd, kIdclogTraceBox);
-          int selected_index =
-              (int)SendMessage(h_log_trace, CB_GETCURSEL, 0, 0);
+          auto const selected_index =
+              static_cast<int>(SendMessage(h_log_trace, CB_GETCURSEL, 0, 0));
 
           if (selected_index != CB_ERR) {
-            char log_trace_buf[256];
-            SendMessage(h_log_trace, CB_GETLBTEXT, selected_index,
-                        (LPARAM)log_trace_buf);
-            log_level_ = log_trace_buf;
+            if (auto log_trace =
+                    GetComboBoxItemText(h_log_trace, selected_index)) {
+              log_level_ = *log_trace;
+            }
           }
 
           HWND h_log_file_path = GetDlgItem(hwnd, kIdcLogFileEdit);

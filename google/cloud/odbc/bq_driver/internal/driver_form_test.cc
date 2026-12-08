@@ -440,4 +440,74 @@ TEST_F(DriverFormTest, TestLoggingOptionsButton) {
       << "Logging Options button text should be 'Logging Options...'.";
 }
 
+TEST_F(DriverFormTest, GetComboBoxItemTextReadsFullItem) {
+  HWND h_dataset_box = GetDlgItem(form->GetHwnd(), kIdcDatasetBOX);
+  ASSERT_NE(h_dataset_box, nullptr);
+
+  SendMessage(h_dataset_box, CB_RESETCONTENT, 0, 0);
+  std::string const long_dataset(1024, 'a');
+  auto const long_index = static_cast<int>(
+      SendMessage(h_dataset_box, CB_ADDSTRING, 0,
+                  reinterpret_cast<LPARAM>(long_dataset.c_str())));
+  ASSERT_GE(long_index, 0);
+
+  auto const empty_index = static_cast<int>(SendMessage(
+      h_dataset_box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("")));
+  ASSERT_GE(empty_index, 0);
+
+  auto const read_long = GetComboBoxItemText(h_dataset_box, long_index);
+  ASSERT_TRUE(read_long.has_value());
+  EXPECT_EQ(*read_long, long_dataset);
+
+  auto const read_empty = GetComboBoxItemText(h_dataset_box, empty_index);
+  ASSERT_TRUE(read_empty.has_value());
+  EXPECT_EQ(*read_empty, "");
+
+  EXPECT_FALSE(GetComboBoxItemText(h_dataset_box, -1).has_value());
+  EXPECT_FALSE(GetComboBoxItemText(h_dataset_box, 99).has_value());
+  EXPECT_FALSE(GetComboBoxItemText(nullptr, 0).has_value());
+  EXPECT_EQ(GetWindowTextString(nullptr), "");
+}
+
+TEST_F(DriverFormTest, SelectionChangeKeepsLongProjectAndDatasetIds) {
+  HWND hwnd = form->GetHwnd();
+  HWND h_catalog_box = GetDlgItem(hwnd, kIdcCatlogBOX);
+  HWND h_dataset_box = GetDlgItem(hwnd, kIdcDatasetBOX);
+  ASSERT_NE(h_catalog_box, nullptr);
+  ASSERT_NE(h_dataset_box, nullptr);
+
+  std::string const long_project(1024, 'p');
+  std::string const long_dataset(1024, 'd');
+
+  SendMessage(h_catalog_box, CB_RESETCONTENT, 0, 0);
+  auto const project_index = static_cast<int>(
+      SendMessage(h_catalog_box, CB_ADDSTRING, 0,
+                  reinterpret_cast<LPARAM>(long_project.c_str())));
+  ASSERT_GE(project_index, 0);
+  SendMessage(h_catalog_box, CB_SETCURSEL, static_cast<WPARAM>(project_index),
+              0);
+  SendMessage(hwnd, WM_COMMAND, MAKEWPARAM(kIdcCatlogBOX, CBN_SELCHANGE),
+              reinterpret_cast<LPARAM>(h_catalog_box));
+
+  SendMessage(h_dataset_box, CB_RESETCONTENT, 0, 0);
+  auto const dataset_index = static_cast<int>(
+      SendMessage(h_dataset_box, CB_ADDSTRING, 0,
+                  reinterpret_cast<LPARAM>(long_dataset.c_str())));
+  ASSERT_GE(dataset_index, 0);
+  SendMessage(h_dataset_box, CB_SETCURSEL, static_cast<WPARAM>(dataset_index),
+              0);
+  SendMessage(hwnd, WM_COMMAND, MAKEWPARAM(kIdcDatasetBOX, CBN_SELCHANGE),
+              reinterpret_cast<LPARAM>(h_dataset_box));
+  ProcessMessages();
+
+  EXPECT_EQ(GetWindowTextString(h_catalog_box), long_project);
+  EXPECT_EQ(GetWindowTextString(h_dataset_box), long_dataset);
+
+  SendMessage(hwnd, WM_COMMAND, MAKEWPARAM(kIdcButtonOk, BN_CLICKED), 0);
+  ProcessMessages();
+
+  EXPECT_EQ(form->GetCatalogName(), long_project);
+  EXPECT_EQ(form->GetDatasetName(), long_dataset);
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal
