@@ -64,10 +64,11 @@ using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::IsDiagIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsFieldIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsInfoTypeString;
+using google::cloud::odbc_bq_driver_internal::OutputBuffer;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using ::google::cloud::odbc_bq_driver_internal::TraceOptions;
 using google::cloud::odbc_bq_driver_internal::Utf8ToUtf16;
-using google::cloud::odbc_bq_driver_internal::WireCharCount;
+using google::cloud::odbc_bq_driver_internal::WireCharsToBytes;
 using google::cloud::odbc_bq_driver_internal::WireWcharSize;
 using google::cloud::odbc_bq_driver_internal::WriteWideToWireBuffer;
 using google::cloud::odbc_bq_driver_internal::WriteWideToWireBufferTruncating;
@@ -142,21 +143,15 @@ SQLRETURN RecordHandleDiagnostic(SQLHANDLE handle,
 }
 
 SQLRETURN WriteUtf8AsWideOutput(SQLHANDLE handle, std::string const& utf8_value,
-                                void* out_buf, size_t capacity_units,
-                                size_t* out_wire_units) {
+                                OutputBuffer out_buf, size_t* out_wire_bytes) {
   StatusRecordOr<std::wstring> utf16_val = Utf8ToUtf16(utf8_value);
   if (!utf16_val) {
     return RecordHandleDiagnostic(handle, utf16_val.GetStatusRecord());
   }
-  if (out_wire_units) {
-    *out_wire_units = WireCharCount(*utf16_val);
-  }
-  if (out_buf) {
-    StatusRecord write_status =
-        WriteWideToWireBufferTruncating(*utf16_val, out_buf, capacity_units);
-    if (!write_status.ok()) {
-      return RecordHandleDiagnostic(handle, write_status);
-    }
+  StatusRecord write_status =
+      WriteWideToWireBufferTruncating(*utf16_val, out_buf, out_wire_bytes);
+  if (!write_status.ok()) {
+    return RecordHandleDiagnostic(handle, write_status);
   }
   return SQL_SUCCESS;
 }
@@ -683,17 +678,16 @@ SQLRETURN SQL_API SQLGetInfoW(SQLHDBC connectionHandle, SQLUSMALLINT infoType,
     return rc;
   }
 
-  size_t const wire_sz = WireWcharSize();
-  size_t const capacity_units =
-      infoValue ? (static_cast<size_t>(infoValueBufferLen) / wire_sz) : 0;
-  size_t wire_units = 0;
-  rc = WriteUtf8AsWideOutput(connectionHandle, utf8_info_val, infoValue,
-                             capacity_units, &wire_units);
+  OutputBuffer const out_buf{
+      infoValue, infoValue ? static_cast<size_t>(infoValueBufferLen) : 0};
+  size_t wire_bytes = 0;
+  rc = WriteUtf8AsWideOutput(connectionHandle, utf8_info_val, out_buf,
+                             &wire_bytes);
   if (!SQL_SUCCEEDED(rc)) {
     return rc;
   }
   if (infoValueStringLen) {
-    *infoValueStringLen = SaturatingLength<SQLSMALLINT>(wire_units * wire_sz);
+    *infoValueStringLen = SaturatingLength<SQLSMALLINT>(wire_bytes);
   }
   return rc;
 }
@@ -1182,17 +1176,17 @@ SQLRETURN SQL_API SQLGetDescFieldW(SQLHDESC descriptorHandle,
     return rc;
   }
 
-  size_t const wire_sz = WireWcharSize();
-  size_t const capacity_units =
-      outDescValue ? (static_cast<size_t>(outDescValueBufferLen) / wire_sz) : 0;
-  size_t wire_units = 0;
-  rc = WriteUtf8AsWideOutput(descriptorHandle, utf8_desc_val, outDescValue,
-                             capacity_units, &wire_units);
+  OutputBuffer const out_buf{
+      outDescValue,
+      outDescValue ? static_cast<size_t>(outDescValueBufferLen) : 0};
+  size_t wire_bytes = 0;
+  rc = WriteUtf8AsWideOutput(descriptorHandle, utf8_desc_val, out_buf,
+                             &wire_bytes);
   if (!SQL_SUCCEEDED(rc)) {
     return rc;
   }
   if (outDescValueStringLen) {
-    *outDescValueStringLen = SaturatingLength<SQLINTEGER>(wire_units * wire_sz);
+    *outDescValueStringLen = SaturatingLength<SQLINTEGER>(wire_bytes);
   }
   return rc;
 }
@@ -1259,15 +1253,16 @@ SQLRETURN SQL_API SQLGetDescRecW(
     return rc;
   }
 
-  size_t const capacity_units = name ? static_cast<size_t>(nameBufferLen) : 0;
-  size_t wire_units = 0;
-  rc = WriteUtf8AsWideOutput(descriptorHandle, utf8_name, name, capacity_units,
-                             &wire_units);
+  OutputBuffer const out_buf{
+      name, name ? WireCharsToBytes(static_cast<size_t>(nameBufferLen)) : 0};
+  size_t wire_bytes = 0;
+  rc = WriteUtf8AsWideOutput(descriptorHandle, utf8_name, out_buf, &wire_bytes);
   if (!SQL_SUCCEEDED(rc)) {
     return rc;
   }
   if (nameStringLen) {
-    *nameStringLen = SaturatingLength<SQLSMALLINT>(wire_units);
+    *nameStringLen =
+        SaturatingLength<SQLSMALLINT>(wire_bytes / WireWcharSize());
   }
   return rc;
 }
@@ -1831,24 +1826,32 @@ SQLRETURN SQL_API SQLNativeSqlW(SQLHDBC connectionHandle,
                                   utf16_out_stmt_txt.GetStatusRecord());
   }
 
-  size_t const wire_units = WireCharCount(*utf16_out_stmt_txt);
-  if (outStatementTextLen) {
-    *outStatementTextLen = SaturatingLength<SQLINTEGER>(wire_units);
-  }
-
+  size_t wire_bytes = 0;
   if (outStatementTextBufferLen == 0) {
+    WriteWideToWireBufferTruncating(*utf16_out_stmt_txt,
+                                    OutputBuffer{nullptr, 0}, &wire_bytes);
+    if (outStatementTextLen) {
+      *outStatementTextLen =
+          SaturatingLength<SQLINTEGER>(wire_bytes / WireWcharSize());
+    }
     return RecordHandleDiagnostic(
         connectionHandle,
         {SQLStates::k_01004(), "String data, right truncated"});
   }
 
-  if (outStatementText) {
-    StatusRecord write_status = WriteWideToWireBufferTruncating(
-        *utf16_out_stmt_txt, outStatementText,
-        static_cast<size_t>(outStatementTextBufferLen));
-    if (!write_status.ok()) {
-      return RecordHandleDiagnostic(connectionHandle, write_status);
-    }
+  OutputBuffer const out_buf{
+      outStatementText,
+      outStatementText
+          ? WireCharsToBytes(static_cast<size_t>(outStatementTextBufferLen))
+          : 0};
+  StatusRecord write_status = WriteWideToWireBufferTruncating(
+      *utf16_out_stmt_txt, out_buf, &wire_bytes);
+  if (outStatementTextLen) {
+    *outStatementTextLen =
+        SaturatingLength<SQLINTEGER>(wire_bytes / WireWcharSize());
+  }
+  if (!write_status.ok()) {
+    return RecordHandleDiagnostic(connectionHandle, write_status);
   }
 
   return SQL_SUCCESS;
@@ -2320,16 +2323,19 @@ SQLRETURN SQL_API SQLDescribeColW(
     return rc;
   }
 
-  size_t const capacity_units =
-      columnName ? static_cast<size_t>(columnNameBufferLen) : 0;
-  size_t wire_units = 0;
-  rc = WriteUtf8AsWideOutput(statementHandle, utf8_col_name, columnName,
-                             capacity_units, &wire_units);
+  OutputBuffer const out_buf{
+      columnName,
+      columnName ? WireCharsToBytes(static_cast<size_t>(columnNameBufferLen))
+                 : 0};
+  size_t wire_bytes = 0;
+  rc = WriteUtf8AsWideOutput(statementHandle, utf8_col_name, out_buf,
+                             &wire_bytes);
   if (!SQL_SUCCEEDED(rc)) {
     return rc;
   }
   if (columnNameLen) {
-    *columnNameLen = SaturatingLength<SQLSMALLINT>(wire_units);
+    *columnNameLen =
+        SaturatingLength<SQLSMALLINT>(wire_bytes / WireWcharSize());
   }
   return rc;
 }
