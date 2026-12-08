@@ -20,6 +20,7 @@
 #include "google/cloud/odbc/internal/sql_state_constants.h"
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <string_view>
 #include <type_traits>
@@ -189,7 +190,9 @@ inline void WriteWideToWireBuffer(std::wstring const& src, void* dest,
   if (count > src.size()) count = src.size();
 
 #if defined(_WIN32)
-  std::memcpy(dest, src.data(), count * sizeof(SQLWCHAR));
+  if (count > 0) {
+    std::memcpy(dest, src.data(), count * sizeof(SQLWCHAR));
+  }
   if (null_terminate) {
     auto* d = static_cast<SQLWCHAR*>(dest);
     d[count] = 0;
@@ -223,7 +226,9 @@ inline void WriteWideToWireBuffer(std::wstring const& src, void* dest,
       auto* d = static_cast<char*>(dest);
       auto utf8_res = Utf16ToUtf8(src.substr(0, count));
       std::string const& utf8_str = utf8_res.Ok() ? *utf8_res : std::string();
-      std::memcpy(dest, utf8_str.data(), utf8_str.size());
+      if (!utf8_str.empty()) {
+        std::memcpy(dest, utf8_str.data(), utf8_str.size());
+      }
       if (null_terminate) {
         d[utf8_str.size()] = '\0';
       }
@@ -231,6 +236,111 @@ inline void WriteWideToWireBuffer(std::wstring const& src, void* dest,
     }
   }
 #endif
+}
+
+// Returns the number of wire code units required to represent `src` in the
+// active wire encoding (excluding the NUL terminator).
+inline size_t WireCharCount(std::wstring const& src) {
+#ifndef _WIN32
+  if (GetEffectiveWireEncoding() == WireEncoding::kUtf8) {
+    auto utf8_res = Utf16ToUtf8(src);
+    return utf8_res.Ok() ? utf8_res->size() : 0;
+  }
+#endif
+  return src.size();
+}
+
+// Represents a caller-supplied output buffer paired with its capacity in bytes.
+struct OutputBuffer {
+  void* data = nullptr;
+  size_t size_bytes = 0;
+};
+
+// Converts a wire code-unit count to bytes, saturating on overflow.
+inline size_t WireCharsToBytes(size_t char_count) {
+  size_t const wire_sz = WireWcharSize();
+  if (char_count > std::numeric_limits<size_t>::max() / wire_sz) {
+    return std::numeric_limits<size_t>::max();
+  }
+  return char_count * wire_sz;
+}
+
+// Writes `src` into `dest` bounded to `dest.size_bytes` bytes (converting to
+// whole wire code units of `WireWcharSize()` bytes when needed), always
+// NUL-terminating when `dest.data != nullptr` and `dest.size_bytes` can fit at
+// least one wire NUL terminator.
+// - If `out_required_bytes != nullptr`, sets it to the full wire-encoded byte
+//   length of `src` (excluding the NUL terminator), even when `dest.data` is
+//   null or truncation occurs.
+// - When `dest.data == nullptr`: writes nothing and returns
+//   `StatusRecord::Ok()`.
+// - When `dest.size_bytes < WireWcharSize()` (with non-null `dest.data`):
+//   writes nothing and returns SQLSTATE `01004` ("String data, right
+//   truncated").
+// - When the encoded string plus NUL exceeds `dest.size_bytes`: writes as many
+//   complete wire units / UTF-8 code points as fit plus a wire NUL terminator
+//   and returns SQLSTATE `01004`.
+inline odbc_internal::StatusRecord WriteWideToWireBufferTruncating(
+    std::wstring const& src, OutputBuffer dest,
+    size_t* out_required_bytes = nullptr) {
+#ifndef _WIN32
+  if (GetEffectiveWireEncoding() == WireEncoding::kUtf8) {
+    auto utf8_res = Utf16ToUtf8(src);
+    std::string const& utf8_str = utf8_res.Ok() ? *utf8_res : std::string();
+    if (out_required_bytes) {
+      *out_required_bytes = utf8_str.size();
+    }
+    if (!dest.data) {
+      return odbc_internal::StatusRecord::Ok();
+    }
+    if (dest.size_bytes == 0) {
+      return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                         "String data, right truncated"};
+    }
+    auto* d = static_cast<char*>(dest.data);
+    if (utf8_str.size() < dest.size_bytes) {
+      if (!utf8_str.empty()) {
+        std::memcpy(d, utf8_str.data(), utf8_str.size());
+      }
+      d[utf8_str.size()] = '\0';
+      return odbc_internal::StatusRecord::Ok();
+    }
+    size_t max_bytes = dest.size_bytes - 1;
+    // Step back to a UTF-8 code-point boundary so we do not emit a truncated
+    // multi-byte UTF-8 sequence.
+    while (max_bytes > 0 &&
+           (static_cast<unsigned char>(utf8_str[max_bytes]) & 0xC0) == 0x80) {
+      --max_bytes;
+    }
+    if (max_bytes > 0) {
+      std::memcpy(d, utf8_str.data(), max_bytes);
+    }
+    d[max_bytes] = '\0';
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                       "String data, right truncated"};
+  }
+#endif
+
+  size_t const wire_sz = WireWcharSize();
+  if (out_required_bytes) {
+    *out_required_bytes = WireCharsToBytes(src.size());
+  }
+  if (!dest.data) {
+    return odbc_internal::StatusRecord::Ok();
+  }
+  size_t const capacity_units = dest.size_bytes / wire_sz;
+  if (capacity_units == 0) {
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                       "String data, right truncated"};
+  }
+  if (src.size() < capacity_units) {
+    WriteWideToWireBuffer(src, dest.data, src.size(), /*null_terminate=*/true);
+    return odbc_internal::StatusRecord::Ok();
+  }
+  WriteWideToWireBuffer(src, dest.data, capacity_units - 1,
+                        /*null_terminate=*/true);
+  return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
+                                     "String data, right truncated"};
 }
 
 // Writes a single wire-format NUL terminator (one code unit, 2 or 4 bytes)

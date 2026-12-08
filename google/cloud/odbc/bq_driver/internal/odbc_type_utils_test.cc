@@ -369,4 +369,147 @@ TEST(WStrToOutputBufferResponse, FailureWhenBufferLenIsNegative) {
   EXPECT_EQ("Buffer length is insufficient", status_record.message);
 }
 
+TEST(WriteWideToWireBufferTruncating, FitsWithNulTermination) {
+  std::wstring src = L"BigQuery";
+  std::vector<SQLWCHAR> dest(16, static_cast<SQLWCHAR>(0x7F7F));
+
+  size_t required_bytes = 0;
+  StatusRecord status = WriteWideToWireBufferTruncating(
+      src, OutputBuffer{dest.data(), dest.size() * sizeof(SQLWCHAR)},
+      &required_bytes);
+
+  ASSERT_TRUE(status.ok());
+  EXPECT_EQ(WireCharsToBytes(src.size()), required_bytes);
+  EXPECT_EQ(src, SQLWcharToWstring(dest.data()));
+  EXPECT_EQ(static_cast<SQLWCHAR>(0), dest[src.size()]);
+  EXPECT_EQ(static_cast<SQLWCHAR>(0x7F7F), dest[src.size() + 1]);
+}
+
+TEST(WriteWideToWireBufferTruncating,
+     TruncatesAndNulTerminatesWhenEqualOrSmall) {
+  std::wstring src = L"sample";
+  std::vector<SQLWCHAR> dest(7, static_cast<SQLWCHAR>(0x5A5A));
+
+  // Capacity == src.size() code units (6) leaves room for 5 chars + NUL;
+  // index 6 is canary.
+  size_t required_bytes = 0;
+  StatusRecord status = WriteWideToWireBufferTruncating(
+      src, OutputBuffer{dest.data(), WireCharsToBytes(6)}, &required_bytes);
+
+  ASSERT_FALSE(status.ok());
+  EXPECT_EQ(SQLStates::k_01004(), status.sql_state);
+  EXPECT_EQ(WireCharsToBytes(src.size()), required_bytes);
+  EXPECT_EQ(L"sampl", SQLWcharToWstring(dest.data()));
+  EXPECT_EQ(static_cast<SQLWCHAR>(0), dest[5]);
+  EXPECT_EQ(static_cast<SQLWCHAR>(0x5A5A), dest[6]);
+}
+
+TEST(WriteWideToWireBufferTruncating, NullAndZeroCapacityGuards) {
+  std::wstring src = L"sample";
+  size_t required_bytes = 0;
+  EXPECT_TRUE(WriteWideToWireBufferTruncating(src, OutputBuffer{nullptr, 0},
+                                              &required_bytes)
+                  .ok());
+  EXPECT_EQ(WireCharsToBytes(src.size()), required_bytes);
+  EXPECT_TRUE(
+      WriteWideToWireBufferTruncating(src, OutputBuffer{nullptr, 10}).ok());
+
+  auto canary = static_cast<SQLWCHAR>(0x1234);
+  StatusRecord zero_cap =
+      WriteWideToWireBufferTruncating(src, OutputBuffer{&canary, 0});
+  ASSERT_FALSE(zero_cap.ok());
+  EXPECT_EQ(SQLStates::k_01004(), zero_cap.sql_state);
+  EXPECT_EQ(static_cast<SQLWCHAR>(0x1234), canary);
+
+  // Byte capacity smaller than a single wire code unit must not write a
+  // partial NUL terminator.
+  if (WireWcharSize() > 1) {
+    StatusRecord sub_unit =
+        WriteWideToWireBufferTruncating(src, OutputBuffer{&canary, 1});
+    ASSERT_FALSE(sub_unit.ok());
+    EXPECT_EQ(SQLStates::k_01004(), sub_unit.sql_state);
+    EXPECT_EQ(static_cast<SQLWCHAR>(0x1234), canary);
+  }
+
+  std::vector<SQLWCHAR> one_cap(2, static_cast<SQLWCHAR>(0x1234));
+  StatusRecord empty_ok = WriteWideToWireBufferTruncating(
+      L"", OutputBuffer{one_cap.data(), WireCharsToBytes(1)});
+  EXPECT_TRUE(empty_ok.ok());
+  EXPECT_EQ(static_cast<SQLWCHAR>(0), one_cap[0]);
+  EXPECT_EQ(static_cast<SQLWCHAR>(0x1234), one_cap[1]);
+}
+
+#ifndef _WIN32
+TEST(WriteWideToWireBufferTruncating, Utf8WireEncodingRespectsMultibyteBounds) {
+  struct EncodingGuard {
+    ~EncodingGuard() { SetWcharEncodingFromConfig(""); }
+  } guard;
+  SetWcharEncodingFromConfig("UTF-8");
+
+  // "a" (1B) + "é" (2B) + "東" (3B) = 6 UTF-8 bytes
+  auto wstr_or = Utf8ToUtf16("a\xC3\xA9\xE6\x9D\xB1");
+  ASSERT_TRUE(wstr_or.Ok());
+  EXPECT_EQ(6U, WireCharCount(*wstr_or));
+
+  // Capacity 5 bytes -> max 4 payload bytes; "東" starts at byte 3 (3B), so
+  // step-back must stop after "aé" (3 bytes) + NUL at index 3, leaving canary
+  // at index 5 untouched.
+  std::vector<unsigned char> buf(8, 0xCC);
+  size_t required_bytes = 0;
+  StatusRecord status = WriteWideToWireBufferTruncating(
+      *wstr_or, OutputBuffer{buf.data(), 5}, &required_bytes);
+  ASSERT_FALSE(status.ok());
+  EXPECT_EQ(SQLStates::k_01004(), status.sql_state);
+  EXPECT_EQ(6U, required_bytes);
+  EXPECT_STREQ("a\xC3\xA9", reinterpret_cast<char const*>(buf.data()));
+  EXPECT_EQ(0xCCU, buf[5]);
+}
+
+TEST(WriteWideToWireBufferTruncating, Utf16WireEncodingTruncatesAndTerminates) {
+  struct EncodingGuard {
+    ~EncodingGuard() { SetWcharEncodingFromConfig(""); }
+  } guard;
+  SetWcharEncodingFromConfig("UTF-16LE");
+
+  std::wstring src = L"hello";
+  EXPECT_EQ(5U, WireCharCount(src));
+  std::vector<uint16_t> buf(5, 0xBEEF);
+  size_t required_bytes = 0;
+  StatusRecord status = WriteWideToWireBufferTruncating(
+      src, OutputBuffer{buf.data(), 8}, &required_bytes);
+  ASSERT_FALSE(status.ok());
+  EXPECT_EQ(SQLStates::k_01004(), status.sql_state);
+  EXPECT_EQ(10U, required_bytes);
+  EXPECT_EQ(static_cast<uint16_t>('h'), buf[0]);
+  EXPECT_EQ(static_cast<uint16_t>('e'), buf[1]);
+  EXPECT_EQ(static_cast<uint16_t>('l'), buf[2]);
+  EXPECT_EQ(0U, buf[3]);
+  EXPECT_EQ(0xBEEFU, buf[4]);
+}
+
+TEST(WriteWideToWireBufferTruncating, Utf16WireEncodingHandlesOddByteCapacity) {
+  struct EncodingGuard {
+    ~EncodingGuard() { SetWcharEncodingFromConfig(""); }
+  } guard;
+  SetWcharEncodingFromConfig("UTF-16LE");
+
+  std::wstring src = L"hello";
+  // 5 bytes holds 2 UTF-16LE code units (1 char + NUL = 4 bytes); byte 4 must
+  // remain untouched.
+  std::vector<unsigned char> buf(6, 0xAA);
+  size_t required_bytes = 0;
+  StatusRecord status = WriteWideToWireBufferTruncating(
+      src, OutputBuffer{buf.data(), 5}, &required_bytes);
+  ASSERT_FALSE(status.ok());
+  EXPECT_EQ(SQLStates::k_01004(), status.sql_state);
+  EXPECT_EQ(10U, required_bytes);
+  EXPECT_EQ('h', buf[0]);
+  EXPECT_EQ(0U, buf[1]);
+  EXPECT_EQ(0U, buf[2]);
+  EXPECT_EQ(0U, buf[3]);
+  EXPECT_EQ(0xAAU, buf[4]);
+  EXPECT_EQ(0xAAU, buf[5]);
+}
+#endif
+
 }  // namespace google::cloud::odbc_bq_driver_internal
