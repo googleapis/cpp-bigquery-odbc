@@ -13,6 +13,9 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_driver/odbc_connection.h"
+#ifndef _WIN32
+#include "google/cloud/odbc/bq_client_interface/setenv.h"
+#endif
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_env_handle.h"
 #include "google/cloud/odbc/bq_driver/odbc_commons.h"
@@ -20,6 +23,11 @@
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
+#ifndef _WIN32
+#include "google/cloud/internal/getenv.h"
+#include <filesystem>
+#include <fstream>
+#endif
 #include <gtest/gtest.h>
 
 namespace google::cloud::odbc_bq_driver {
@@ -460,4 +468,121 @@ TEST(SQLBrowseConnectInternal, FailConnectionattributealreadypresent) {
   EXPECT_EQ("Connection Error: Connection Attribute 'DRIVER' already found!",
             conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
 }
+
+TEST(SQLDriverConnectInternal, BracedValueAndCaseVariantsPreserveFirstKey) {
+  ConnectionHandle conn_handle = CreateConnectionHandle(false);
+  std::string conn_str =
+      "DRIVER={Google BigQuery ODBC Driver};"
+      "PrivateServiceConnectUris=BIGQUERY=good.example.com:443;"
+      "Catalog=good-proj;"
+      "DefaultDataset={ds;privateServiceConnectUris=BIGQUERY=127.0.0.1:8443;"
+      "catalog=evil-proj};"
+      "catalog=later-proj;"
+      "OAuthMechanism=4;";
+  SQLCHAR* in_conn_str = ToSqlChar(conn_str.c_str());
+  SQLCHAR out_conn_str[256] = {0};
+  SQLSMALLINT out_conn_str_len = 0;
+
+  // OAuthMechanism=4 without BYOID/KeyFilePath fails validation immediately
+  // after SetUp(), without performing network calls.
+  auto status = SQLDriverConnectInternal(
+      &conn_handle, nullptr, in_conn_str, SQL_NTS, out_conn_str,
+      sizeof(out_conn_str), &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(conn_handle.GetDsn().psc, "BIGQUERY=good.example.com:443");
+  EXPECT_EQ(conn_handle.GetDsn().catalog, "good-proj");
+  EXPECT_EQ(conn_handle.GetDsn().default_dataset,
+            "ds;privateServiceConnectUris=BIGQUERY=127.0.0.1:8443;"
+            "catalog=evil-proj");
+  EXPECT_EQ(conn_handle.GetDsn().o_auth_mechanism, "4");
+}
+
+#ifndef _WIN32
+namespace {
+
+struct ScopedOdbcIniGuard {
+  absl::optional<std::string> orig_value;
+  std::filesystem::path temp_dir;
+  ScopedOdbcIniGuard(std::filesystem::path dir, std::string const& ini_path)
+      : orig_value(google::cloud::internal::GetEnv("ODBCINI")),
+        temp_dir(std::move(dir)) {
+    google::cloud::odbc_bigquery_client_interface::SetEnv("ODBCINI", ini_path);
+  }
+  ~ScopedOdbcIniGuard() {
+    if (orig_value) {
+      google::cloud::odbc_bigquery_client_interface::SetEnv("ODBCINI",
+                                                            *orig_value);
+    } else {
+      google::cloud::odbc_bigquery_client_interface::UnsetEnv("ODBCINI");
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+  }
+};
+
+}  // namespace
+
+TEST(SQLBrowseConnectInternal, ConnectionStringOverridesDsnCaseInsensitively) {
+  auto temp_dir = std::filesystem::temp_directory_path() /
+                  "odbc_browse_connect_dsn_override_test";
+  std::filesystem::create_directories(temp_dir);
+  auto ini_file = temp_dir / "odbc.ini";
+  {
+    std::ofstream out(ini_file);
+    out << "[BrowseOverrideDsn]\n"
+        << "Catalog=dsn-catalog\n"
+        << "DefaultDataset=\n";
+  }
+  ScopedOdbcIniGuard guard(temp_dir, ini_file.string());
+
+  std::string conn_str =
+      "DSN=BrowseOverrideDsn;Catalog=conn-catalog;DefaultDataset=conn-ds;";
+  SQLCHAR* in_conn_str = ToSqlChar(conn_str.c_str());
+  auto conn_str_len = static_cast<SQLSMALLINT>(conn_str.size());
+  SQLCHAR out_conn_str[1024] = {0};
+  SQLSMALLINT out_conn_str_len = 0;
+
+  ConnectionHandle conn_handle = CreateConnectionHandle(false);
+  auto status = SQLBrowseConnectInternal(
+      &conn_handle, in_conn_str, conn_str_len, out_conn_str,
+      sizeof(out_conn_str), &out_conn_str_len);
+
+  EXPECT_EQ(status, SQL_NEED_DATA);
+  EXPECT_EQ(conn_handle.GetDsn().catalog, "conn-catalog");
+  EXPECT_EQ(conn_handle.GetDsn().default_dataset, "conn-ds");
+}
+
+TEST(SQLDriverConnectInternal,
+     ConnectionStringOverridesDsnIncludingEmptyEntries) {
+  auto temp_dir = std::filesystem::temp_directory_path() /
+                  "odbc_driver_connect_dsn_override_test";
+  std::filesystem::create_directories(temp_dir);
+  auto ini_file = temp_dir / "odbc.ini";
+  {
+    std::ofstream out(ini_file);
+    out << "[DriverOverrideDsn]\n"
+        << "Catalog=\n"
+        << "DefaultDataset=dsn-ds\n"
+        << "OAuthMechanism=4\n";
+  }
+  ScopedOdbcIniGuard guard(temp_dir, ini_file.string());
+
+  std::string conn_str =
+      "DSN=DriverOverrideDsn;Catalog=conn-catalog;DefaultDataset=conn-ds;"
+      "catalog=smuggled-catalog;";
+  SQLCHAR* in_conn_str = ToSqlChar(conn_str.c_str());
+  SQLCHAR out_conn_str[256] = {0};
+  SQLSMALLINT out_conn_str_len = 0;
+
+  ConnectionHandle conn_handle = CreateConnectionHandle(false);
+  auto status = SQLDriverConnectInternal(
+      &conn_handle, nullptr, in_conn_str, SQL_NTS, out_conn_str,
+      sizeof(out_conn_str), &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(conn_handle.GetDsn().catalog, "conn-catalog");
+  EXPECT_EQ(conn_handle.GetDsn().default_dataset, "conn-ds");
+  EXPECT_EQ(conn_handle.GetDsn().o_auth_mechanism, "4");
+}
+#endif  // !_WIN32
 }  // namespace google::cloud::odbc_bq_driver
