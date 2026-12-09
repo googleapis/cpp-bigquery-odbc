@@ -42,6 +42,7 @@ using google::cloud::odbc_bq_driver_internal::GetTraceOptsFile;
 using google::cloud::odbc_bq_driver_internal::GetUpperStr;
 using google::cloud::odbc_bq_driver_internal::LogAndReturnCode;
 using google::cloud::odbc_bq_driver_internal::PopulateOutputConnectionString;
+using google::cloud::odbc_bq_driver_internal::RedactConnectionAttribute;
 using google::cloud::odbc_bq_driver_internal::Section;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using google::cloud::odbc_bq_driver_internal::UpdateTraceOption;
@@ -105,7 +106,7 @@ StatusRecord OverrideDsnSectionFromEnv(Section& dsn_section,
       GetUpperStr(upper_key);
       dsn_section[upper_key] = value;
       LOG(INFO) << "OverrideDsnSectionFromEnv:: " << upper_key << " : "
-                << value;
+                << RedactConnectionAttribute(upper_key, value);
     }
   } else {
     LOG(INFO) << "OverrideDsnSectionFromEnv:: "
@@ -569,7 +570,7 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
     GetUpperStr(property);
     dsn_section[property] = value;
     LOG(INFO) << "SQLBrowseConnect:: Connection string params:: " << property
-              << " : " << value;
+              << " : " << RedactConnectionAttribute(property, value);
   }
 
   StatusRecord validation_status =

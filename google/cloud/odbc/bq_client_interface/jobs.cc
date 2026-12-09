@@ -13,7 +13,6 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_client_interface/jobs.h"
-#include "google/cloud/odbc/bq_client_interface/datasets.h"
 #include "google/cloud/odbc/bq_client_interface/utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/bigquery/v2/minimal/internal/job_client.h"
@@ -129,7 +128,8 @@ StatusRecordOr<Job> GetJob(JobClient& job_client, std::string const& project_id,
     LOG(WARNING) << "GetJob:: Request failed: " << response.status();
     return StatusRecordOr<Job>::ConvertFromStatusOr(response.status());
   }
-  LOG(INFO) << "GetJob:: Response body: " << GetJsonRegResp<Job>(*response);
+  LOG(INFO) << "GetJob:: Response body: "
+            << GetRedactedJsonRegResp<Job>(*response);
   return StatusRecordOr<Job>::ConvertFromStatusOr(*response);
 }
 #pragma clang attribute pop
@@ -168,7 +168,7 @@ StatusRecordOr<std::vector<ListFormatJob>> ListAllJobs(
       return StatusRecord::ConvertFrom(job.status());
     }
     LOG(INFO) << "ListAllJobs:: Response body: "
-              << GetJsonRegResp<ListFormatJob>(*job);
+              << GetRedactedJsonRegResp<ListFormatJob>(*job);
     jobs.push_back(*job);
   }
 
@@ -198,7 +198,7 @@ StatusRecordOr<std::vector<ListFormatJob>> ListAllJobs(
       return StatusRecord::ConvertFrom(job.status());
     }
     LOG(INFO) << "ListAllJobs:: Response body: "
-              << GetJsonRegResp<ListFormatJob>(*job);
+              << GetRedactedJsonRegResp<ListFormatJob>(*job);
     jobs.push_back(*job);
   }
 
@@ -231,7 +231,7 @@ StatusRecordOr<std::vector<ListFormatJob>> FilterJobs(
       return StatusRecord::ConvertFrom(job.status());
     }
     LOG(INFO) << "FilterJobs:: Response body: "
-              << GetJsonRegResp<ListFormatJob>(*job);
+              << GetRedactedJsonRegResp<ListFormatJob>(*job);
     jobs.push_back(*job);
   }
 
@@ -249,7 +249,8 @@ StatusRecordOr<Job> InsertJob(JobClient& job_client,
   request.set_job(job);
   request.set_json_filter_keys(CreateKeysToFilterOut(job));
 
-  LOG(INFO) << "InsertJob:: Request body: " << request.DebugString("");
+  LOG(INFO) << "InsertJob:: Request body (project_id=" << project_id
+            << "): " << GetRedactedJsonRegResp<Job>(job);
   auto max_retries = options.get<MaxRetriesOption>();
   auto response =
       RetryLoop([&] { return job_client.InsertJob(request, options); },
@@ -259,7 +260,8 @@ StatusRecordOr<Job> InsertJob(JobClient& job_client,
     LOG(WARNING) << "InsertJob:: Request failed: " << response.status();
     return StatusRecordOr<Job>::ConvertFromStatusOr(response.status());
   }
-  LOG(INFO) << "InsertJob: Response body: " << GetJsonRegResp<Job>(*response);
+  LOG(INFO) << "InsertJob: Response body: "
+            << GetRedactedJsonRegResp<Job>(*response);
   return StatusRecordOr<Job>::ConvertFromStatusOr(*response);
 }
 #pragma clang attribute pop
@@ -290,7 +292,8 @@ StatusRecordOr<Job> CancelJob(JobClient& job_client,
     LOG(WARNING) << "CancelJob:: Request failed: " << response.status();
     return StatusRecordOr<Job>::ConvertFromStatusOr(response.status());
   }
-  LOG(INFO) << "CancelJob:: Response body: " << GetJsonRegResp<Job>(*response);
+  LOG(INFO) << "CancelJob:: Response body: "
+            << GetRedactedJsonRegResp<Job>(*response);
   return StatusRecordOr<Job>::ConvertFromStatusOr(*response);
 }
 #pragma clang attribute pop
@@ -306,7 +309,8 @@ StatusRecordOr<PostQueryResults> Query(JobClient& job_client,
   post_query_request.set_query_request(query_request);
   post_query_request.set_json_filter_keys(CreateKeysToFilterOut(query_request));
 
-  LOG(INFO) << "Query:: Request body: " << post_query_request.DebugString("");
+  LOG(INFO) << "Query:: Request body: "
+            << GetRedactedJsonRegResp<PostQueryRequest>(post_query_request);
   auto max_retries = options.get<MaxRetriesOption>();
   auto response =
       RetryLoop([&] { return job_client.Query(post_query_request, options); },
@@ -318,7 +322,7 @@ StatusRecordOr<PostQueryResults> Query(JobClient& job_client,
         response.status());
   }
   LOG(INFO) << "Query:: Response body: "
-            << GetJsonRegResp<PostQueryResults>(*response);
+            << GetRedactedJsonRegResp<PostQueryResults>(*response);
   return StatusRecordOr<PostQueryResults>::ConvertFromStatusOr(*response);
 }
 #pragma clang attribute pop
@@ -365,7 +369,8 @@ StatusRecordOr<GetQueryResults> GetAllQueryResults(
       return StatusRecord::ConvertFrom(get_query_results_partial.status());
     }
     LOG(INFO) << "GetAllQueryResults::QueryResults:: Response body: "
-              << get_query_results_partial->DebugString("");
+              << GetRedactedJsonRegResp<GetQueryResults>(
+                     *get_query_results_partial);
     // If job_complete is false, there would be no rows and we should wait for
     // job completion
     if (!get_query_results_partial->job_complete &&
@@ -428,7 +433,7 @@ StatusRecordOr<GetQueryResults> FilterQueryResults(
         response.status());
   }
   LOG(INFO) << "FilterQueryResults::QueryResults:: Response body: "
-            << response->DebugString("");
+            << GetRedactedJsonRegResp<GetQueryResults>(*response);
   return StatusRecordOr<GetQueryResults>::ConvertFromStatusOr(*response);
 }
 #pragma clang attribute pop

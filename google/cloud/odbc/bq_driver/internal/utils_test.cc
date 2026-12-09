@@ -16,11 +16,16 @@
 #include "google/cloud/odbc/bq_client_interface/setenv.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/internal/getenv.h"
+#include "absl/log/globals.h"
+#include "absl/log/log_sink.h"
+#include "absl/log/log_sink_registry.h"
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <random>
 #include <thread>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -34,6 +39,7 @@ using google::cloud::odbc_testing_utils::StatusRecordIs;
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
+using ::testing::Not;
 using ::testing::UnorderedElementsAre;
 namespace fs = std::filesystem;
 
@@ -1355,5 +1361,158 @@ TEST(GetDsnSectionWin, NonExistentDsnReturnsError) {
   EXPECT_FALSE(res.Ok());
 }
 #endif  // _WIN32
+
+namespace {
+
+class ScopedLogCapture : public absl::LogSink {
+ public:
+  ScopedLogCapture() : prev_min_level_(absl::MinLogLevel()) {
+    absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfo);
+    absl::AddLogSink(this);
+  }
+  ~ScopedLogCapture() override {
+    absl::RemoveLogSink(this);
+    absl::SetMinLogLevel(prev_min_level_);
+  }
+
+  void Send(absl::LogEntry const& entry) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    messages_.emplace_back(entry.text_message());
+  }
+
+  std::string JoinedMessages() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::string out;
+    for (auto const& msg : messages_) {
+      out.append(msg);
+      out.push_back('\n');
+    }
+    return out;
+  }
+
+ private:
+  absl::LogSeverityAtLeast prev_min_level_;
+  mutable std::mutex mu_;
+  std::vector<std::string> messages_;
+};
+
+}  // namespace
+
+TEST(ConnectionRedaction,
+     IsSensitiveConnectionAttributeMatchesCaseInsensitive) {
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("PWD"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("pwd"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("Password"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("PASSWORD"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("ProxyPwd"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("proxypwd"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("RefreshToken"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("REFRESHTOKEN"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("ClientSecret"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("clientsecret"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("BYOID_CredentialSource"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("byoid_credentialsource"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("  ProxyPwd  "));
+}
+
+TEST(ConnectionRedaction, IsSensitiveConnectionAttributeMatchesEncSuffix) {
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("ProxyPwd_Enc"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("PROXYPWD_ENC"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("RefreshToken_Enc"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("ClientSecret_Enc"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("ClientId_Enc"));
+  EXPECT_TRUE(IsSensitiveConnectionAttribute("CustomCredential_enc"));
+}
+
+TEST(ConnectionRedaction, IsSensitiveConnectionAttributeIgnoresNonSensitive) {
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("DSN"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("Driver"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("Catalog"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("DefaultDataset"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("ProxyHost"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("ProxyPort"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("ProxyUid"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("OAuthMechanism"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("PartnerToken"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("BYOID_TokenUrl"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute("BYOID_AudienceUrl"));
+  EXPECT_FALSE(IsSensitiveConnectionAttribute(""));
+}
+
+TEST(ConnectionRedaction, RedactConnectionAttributeRedactsSensitiveValues) {
+  EXPECT_EQ(RedactConnectionAttribute("ProxyPwd", "secret123"), "****");
+  EXPECT_EQ(RedactConnectionAttribute("proxypwd_enc", "cipher"), "****");
+  EXPECT_EQ(RedactConnectionAttribute("RefreshToken", ""), "");
+  EXPECT_EQ(RedactConnectionAttribute("Catalog", "my-project"), "my-project");
+  EXPECT_EQ(RedactConnectionAttribute("DSN", "TestDsn"), "TestDsn");
+}
+
+TEST(ConnectionRedaction, RedactConnectionStringRedactsSecretsPreservesOthers) {
+  std::string const conn_str =
+      "DSN=MyDsn;Catalog=my-proj;ProxyHost=proxy.local;ProxyPwd=p1;"
+      "RefreshToken=rt2;ClientSecret=cs3;ProxyPwd_Enc=enc4;pwd=p5;"
+      "Password=p6;OAuthMechanism=3;";
+  std::string const redacted = RedactConnectionString(conn_str);
+  EXPECT_EQ(redacted,
+            "DSN=MyDsn;Catalog=my-proj;ProxyHost=proxy.local;ProxyPwd=****;"
+            "RefreshToken=****;ClientSecret=****;ProxyPwd_Enc=****;pwd=****;"
+            "Password=****;OAuthMechanism=3;");
+}
+
+TEST(ConnectionRedaction,
+     RedactConnectionStringHandlesBracedValuesWithSemicolons) {
+  EXPECT_EQ(
+      RedactConnectionString("DSN=MyDsn;ProxyPwd={p@ss;w0rd;123};Catalog=proj"),
+      "DSN=MyDsn;ProxyPwd=****;Catalog=proj");
+  EXPECT_EQ(RedactConnectionString("PWD={a}}b;c};DSN=MyDsn"),
+            "PWD=****;DSN=MyDsn");
+  EXPECT_EQ(
+      RedactConnectionString(
+          R"(BYOID_CredentialSource={"url":"https://x","headers":{"Auth":"Bearer a;b"}};DSN=MyDsn)"),
+      "BYOID_CredentialSource=****;DSN=MyDsn");
+  // Unclosed brace fails closed without leaking remainder.
+  EXPECT_EQ(RedactConnectionString("ProxyPwd={secret;tail;DSN=MyDsn"),
+            "ProxyPwd=****");
+  // Non-sensitive braced value containing ';' is preserved intact.
+  EXPECT_EQ(RedactConnectionString("Driver={BigQuery;Driver};ProxyPwd={s;e;c}"),
+            "Driver={BigQuery;Driver};ProxyPwd=****");
+}
+
+TEST(ConnectionRedaction, RedactConnectionStringDoesNotEchoInvalidParts) {
+  EXPECT_EQ(RedactConnectionString("DSN=MyDsn;stray_secret_token;Catalog=proj"),
+            "DSN=MyDsn;<invalid>;Catalog=proj");
+  EXPECT_EQ(RedactConnectionString(
+                "DSN=MyDsn;ProxyPwd=part1;part2_after_semi;Catalog=proj"),
+            "DSN=MyDsn;ProxyPwd=****;<invalid>;Catalog=proj");
+  EXPECT_EQ(RedactConnectionString("DSN=MyDsn;"), "DSN=MyDsn;");
+  EXPECT_EQ(RedactConnectionString(""), "");
+}
+
+TEST(ConnectionRedaction,
+     ParseConnectionStringLogsRedactedAndOmitsInvalidParts) {
+  {
+    ScopedLogCapture capture;
+    std::string conn_str =
+        "DSN=TestDsn;ProxyPwd=SuperSecret123;RefreshToken=Tok456;"
+        "Catalog=my_proj;";
+    auto status = ParseConnectionString(conn_str);
+    ASSERT_STATUS_RECORD_OK(status);
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, HasSubstr("DSN=TestDsn"));
+    EXPECT_THAT(logs, HasSubstr("Catalog=my_proj"));
+    EXPECT_THAT(logs, HasSubstr("ProxyPwd=****"));
+    EXPECT_THAT(logs, HasSubstr("RefreshToken=****"));
+    EXPECT_THAT(logs, Not(HasSubstr("SuperSecret123")));
+    EXPECT_THAT(logs, Not(HasSubstr("Tok456")));
+  }
+  {
+    ScopedLogCapture capture;
+    std::string bad_conn_str = "DSN=TestDsn;SecretInvalidPart;";
+    auto status = ParseConnectionString(bad_conn_str);
+    EXPECT_FALSE(status.Ok());
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, Not(HasSubstr("SecretInvalidPart")));
+  }
+}
 
 }  // namespace google::cloud::odbc_bq_driver_internal
