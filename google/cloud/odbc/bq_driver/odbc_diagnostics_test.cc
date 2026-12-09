@@ -16,6 +16,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_env_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
+#include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include <gtest/gtest.h>
 #include <cstdint>
@@ -961,6 +962,11 @@ TEST(SQLGetDiagRecW, FullNullProbeNegativeZeroGuardTruncationAndLargeMessage) {
 #ifndef _WIN32
 TEST(SQLGetDiagW, Utf8WireEncodingMultibyteTruncation) {
   using google::cloud::odbc_bq_driver_internal::SetWcharEncodingFromConfig;
+  using google::cloud::odbc_bq_driver_internal::TraceOptions;
+
+  // Ensure one-time driver config loading from $GOOGLEBIGQUERYODBCINI (which
+  // may contain `WcharEncoding=`) runs before overriding the wire encoding.
+  TraceOptions::InitializeLogging();
 
   struct EncodingGuard {
     ~EncodingGuard() { SetWcharEncodingFromConfig(""); }
