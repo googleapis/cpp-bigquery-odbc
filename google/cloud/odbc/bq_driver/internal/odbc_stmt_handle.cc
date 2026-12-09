@@ -203,23 +203,8 @@ bool IsSelectQuery(std::string const& q) {
   return GetLeadingKeyword(q) == "select";
 }
 
-// TODO(b/342044533) Sanitize query text to avoid potential SQL Injection
-// risk.
-StatusRecord StatementHandle::PrepareQuery(std::string const& query) {
-  StatusRecord transaction_status = BeginTransactionIfNeeded(*conn_handle_);
-  if (!transaction_status.ok()) {
-    LOG(ERROR) << "StatementHandle::PrepareQuery::BeginTransactionIfNeeded:: "
-               << transaction_status.message;
-    return transaction_status;
-  }
-  ConnectionHandle& conn_handle = *GetConnectionHandle();
-
-  std::string processed_query = query;
-  auto noscan_attr = GetAttribute(SQL_ATTR_NOSCAN);
-  if (!noscan_attr || *noscan_attr != SQL_NOSCAN_ON) {
-    processed_query = TranslateOdbcEscapeSequences(query);
-  }
-
+Job StatementHandle::BuildPrepareJobRequest(
+    ConnectionHandle const& conn_handle, std::string const& processed_query) {
   Job req;
   req.configuration.query.query = processed_query;
   req.configuration.query.use_query_cache = conn_handle.GetDsn().is_query_cache;
@@ -268,12 +253,14 @@ StatusRecord StatementHandle::PrepareQuery(std::string const& query) {
   std::vector<ConnectionProperty> combined_properties =
       conn_handle.GetDsn().connection_properties;
 
-  // If session started, add session_id
-  if (conn_handle.IsSessionStarted()) {
-    combined_properties.push_back({"session_id", conn_handle.GetSessionId()});
-  } else if (conn_handle.GetDsn().sessions_enabled) {
-    req.configuration.query.create_session = true;
-    req.job_reference.location = conn_handle.GetDsn().session_location;
+  if (conn_handle.GetDsn().sessions_enabled) {
+    // If session started, add session_id; otherwise create a new session.
+    if (conn_handle.IsSessionStarted()) {
+      combined_properties.push_back({"session_id", conn_handle.GetSessionId()});
+    } else {
+      req.configuration.query.create_session = true;
+      req.job_reference.location = conn_handle.GetDsn().session_location;
+    }
   }
 
   req.configuration.query.connection_properties = combined_properties;
@@ -283,6 +270,27 @@ StatusRecord StatementHandle::PrepareQuery(std::string const& query) {
     req.configuration.query.maximum_bytes_billed =
         conn_handle.GetDsn().maximum_bytes_billed;
   }
+  return req;
+}
+
+// TODO(b/342044533) Sanitize query text to avoid potential SQL Injection
+// risk.
+StatusRecord StatementHandle::PrepareQuery(std::string const& query) {
+  StatusRecord transaction_status = BeginTransactionIfNeeded(*conn_handle_);
+  if (!transaction_status.ok()) {
+    LOG(ERROR) << "StatementHandle::PrepareQuery::BeginTransactionIfNeeded:: "
+               << transaction_status.message;
+    return transaction_status;
+  }
+  ConnectionHandle& conn_handle = *GetConnectionHandle();
+
+  std::string processed_query = query;
+  auto noscan_attr = GetAttribute(SQL_ATTR_NOSCAN);
+  if (!noscan_attr || *noscan_attr != SQL_NOSCAN_ON) {
+    processed_query = TranslateOdbcEscapeSequences(query);
+  }
+
+  Job req = BuildPrepareJobRequest(conn_handle, processed_query);
   Options opt;
   opt.set<MaxRetriesOption>(conn_handle.GetDsn().max_retries);
   auto response = conn_handle.GetClient()->InsertJob(

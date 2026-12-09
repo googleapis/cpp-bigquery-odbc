@@ -67,7 +67,10 @@ ConnectionAttr::ConnectionAttr() {
         SupportedAttribute::kBoth, (SQLPOINTER)SQL_OPT_TRACE_OFF}},
       {SQL_ATTR_TRACEFILE,
        {"SQL_ATTR_TRACEFILE", ConnectionValidation::kBefore,
-        SupportedAttribute::kBoth, nullptr}}};
+        SupportedAttribute::kBoth, nullptr}},
+      {SQL_ATTR_RESET_CONNECTION,
+       {"SQL_ATTR_RESET_CONNECTION", ConnectionValidation::kEither,
+        SupportedAttribute::kSet, nullptr}}};
   supported_connection_attribute_values_ = {
       {SQL_ATTR_ACCESS_MODE,
        {"SQL_ATTR_ACCESS_MODE",
@@ -119,7 +122,11 @@ ConnectionAttr::ConnectionAttr() {
         {(SQLPOINTER)SQL_TXN_READ_UNCOMMITTED,
          (SQLPOINTER)SQL_TXN_READ_COMMITTED,
          (SQLPOINTER)SQL_TXN_REPEATABLE_READ,
-         (SQLPOINTER)SQL_TXN_SERIALIZABLE}}}};
+         (SQLPOINTER)SQL_TXN_SERIALIZABLE}}},
+      {SQL_ATTR_RESET_CONNECTION,
+       {"SQL_ATTR_RESET_CONNECTION",
+        ConnectionValueType::kSqlUInt,
+        {(SQLPOINTER)SQL_RESET_CONNECTION_YES}}}};
 }
 // NOLINTEND
 

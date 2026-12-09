@@ -36,6 +36,7 @@ TEST(ConnectionAttributeTest, IsAttributeSupported) {
   EXPECT_TRUE(conn_attr.IsAttributeSupported(SQL_ATTR_AUTO_IPD));
   EXPECT_TRUE(conn_attr.IsAttributeSupported(SQL_ATTR_TRACE));
   EXPECT_TRUE(conn_attr.IsAttributeSupported(SQL_ATTR_TRACEFILE));
+  EXPECT_TRUE(conn_attr.IsAttributeSupported(SQL_ATTR_RESET_CONNECTION));
 }
 
 TEST(ConnectionAttributeTest, AttributeNotSupported) {
@@ -63,6 +64,7 @@ TEST(ConnectionAttributeTest, IsGetAttributeSupported) {
   EXPECT_TRUE(conn_attr.IsGetAttributeSupported(SQL_ATTR_AUTO_IPD));
   EXPECT_TRUE(conn_attr.IsGetAttributeSupported(SQL_ATTR_TRACE));
   EXPECT_TRUE(conn_attr.IsGetAttributeSupported(SQL_ATTR_TRACEFILE));
+  EXPECT_FALSE(conn_attr.IsGetAttributeSupported(SQL_ATTR_RESET_CONNECTION));
 }
 
 TEST(ConnectionAttributeTest, IsSetAttributeSupported) {
@@ -83,6 +85,7 @@ TEST(ConnectionAttributeTest, IsSetAttributeSupported) {
   EXPECT_FALSE(conn_attr.IsSetAttributeSupported(SQL_ATTR_AUTO_IPD));
   EXPECT_TRUE(conn_attr.IsSetAttributeSupported(SQL_ATTR_TRACE));
   EXPECT_TRUE(conn_attr.IsSetAttributeSupported(SQL_ATTR_TRACEFILE));
+  EXPECT_TRUE(conn_attr.IsSetAttributeSupported(SQL_ATTR_RESET_CONNECTION));
 }
 
 TEST(ConnectionAttributeTest, GetAttributeStringValue) {
@@ -118,6 +121,8 @@ TEST(ConnectionAttributeTest, GetAttributeStringValue) {
             "SQL_ATTR_TRACE");
   EXPECT_EQ(conn_attr.GetAttributeStringValue(SQL_ATTR_TRACEFILE),
             "SQL_ATTR_TRACEFILE");
+  EXPECT_EQ(conn_attr.GetAttributeStringValue(SQL_ATTR_RESET_CONNECTION),
+            "SQL_ATTR_RESET_CONNECTION");
 }
 
 TEST(ConnectionAttributeTest, GetAttributeConnectionBehavior) {
@@ -154,6 +159,8 @@ TEST(ConnectionAttributeTest, GetAttributeConnectionBehavior) {
             ConnectionValidation::kBefore);
   EXPECT_EQ(conn_attr.GetAttributeConnectionBehavior(SQL_ATTR_TRACEFILE),
             ConnectionValidation::kBefore);
+  EXPECT_EQ(conn_attr.GetAttributeConnectionBehavior(SQL_ATTR_RESET_CONNECTION),
+            ConnectionValidation::kEither);
 }
 
 TEST(ConnectionAttributeTest, GetAttributeValueType) {
@@ -189,6 +196,8 @@ TEST(ConnectionAttributeTest, GetAttributeValueType) {
             ConnectionValueType::kSqlUInt);
   EXPECT_EQ(conn_attr.GetAttributeValueType(SQL_ATTR_TRACEFILE),
             ConnectionValueType::kSqlChr);
+  EXPECT_EQ(conn_attr.GetAttributeValueType(SQL_ATTR_RESET_CONNECTION),
+            ConnectionValueType::kSqlUInt);
 }
 
 TEST(ConnectionAttributeTest, GetAttributeDefaultValue) {
@@ -223,6 +232,16 @@ TEST(ConnectionAttributeTest, GetAttributeDefaultValue) {
   EXPECT_EQ(conn_attr.GetAttributeDefaultValue(SQL_ATTR_TRACE),
             (SQLPOINTER)SQL_OPT_TRACE_OFF);
   EXPECT_EQ(conn_attr.GetAttributeDefaultValue(SQL_ATTR_TRACEFILE), nullptr);
+  EXPECT_EQ(conn_attr.GetAttributeDefaultValue(SQL_ATTR_RESET_CONNECTION),
+            nullptr);
+}
+
+TEST(ConnectionAttributeTest, GetResetConnectionPossibleValues) {
+  ConnectionAttr conn_attr;
+
+  auto values = conn_attr.GetAttributePossibleValues(SQL_ATTR_RESET_CONNECTION);
+  ASSERT_EQ(values.size(), 1);
+  EXPECT_EQ(values[0], reinterpret_cast<SQLPOINTER>(SQL_RESET_CONNECTION_YES));
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal
