@@ -19,6 +19,9 @@
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include <gtest/gtest.h>
+#include <array>
+#include <string>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -1790,6 +1793,237 @@ TEST(SQLCopyDescInternal, FailsInconsistentdescriptor) {
             target_descriptor_record.concise_type);
   EXPECT_EQ(nullptr, target_descriptor_record.data_ptr);
   EXPECT_FALSE(target_handle.HasDescriptorRecord(5));
+}
+
+TEST(SQLGetDescFieldInternal, WritesFullWidthStringLengthPtr) {
+  constexpr SQLINTEGER kLenSentinel = 0x7FFF0000;
+
+  // Application descriptor: integer header, integer record, and pointer fields.
+  DescriptorHandle app_handle;
+  SQLUSMALLINT array_status[] = {SQL_ROW_SUCCESS};
+  app_handle.GetHeaderRecord().array_status_ptr = array_status;
+  app_handle.GetHeaderRecord().array_size = 7;
+  app_handle.GetHeaderRecord().bind_type = SQL_BIND_BY_COLUMN;
+  SQLINTEGER data_val = 99;
+  DescriptorRecord app_record;
+  app_record.type = SQL_C_SLONG;
+  app_record.num_prec_radix = 10;
+  app_record.octet_length = 4;
+  app_record.data_ptr = &data_val;
+  app_handle.BindNewDescriptorRecord(1, app_record);
+
+  SQLSMALLINT count_out = 0;
+  SQLINTEGER str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS, SQLGetDescFieldInternal(&app_handle, 0, SQL_DESC_COUNT,
+                                                 &count_out, 0, &str_len));
+  EXPECT_EQ(1, count_out);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLSMALLINT)), str_len);
+
+  SQLINTEGER bind_type_out = 0;
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDescFieldInternal(&app_handle, 0, SQL_DESC_BIND_TYPE,
+                                    &bind_type_out, 0, &str_len));
+  EXPECT_EQ(SQL_BIND_BY_COLUMN, bind_type_out);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLINTEGER)), str_len);
+
+  SQLULEN array_size_out = 0;
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDescFieldInternal(&app_handle, 0, SQL_DESC_ARRAY_SIZE,
+                                    &array_size_out, 0, &str_len));
+  EXPECT_EQ(7U, array_size_out);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLULEN)), str_len);
+
+  SQLSMALLINT type_out = 0;
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS, ::SQLGetDescField(&app_handle, 1, SQL_DESC_TYPE,
+                                           &type_out, 0, &str_len));
+  EXPECT_EQ(SQL_C_SLONG, type_out);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLSMALLINT)), str_len);
+
+  SQLINTEGER radix_out = 0;
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDescFieldInternal(&app_handle, 1, SQL_DESC_NUM_PREC_RADIX,
+                                    &radix_out, 0, &str_len));
+  EXPECT_EQ(10, radix_out);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLINTEGER)), str_len);
+
+  SQLLEN octet_len_out = 0;
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDescFieldInternal(&app_handle, 1, SQL_DESC_OCTET_LENGTH,
+                                    &octet_len_out, 0, &str_len));
+  EXPECT_EQ(4, octet_len_out);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLLEN)), str_len);
+
+  SQLUSMALLINT* status_ptr_out = nullptr;
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDescFieldInternal(&app_handle, 0, SQL_DESC_ARRAY_STATUS_PTR,
+                                    static_cast<SQLPOINTER>(&status_ptr_out), 0,
+                                    &str_len));
+  EXPECT_EQ(array_status, status_ptr_out);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLPOINTER)), str_len);
+
+  SQLPOINTER data_ptr_out = nullptr;
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDescFieldInternal(&app_handle, 1, SQL_DESC_DATA_PTR,
+                                    static_cast<SQLPOINTER>(&data_ptr_out), 0,
+                                    &str_len));
+  EXPECT_EQ(&data_val, data_ptr_out);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLPOINTER)), str_len);
+
+  // String field on IPD.
+  DescriptorHandle ipd_handle(DescriptorType::kIPD);
+  DescriptorRecord ipd_record;
+  ipd_record.name = "col_alpha";
+  ipd_handle.BindNewDescriptorRecord(1, ipd_record);
+
+  char name_buf[32] = {};
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetDescFieldInternal(&ipd_handle, 1, SQL_DESC_NAME, name_buf,
+                                    static_cast<SQLINTEGER>(sizeof(name_buf)),
+                                    &str_len));
+  EXPECT_EQ("col_alpha", std::string(name_buf));
+  EXPECT_EQ(9, str_len);
+}
+
+TEST(SQLGetDescFieldInternal, SmallIntFieldWritesOnlyTwoBytes) {
+  constexpr SQLSMALLINT kGuard = 0x5A5A;
+  constexpr SQLINTEGER kLenSentinel = 0x7FFF0000;
+
+  DescriptorHandle handle;
+  DescriptorRecord descriptor_record;
+  descriptor_record.type = SQL_C_CHAR;
+  descriptor_record.concise_type = SQL_C_CHAR;
+  descriptor_record.precision = 18;
+  handle.BindNewDescriptorRecord(1, descriptor_record);
+
+  // Record field via public SQLGetDescField.
+  std::array<SQLSMALLINT, 4> guarded = {0, kGuard, kGuard, kGuard};
+  SQLINTEGER str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS, ::SQLGetDescField(&handle, 1, SQL_DESC_TYPE,
+                                           guarded.data(), 0, &str_len));
+  EXPECT_EQ(SQL_C_CHAR, guarded[0]);
+  EXPECT_EQ(kGuard, guarded[1]);
+  EXPECT_EQ(kGuard, guarded[2]);
+  EXPECT_EQ(kGuard, guarded[3]);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLSMALLINT)), str_len);
+
+  // Header SQLSMALLINT field via SQLGetDescFieldInternal.
+  guarded = {0, kGuard, kGuard, kGuard};
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS, SQLGetDescFieldInternal(&handle, 0, SQL_DESC_COUNT,
+                                                 guarded.data(), 0, &str_len));
+  EXPECT_EQ(1, guarded[0]);
+  EXPECT_EQ(kGuard, guarded[1]);
+  EXPECT_EQ(kGuard, guarded[2]);
+  EXPECT_EQ(kGuard, guarded[3]);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLSMALLINT)), str_len);
+
+  // Record SQLSMALLINT field SQL_DESC_PRECISION.
+  guarded = {0, kGuard, kGuard, kGuard};
+  str_len = kLenSentinel;
+  ASSERT_EQ(SQL_SUCCESS, SQLGetDescFieldInternal(&handle, 1, SQL_DESC_PRECISION,
+                                                 guarded.data(), 0, &str_len));
+  EXPECT_EQ(18, guarded[0]);
+  EXPECT_EQ(kGuard, guarded[1]);
+  EXPECT_EQ(kGuard, guarded[2]);
+  EXPECT_EQ(kGuard, guarded[3]);
+  EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLSMALLINT)), str_len);
+}
+
+TEST(SQLGetDescFieldInternal,
+     NegativeBufferLengthReturnsHy090WithoutModifyingBuffer) {
+  StatementHandle stmt_handle;
+  stmt_handle.SetStmtState(StmtStates::kStatementPrepared);
+  DescriptorHandle handle(DescriptorType::kIRD);
+  handle.GetAssociatedStatementHandles().emplace(&stmt_handle,
+                                                 DescriptorType::kIRD);
+  DescriptorRecord descriptor_record;
+  descriptor_record.label = "column_label";
+  handle.BindNewDescriptorRecord(1, descriptor_record);
+
+  // -60536 has low 16 bits equal to +5000 (0xFFFF1388).
+  constexpr SQLINTEGER kNegativeWrapLen = -60536;
+  std::vector<char> buf(64, 'Z');
+  SQLINTEGER str_len = 0;
+
+  auto status = SQLGetDescFieldInternal(&handle, 1, SQL_DESC_LABEL, buf.data(),
+                                        kNegativeWrapLen, &str_len);
+  EXPECT_EQ(SQL_ERROR, status);
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY090(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_EQ(std::string(64, 'Z'), std::string(buf.data(), buf.size()));
+
+  status = ::SQLGetDescField(&handle, 1, SQL_DESC_LABEL, buf.data(),
+                             kNegativeWrapLen, &str_len);
+  EXPECT_EQ(SQL_ERROR, status);
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY090(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_EQ(std::string(64, 'Z'), std::string(buf.data(), buf.size()));
+}
+
+TEST(SQLGetDescFieldInternal, BufferLength65536Succeeds) {
+  StatementHandle stmt_handle;
+  stmt_handle.SetStmtState(StmtStates::kStatementPrepared);
+  DescriptorHandle handle(DescriptorType::kIRD);
+  handle.GetAssociatedStatementHandles().emplace(&stmt_handle,
+                                                 DescriptorType::kIRD);
+  DescriptorRecord descriptor_record;
+  descriptor_record.label = "column_label";
+  handle.BindNewDescriptorRecord(1, descriptor_record);
+
+  // 65536 has low 16 bits equal to 0 (0x00010000).
+  constexpr SQLINTEGER kLargeBufferLen = 65536;
+  std::vector<char> buf(static_cast<size_t>(kLargeBufferLen), 'Z');
+  SQLINTEGER str_len = 0x7FFF0000;
+
+  auto status = SQLGetDescFieldInternal(&handle, 1, SQL_DESC_LABEL, buf.data(),
+                                        kLargeBufferLen, &str_len);
+  EXPECT_EQ(SQL_SUCCESS, status);
+  EXPECT_EQ("column_label", std::string(buf.data()));
+  EXPECT_EQ(12, str_len);
+}
+
+TEST(GetDescField, WidensNonIrdNumericFieldsWhenIsTypeSqllenTrue) {
+  constexpr auto kSentinel = static_cast<SQLLEN>(0xDEADBEEFCAFEBABEULL);
+
+  DescriptorHandle app_handle;
+  app_handle.GetHeaderRecord().array_size = 11;
+  app_handle.GetHeaderRecord().bind_type = 32;
+
+  SQLLEN out_val = kSentinel;
+  auto res = GetDescField(&app_handle, 0, SQL_DESC_ARRAY_SIZE, &out_val, 0,
+                          nullptr, /*is_type_sqllen=*/true);
+  ASSERT_TRUE(res.Ok());
+  EXPECT_EQ(SQL_SUCCESS, *res);
+  EXPECT_EQ(11, out_val);
+
+  out_val = kSentinel;
+  res = GetDescField(&app_handle, 0, SQL_DESC_BIND_TYPE, &out_val, 0, nullptr,
+                     /*is_type_sqllen=*/true);
+  ASSERT_TRUE(res.Ok());
+  EXPECT_EQ(SQL_SUCCESS, *res);
+  EXPECT_EQ(32, out_val);
+
+  DescriptorHandle ipd_handle(DescriptorType::kIPD);
+  DescriptorRecord ipd_record;
+  ipd_record.parameter_type = SQL_PARAM_INPUT_OUTPUT;
+  ipd_handle.BindNewDescriptorRecord(1, ipd_record);
+
+  out_val = kSentinel;
+  res = GetDescField(&ipd_handle, 1, SQL_DESC_PARAMETER_TYPE, &out_val, 0,
+                     nullptr, /*is_type_sqllen=*/true);
+  ASSERT_TRUE(res.Ok());
+  EXPECT_EQ(SQL_SUCCESS, *res);
+  EXPECT_EQ(SQL_PARAM_INPUT_OUTPUT, out_val);
 }
 
 }  // namespace google::cloud::odbc_bq_driver

@@ -309,6 +309,17 @@ SQLRETURN SQLSetDescFieldInternal(SQLHDESC descriptor_handle,
 
 namespace {
 
+template <typename ValT, typename LenT>
+void WriteDescIntField(ValT val, SQLPOINTER out_value, LenT* value_string_len,
+                       bool is_type_sqllen) {
+  if (is_type_sqllen) {
+    IntValueToOutputBufferResponse(static_cast<SQLLEN>(val), out_value,
+                                   value_string_len);
+  } else {
+    IntValueToOutputBufferResponse(val, out_value, value_string_len);
+  }
+}
+
 template <typename LenT>
 StatusRecord WriteDescStringField(std::string const& src, SQLPOINTER out_value,
                                   SQLINTEGER value_buffer_len,
@@ -340,12 +351,12 @@ StatusRecordOr<SQLRETURN> GetDescFieldImpl(
   HeaderRecord& header_record = handle->GetHeaderRecord();
   switch (field_identifier) {
     case SQL_DESC_ALLOC_TYPE:
-      IntValueToOutputBufferResponse(header_record.GetAllocType(), out_value,
-                                     value_string_len);
+      WriteDescIntField(header_record.GetAllocType(), out_value,
+                        value_string_len, is_type_sqllen);
       return SQL_SUCCESS;
     case SQL_DESC_ARRAY_SIZE:
-      IntValueToOutputBufferResponse(header_record.array_size, out_value,
-                                     value_string_len);
+      WriteDescIntField(header_record.array_size, out_value, value_string_len,
+                        is_type_sqllen);
       return SQL_SUCCESS;
     case SQL_DESC_ARRAY_STATUS_PTR: {
       AddressToPointer(header_record.array_status_ptr, out_value,
@@ -357,12 +368,12 @@ StatusRecordOr<SQLRETURN> GetDescFieldImpl(
                        value_string_len);
       return SQL_SUCCESS;
     case SQL_DESC_BIND_TYPE:
-      IntValueToOutputBufferResponse(header_record.bind_type, out_value,
-                                     value_string_len);
+      WriteDescIntField(header_record.bind_type, out_value, value_string_len,
+                        is_type_sqllen);
       return SQL_SUCCESS;
     case SQL_DESC_COUNT:
-      IntValueToOutputBufferResponse(header_record.count, out_value,
-                                     value_string_len);
+      WriteDescIntField(header_record.count, out_value, value_string_len,
+                        is_type_sqllen);
       return SQL_SUCCESS;
     case SQL_DESC_ROWS_PROCESSED_PTR:
       AddressToPointer(header_record.rows_processed_ptr, out_value,
@@ -405,8 +416,8 @@ StatusRecordOr<SQLRETURN> GetDescFieldImpl(
   StatusRecord result = StatusRecord::Ok();
   switch (field_identifier) {
     case SQL_DESC_AUTO_UNIQUE_VALUE:
-      IntValueToOutputBufferResponse(descriptor_record.auto_unique_value,
-                                     out_value, value_string_len);
+      WriteDescIntField(descriptor_record.auto_unique_value, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_BASE_COLUMN_NAME:
       result =
@@ -419,43 +430,35 @@ StatusRecordOr<SQLRETURN> GetDescFieldImpl(
                                value_buffer_len, value_string_len);
       break;
     case SQL_DESC_CASE_SENSITIVE:
-      IntValueToOutputBufferResponse(descriptor_record.case_sensitive,
-                                     out_value, value_string_len);
+      WriteDescIntField(descriptor_record.case_sensitive, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_CATALOG_NAME:
       result = WriteDescStringField(descriptor_record.catalog_name, out_value,
                                     value_buffer_len, value_string_len);
       break;
     case SQL_DESC_CONCISE_TYPE:
-      // Cast descriptor_record.type to T datatype, to prevent truncation
-      // or garbage value when the field is smaller (e.g., SQLSMALLINT).
-      if (is_type_sqllen) {
-        SQLLEN cast_val = static_cast<SQLLEN>(descriptor_record.concise_type);
-        IntValueToOutputBufferResponse(cast_val, out_value, value_string_len);
-      } else {
-        IntValueToOutputBufferResponse(descriptor_record.concise_type,
-                                       out_value, value_string_len);
-      }
+      WriteDescIntField(descriptor_record.concise_type, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_DATA_PTR:
       AddressToPointer(descriptor_record.data_ptr, out_value, value_string_len);
       break;
     case SQL_DESC_DATETIME_INTERVAL_CODE:
-      IntValueToOutputBufferResponse(descriptor_record.datetime_interval_code,
-                                     out_value, value_string_len);
+      WriteDescIntField(descriptor_record.datetime_interval_code, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_DATETIME_INTERVAL_PRECISION:
-      IntValueToOutputBufferResponse(
-          descriptor_record.datetime_interval_precision, out_value,
-          value_string_len);
+      WriteDescIntField(descriptor_record.datetime_interval_precision,
+                        out_value, value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_DISPLAY_SIZE:
-      IntValueToOutputBufferResponse(descriptor_record.display_size, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.display_size, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_FIXED_PREC_SCALE:
-      IntValueToOutputBufferResponse(descriptor_record.fixed_prec_scale,
-                                     out_value, value_string_len);
+      WriteDescIntField(descriptor_record.fixed_prec_scale, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_INDICATOR_PTR:
       AddressToPointer(descriptor_record.indicator_ptr, out_value,
@@ -466,8 +469,8 @@ StatusRecordOr<SQLRETURN> GetDescFieldImpl(
                                     value_buffer_len, value_string_len);
       break;
     case SQL_DESC_LENGTH:
-      IntValueToOutputBufferResponse(descriptor_record.length, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.length, out_value, value_string_len,
+                        is_type_sqllen);
       break;
     case SQL_DESC_LITERAL_PREFIX:
       result = WriteDescStringField(descriptor_record.literal_prefix, out_value,
@@ -487,75 +490,68 @@ StatusRecordOr<SQLRETURN> GetDescFieldImpl(
                                     value_buffer_len, value_string_len);
       break;
     case SQL_DESC_NULLABLE:
-      IntValueToOutputBufferResponse(descriptor_record.nullable, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.nullable, out_value, value_string_len,
+                        is_type_sqllen);
       break;
     case SQL_DESC_NUM_PREC_RADIX:
-      IntValueToOutputBufferResponse(descriptor_record.num_prec_radix,
-                                     out_value, value_string_len);
+      WriteDescIntField(descriptor_record.num_prec_radix, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_OCTET_LENGTH:
-      IntValueToOutputBufferResponse(descriptor_record.octet_length, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.octet_length, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_OCTET_LENGTH_PTR:
       AddressToPointer(descriptor_record.octet_length_ptr, out_value,
                        value_string_len);
       break;
     case SQL_DESC_PARAMETER_TYPE:
-      IntValueToOutputBufferResponse(descriptor_record.parameter_type,
-                                     out_value, value_string_len);
+      WriteDescIntField(descriptor_record.parameter_type, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_PRECISION:
-      IntValueToOutputBufferResponse(descriptor_record.precision, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.precision, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_ROWVER:
-      IntValueToOutputBufferResponse(descriptor_record.rowver, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.rowver, out_value, value_string_len,
+                        is_type_sqllen);
       break;
     case SQL_DESC_SCALE:
-      IntValueToOutputBufferResponse(descriptor_record.scale, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.scale, out_value, value_string_len,
+                        is_type_sqllen);
       break;
     case SQL_DESC_SCHEMA_NAME:
       result = WriteDescStringField(descriptor_record.schema_name, out_value,
                                     value_buffer_len, value_string_len);
       break;
     case SQL_DESC_SEARCHABLE:
-      IntValueToOutputBufferResponse(descriptor_record.searchable, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.searchable, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_TABLE_NAME:
       result = WriteDescStringField(descriptor_record.table_name, out_value,
                                     value_buffer_len, value_string_len);
       break;
     case SQL_DESC_TYPE:
-      // Cast descriptor_record.type to T datatype, to prevent truncation
-      // or garbage value when the field is smaller (e.g., SQLSMALLINT).
-      if (is_type_sqllen) {
-        SQLLEN cast_val = static_cast<SQLLEN>(descriptor_record.type);
-        IntValueToOutputBufferResponse(cast_val, out_value, value_string_len);
-      } else {
-        IntValueToOutputBufferResponse(descriptor_record.type, out_value,
-                                       value_string_len);
-      }
+      WriteDescIntField(descriptor_record.type, out_value, value_string_len,
+                        is_type_sqllen);
       break;
     case SQL_DESC_TYPE_NAME:
       result = WriteDescStringField(descriptor_record.type_name, out_value,
                                     value_buffer_len, value_string_len);
       break;
     case SQL_DESC_UNNAMED:
-      IntValueToOutputBufferResponse(descriptor_record.unnamed, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.unnamed, out_value, value_string_len,
+                        is_type_sqllen);
       break;
     case SQL_DESC_UNSIGNED:
-      IntValueToOutputBufferResponse(descriptor_record.sql_desc_unsigned,
-                                     out_value, value_string_len);
+      WriteDescIntField(descriptor_record.sql_desc_unsigned, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     case SQL_DESC_UPDATABLE:
-      IntValueToOutputBufferResponse(descriptor_record.updatable, out_value,
-                                     value_string_len);
+      WriteDescIntField(descriptor_record.updatable, out_value,
+                        value_string_len, is_type_sqllen);
       break;
     default:
       result = StatusRecord{SQLStates::k_HY091(),
