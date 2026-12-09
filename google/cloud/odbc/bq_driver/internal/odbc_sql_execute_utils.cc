@@ -58,6 +58,7 @@ using ::google::cloud::bigquery_v2_minimal_internal::PostQueryRequest;
 using ::google::cloud::bigquery_v2_minimal_internal::QueryParameter;
 using ::google::cloud::bigquery_v2_minimal_internal::TableReference;
 using ::google::cloud::bigquery_v2_minimal_internal::TableSchema;
+using google::cloud::odbc_bigquery_client_interface::GetRedactedJsonRegResp;
 using google::cloud::odbc_bigquery_client_interface::MaxRetriesOption;
 using google::cloud::odbc_bq_driver_internal::DescriptorRecord;
 using google::cloud::odbc_bq_driver_internal::DoubleStrToInt;
@@ -1452,7 +1453,8 @@ StatusRecordOr<GetQueryResults> FetchNextPageOfQueryResults(
     }
 
     LOG(INFO) << "FetchNextPageOfQueryResults:: Response body: "
-              << get_query_results_partial->DebugString("");
+              << GetRedactedJsonRegResp<GetQueryResults>(
+                     *get_query_results_partial);
 
     // Replace get_query_results with this latest result
     GetQueryResults get_query_results = *get_query_results_partial;
