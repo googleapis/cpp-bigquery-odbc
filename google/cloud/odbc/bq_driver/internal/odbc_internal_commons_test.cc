@@ -728,17 +728,35 @@ TEST(ConstructBasicPostQueryRequest, BasicSetTimeout) {
 TEST(ConstructBasicPostQueryRequest, BasicUseSession) {
   std::string query_str = "SELECT 1";
   ConnectionHandle conn_handle;
+  Section dsn_section;
+  dsn_section["ENABLESESSION"] = "1";
+  conn_handle.SetUp(dsn_section, "name");
   conn_handle.SetSessionId("sessionId");
 
   PostQueryRequest returned =
       ConstructBasicPostQueryRequest(conn_handle, query_str);
 
   EXPECT_FALSE(returned.query_request().create_session());
-  EXPECT_FALSE(returned.query_request().connection_properties().empty());
+  ASSERT_EQ(returned.query_request().connection_properties().size(), 1);
   EXPECT_EQ("session_id",
             returned.query_request().connection_properties()[0].key);
   EXPECT_EQ(conn_handle.GetSessionId(),
             returned.query_request().connection_properties()[0].value);
+}
+
+TEST(ConstructBasicPostQueryRequest, SessionIdNotAttachedWhenSessionsDisabled) {
+  std::string query_str = "SELECT 1";
+  ConnectionHandle conn_handle;
+  Section dsn_section;
+  dsn_section["ENABLESESSION"] = "0";
+  conn_handle.SetUp(dsn_section, "name");
+  conn_handle.SetSessionId("staleSessionId");
+
+  PostQueryRequest returned =
+      ConstructBasicPostQueryRequest(conn_handle, query_str);
+
+  EXPECT_FALSE(returned.query_request().create_session());
+  EXPECT_TRUE(returned.query_request().connection_properties().empty());
 }
 
 TEST(ConstructnamedPostQueryRequestTest, Success) {

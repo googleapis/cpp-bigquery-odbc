@@ -17,6 +17,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_internal_commons.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include <string_view>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -83,6 +84,8 @@ void ConnectionHandle::SetUp(Section& dsn_section,
   LOG(INFO) << "ConnectionHandle::SetUp:: Setting up connection handle from "
                "DSN configuration for DSN: "
             << dsn_name;
+  dsn_ = Dsn{};
+  ClearSessionState();
   dsn_.description = dsn_section["DESCRIPTION"];
   dsn_.driver = dsn_section["DRIVER"];
   dsn_.catalog = dsn_section["CATALOG"];
@@ -174,10 +177,6 @@ void ConnectionHandle::SetUp(Section& dsn_section,
   // '2'(JOB_CREATION_OPTIONAL)
   std::string job_creation_mode = dsn_section["JOBCREATIONMODE"];
   dsn_.is_job_creation_required = (job_creation_mode == "1");
-
-  if (attribute_str_values_.count(SQL_ATTR_CURRENT_CATALOG) == 0) {
-    attribute_str_values_.insert({SQL_ATTR_CURRENT_CATALOG, dsn_.catalog});
-  }
 
   dsn_.impersonated_email = dsn_section["SERVICEACCOUNTIMPERSONATIONEMAIL"];
   dsn_.partner_token = dsn_section["PARTNERTOKEN"];
@@ -381,14 +380,14 @@ odbc_internal::StatusRecord ConnectionHandle::GetAttribute(
       break;
     }
     case ConnectionValueType::kSqlChr: {
-      char* src;
-      bool attrib_str_val_found =
-          attribute_str_values_.find(attribute) != attribute_str_values_.end();
-
-      if (attrib_str_val_found) {
-        src = const_cast<char*>(attribute_str_values_[attribute].c_str());
+      std::string_view src;
+      auto it = attribute_str_values_.find(attribute);
+      if (it != attribute_str_values_.end()) {
+        src = it->second;
+      } else if (attribute == SQL_ATTR_CURRENT_CATALOG) {
+        src = dsn_.catalog;
       } else if (default_value != nullptr) {
-        src = reinterpret_cast<char*>(default_value);
+        src = reinterpret_cast<char const*>(default_value);
       }
       return StringValueToOutputBufferResponse(src, value, buf_len, str_len);
     }
@@ -439,6 +438,12 @@ StatusRecord ConnectionHandle::SetAttribute(SQLINTEGER attribute,
         err_msg.append("Invalid attribute value.");
         LOG(ERROR) << "ConnectionHandle::SetAttribute:: " << err_msg;
         return StatusRecord{SQLStates::k_HY024(), err_msg};
+      }
+      if (attribute == SQL_ATTR_RESET_CONNECTION) {
+        attribute_values_.clear();
+        attribute_str_values_.clear();
+        ClearSessionState();
+        break;
       }
       if (attribute == SQL_ATTR_TXN_ISOLATION) {
         // BigQuery supports only one level of isolation
