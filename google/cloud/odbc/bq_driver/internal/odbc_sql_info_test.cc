@@ -15,6 +15,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_info.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -413,7 +414,7 @@ TEST(InfoValToResponse, SQLGetInfoCharDestbufferlenLtSrclen) {
   std::string actual = reinterpret_cast<char*>(dest);
 
   EXPECT_EQ("samp", actual);
-  EXPECT_EQ(str_len, 4);
+  EXPECT_EQ(str_len, 11);
 }
 
 TEST(InfoValToResponse, SQLGetInfoCharDestbufferlenEqSrclen) {
@@ -432,26 +433,28 @@ TEST(InfoValToResponse, SQLGetInfoCharDestbufferlenEqSrclen) {
   std::string actual = reinterpret_cast<char*>(dest);
 
   EXPECT_EQ("samp", actual);
-  EXPECT_EQ(str_len, 4);
+  EXPECT_EQ(str_len, 5);
 }
 
 TEST(InfoValToResponse, SQLGetInfoCharDestbufferlenzero) {
   SQLGetInfoSqlChar info_val_char;
   info_val_char.info_val =
       reinterpret_cast<SQLCHAR*>(const_cast<char*>("sample-test"));
-  SQLSMALLINT str_len;
+  SQLSMALLINT str_len = 0;
   SQLSMALLINT buffer_len = 0;
-  SQLCHAR dest[15];
+  std::vector<SQLCHAR> dest(15, 0xABU);
   ConnectionHandle handle;
 
-  info_val_char.InfoValToResponse(&handle, reinterpret_cast<SQLPOINTER>(&dest),
-                                  buffer_len, &str_len);
-  EXPECT_TRUE(handle.GetDiagnostics().GetStatusRecords().empty());
-
-  std::string actual = reinterpret_cast<char*>(dest);
-
-  EXPECT_EQ("", actual);
-  EXPECT_EQ(str_len, 0);
+  SQLRETURN rc = info_val_char.InfoValToResponse(&handle, dest.data(),
+                                                 buffer_len, &str_len);
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO, rc);
+  ASSERT_EQ(1U, handle.GetDiagnostics().GetStatusRecords().size());
+  EXPECT_EQ(SQLStates::k_01004(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_EQ(11, str_len);
+  for (SQLCHAR byte : dest) {
+    EXPECT_EQ(0xABU, byte);
+  }
 }
 
 TEST(InfoValToResponse, SQLGetInfoCharSrclenzero) {

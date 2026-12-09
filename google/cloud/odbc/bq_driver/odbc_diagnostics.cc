@@ -16,8 +16,12 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
+#include <algorithm>
+#include <string>
+#include <utility>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -27,6 +31,7 @@ using google::cloud::odbc_bq_driver_internal::Diagnostics;
 using google::cloud::odbc_bq_driver_internal::EnvironmentHandle;
 using google::cloud::odbc_bq_driver_internal::HandleType;
 using google::cloud::odbc_bq_driver_internal::IntValueToOutputBufferResponse;
+using google::cloud::odbc_bq_driver_internal::IsDiagIdentifierString;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using google::cloud::odbc_bq_driver_internal::StringValueToOutputBufferResponse;
 using google::cloud::odbc_internal::SQLStates;
@@ -101,6 +106,68 @@ StatusRecordOr<Diagnostics> GetDiagnostics(SQLSMALLINT handleType,
   }
 }
 
+namespace {
+
+SQLRETURN ExtractDiagStringField(Diagnostics& diagnostics,
+                                 SQLSMALLINT rec_number,
+                                 SQLSMALLINT diag_identifier,
+                                 std::string* out_value) {
+  if (diag_identifier == SQL_DIAG_DYNAMIC_FUNCTION) {
+    if (out_value) {
+      *out_value = diagnostics.GetHeaderRecord().function;
+    }
+    return SQL_SUCCESS;
+  }
+
+  // recNumber validation
+  if (rec_number <= 0) {
+    LOG(ERROR) << "SQLGetDiagField:: recNumber is less than 1";
+    return SQL_ERROR;
+  }
+  if (static_cast<unsigned>(rec_number) >
+      diagnostics.GetStatusRecords().size()) {
+    LOG(WARNING)
+        << "SQLGetDiagField:: There is no Status Record for such recNumber";
+    return SQL_NO_DATA;
+  }
+
+  auto const& status_record = diagnostics.GetStatusRecords()[rec_number - 1];
+  std::string value;
+  switch (diag_identifier) {
+    case SQL_DIAG_SQLSTATE:
+      value = status_record.sql_state;
+      break;
+    case SQL_DIAG_MESSAGE_TEXT:
+      value = kPrefix + status_record.message;
+      break;
+    case SQL_DIAG_CONNECTION_NAME:
+      value = status_record.connection_name;
+      break;
+    case SQL_DIAG_SERVER_NAME:
+      value = status_record.server_name;
+      break;
+    case SQL_DIAG_CLASS_ORIGIN:
+      value =
+          absl::StartsWith(status_record.sql_state, "IM") ? kOdbc3 : kIso9075;
+      break;
+    case SQL_DIAG_SUBCLASS_ORIGIN:
+      value = (std::find(kOdbcSubclasses.begin(), kOdbcSubclasses.end(),
+                         status_record.sql_state) != kOdbcSubclasses.end())
+                  ? kOdbc3
+                  : kIso9075;
+      break;
+    default:
+      LOG(ERROR) << "SQLGetDiagField:: diagIdentifier is invalid";
+      return SQL_ERROR;
+  }
+  if (out_value) {
+    *out_value = std::move(value);
+  }
+  return SQL_SUCCESS;
+}
+
+}  // namespace
+
 SQLRETURN SQLGetDiagFieldInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
                                   SQLSMALLINT rec_number,
                                   SQLSMALLINT diag_identifier,
@@ -117,23 +184,31 @@ SQLRETURN SQLGetDiagFieldInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
   }
   Diagnostics diagnostics = *diagnostic_status;
 
-  // Header Record diagnostics:
-  auto header_record = diagnostics.GetHeaderRecord();
-  switch (diag_identifier) {
-    case SQL_DIAG_DYNAMIC_FUNCTION: {
-      StatusRecord result = StringValueToOutputBufferResponse(
-          header_record.function.c_str(), diag_info, diag_info_buffer_len,
-          diag_info_string_len);
-      return result.CalculateReturnCode();
+  if (IsDiagIdentifierString(diag_identifier)) {
+    if (diag_info_buffer_len < 0) {
+      LOG(ERROR) << "SQLGetDiagField:: Buffer length is negative";
+      return SQL_ERROR;
     }
-    case SQL_DIAG_DYNAMIC_FUNCTION_CODE: {
+    std::string field_value;
+    SQLRETURN rc = ExtractDiagStringField(diagnostics, rec_number,
+                                          diag_identifier, &field_value);
+    if (rc != SQL_SUCCESS) {
+      return rc;
+    }
+    StatusRecord result = StringValueToOutputBufferResponse(
+        field_value, diag_info, diag_info_buffer_len, diag_info_string_len);
+    return result.CalculateReturnCode();
+  }
+
+  // Header Record numeric diagnostics:
+  auto const& header_record = diagnostics.GetHeaderRecord();
+  switch (diag_identifier) {
+    case SQL_DIAG_DYNAMIC_FUNCTION_CODE:
       return IntValueToOutputBufferResponse(header_record.function_code,
                                             diag_info, diag_info_string_len);
-    }
-    case SQL_DIAG_CURSOR_ROW_COUNT: {
+    case SQL_DIAG_CURSOR_ROW_COUNT:
       return IntValueToOutputBufferResponse(header_record.cursor_row_count,
                                             diag_info, diag_info_string_len);
-    }
     case SQL_DIAG_ROW_COUNT:
       return IntValueToOutputBufferResponse(header_record.row_count, diag_info,
                                             diag_info_string_len);
@@ -141,6 +216,8 @@ SQLRETURN SQLGetDiagFieldInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
       return IntValueToOutputBufferResponse<SQLINTEGER>(
           diagnostics.GetStatusRecords().size(), diag_info,
           diag_info_string_len);
+    default:
+      break;
   }
 
   // recNumber validation
@@ -155,21 +232,9 @@ SQLRETURN SQLGetDiagFieldInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
     return SQL_NO_DATA;
   }
 
-  // Status Records diagnostics:
-  auto status_record = diagnostics.GetStatusRecords()[rec_number - 1];
+  // Status Records numeric diagnostics:
+  auto const& status_record = diagnostics.GetStatusRecords()[rec_number - 1];
   switch (diag_identifier) {
-    case SQL_DIAG_SQLSTATE: {
-      StatusRecord result = StringValueToOutputBufferResponse(
-          status_record.sql_state.c_str(), diag_info, diag_info_buffer_len,
-          diag_info_string_len);
-      return result.CalculateReturnCode();
-    }
-    case SQL_DIAG_MESSAGE_TEXT: {
-      StatusRecord result = StringValueToOutputBufferResponse(
-          (kPrefix + status_record.message).c_str(), diag_info,
-          diag_info_buffer_len, diag_info_string_len);
-      return result.CalculateReturnCode();
-    }
     case SQL_DIAG_NATIVE:
       return IntValueToOutputBufferResponse(status_record.native_error_code,
                                             diag_info, diag_info_string_len);
@@ -179,41 +244,34 @@ SQLRETURN SQLGetDiagFieldInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
     case SQL_DIAG_ROW_NUMBER:
       return IntValueToOutputBufferResponse(status_record.row_number, diag_info,
                                             diag_info_string_len);
-    case SQL_DIAG_CONNECTION_NAME: {
-      StatusRecord result = StringValueToOutputBufferResponse(
-          status_record.connection_name.c_str(), diag_info,
-          diag_info_buffer_len, diag_info_string_len);
-      return result.CalculateReturnCode();
-    }
-    case SQL_DIAG_SERVER_NAME: {
-      StatusRecord result = StringValueToOutputBufferResponse(
-          status_record.server_name.c_str(), diag_info, diag_info_buffer_len,
-          diag_info_string_len);
-      return result.CalculateReturnCode();
-    }
-    case SQL_DIAG_CLASS_ORIGIN: {
-      std::string class_origin =
-          absl::StartsWith(status_record.sql_state, "IM") ? kOdbc3 : kIso9075;
-      StatusRecord result = StringValueToOutputBufferResponse(
-          class_origin.c_str(), diag_info, diag_info_buffer_len,
-          diag_info_string_len);
-      return result.CalculateReturnCode();
-    }
-    case SQL_DIAG_SUBCLASS_ORIGIN: {
-      std::string subclass_origin =
-          (std::find(kOdbcSubclasses.begin(), kOdbcSubclasses.end(),
-                     status_record.sql_state) != kOdbcSubclasses.end())
-              ? kOdbc3
-              : kIso9075;
-      StatusRecord result = StringValueToOutputBufferResponse(
-          subclass_origin.c_str(), diag_info, diag_info_buffer_len,
-          diag_info_string_len);
-      return result.CalculateReturnCode();
-    }
+    default:
+      break;
   }
   // diagIdentifier is invalid
   LOG(ERROR) << "SQLGetDiagField:: diagIdentifier is invalid";
   return SQL_ERROR;
+}
+
+SQLRETURN SQLGetDiagFieldStringInternal(SQLSMALLINT handle_type,
+                                        SQLHANDLE handle,
+                                        SQLSMALLINT rec_number,
+                                        SQLSMALLINT diag_identifier,
+                                        SQLSMALLINT diag_info_buffer_len,
+                                        std::string* out_value) {
+  LOG(INFO) << "SQLGetDiagFieldStringInternal:: Start";
+  StatusRecordOr<Diagnostics> diagnostic_status =
+      GetDiagnostics(handle_type, handle);
+  if (!diagnostic_status) {
+    LOG(ERROR) << "SQLGetDiagField::GetDiagnostics:: "
+               << diagnostic_status.GetStatusRecord().message;
+    return diagnostic_status.GetCalculatedReturnCode();
+  }
+  if (diag_info_buffer_len < 0) {
+    LOG(ERROR) << "SQLGetDiagField:: Buffer length is negative";
+    return SQL_ERROR;
+  }
+  return ExtractDiagStringField(*diagnostic_status, rec_number, diag_identifier,
+                                out_value);
 }
 
 SQLRETURN SQLGetDiagRecInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
@@ -230,6 +288,11 @@ SQLRETURN SQLGetDiagRecInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
     return diagnostic_status.GetCalculatedReturnCode();
   }
 
+  if (message_text_buffer_len < 0) {
+    LOG(ERROR) << "SQLGetDiagRec:: Buffer length is negative";
+    return SQL_ERROR;
+  }
+
   // recNumber validation
   if (rec_number <= 0) {
     LOG(ERROR) << "SQLGetDiagRec:: recNumber is less than 1";
@@ -242,24 +305,68 @@ SQLRETURN SQLGetDiagRecInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
     return SQL_NO_DATA;
   }
 
-  auto status_record = diagnostic_status->GetStatusRecords()[rec_number - 1];
+  auto const& status_record =
+      diagnostic_status->GetStatusRecords()[rec_number - 1];
 
   // Writing down SqlState (always 5 characters + terminating NULL)
   StatusRecord sqlstate_result = StringValueToOutputBufferResponse<SQLINTEGER>(
-      status_record.sql_state.c_str(), sql_state, 6, nullptr);
+      status_record.sql_state, sql_state, 6, nullptr);
   if (!sqlstate_result.ok()) {
     return sqlstate_result.CalculateReturnCode();
   }
+  // Writing down NativeErrorCode
+  IntValueToOutputBufferResponse<SQLINTEGER, SQLINTEGER>(
+      status_record.native_error_code, native_error, nullptr);
   // Writing down Message
   StatusRecord message_result = StringValueToOutputBufferResponse(
-      (kPrefix + status_record.message).c_str(), message_text,
-      message_text_buffer_len, message_text_len);
-  if (!message_result.ok()) {
-    return message_result.CalculateReturnCode();
+      kPrefix + status_record.message, message_text, message_text_buffer_len,
+      message_text_len);
+  return message_result.CalculateReturnCode();
+}
+
+SQLRETURN SQLGetDiagRecStringInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
+                                      SQLSMALLINT rec_number,
+                                      SQLSMALLINT message_text_buffer_len,
+                                      std::string* out_sql_state,
+                                      SQLINTEGER* native_error,
+                                      std::string* out_message_text) {
+  LOG(INFO) << "SQLGetDiagRecStringInternal:: Start";
+  StatusRecordOr<Diagnostics> diagnostic_status =
+      GetDiagnostics(handle_type, handle);
+  if (!diagnostic_status) {
+    LOG(ERROR) << "SQLGetDiagRec::GetDiagnostics "
+               << diagnostic_status.GetStatusRecord().message;
+    return diagnostic_status.GetCalculatedReturnCode();
   }
-  // Writing down NativeErrorCode
-  return IntValueToOutputBufferResponse<SQLINTEGER, SQLINTEGER>(
+
+  if (message_text_buffer_len < 0) {
+    LOG(ERROR) << "SQLGetDiagRec:: Buffer length is negative";
+    return SQL_ERROR;
+  }
+
+  // recNumber validation
+  if (rec_number <= 0) {
+    LOG(ERROR) << "SQLGetDiagRec:: recNumber is less than 1";
+    return SQL_ERROR;
+  }
+  if (static_cast<unsigned>(rec_number) >
+      diagnostic_status->GetStatusRecords().size()) {
+    LOG(WARNING)
+        << "SQLGetDiagRec:: There is no Status Record for such recNumber";
+    return SQL_NO_DATA;
+  }
+
+  auto const& status_record =
+      diagnostic_status->GetStatusRecords()[rec_number - 1];
+  if (out_sql_state) {
+    *out_sql_state = status_record.sql_state;
+  }
+  IntValueToOutputBufferResponse<SQLINTEGER, SQLINTEGER>(
       status_record.native_error_code, native_error, nullptr);
+  if (out_message_text) {
+    *out_message_text = kPrefix + status_record.message;
+  }
+  return SQL_SUCCESS;
 }
 
 }  // namespace google::cloud::odbc_bq_driver

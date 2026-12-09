@@ -20,10 +20,13 @@
 // ODBC diagnostics:
 //
 // SQLGetDiagFieldInternal
+// SQLGetDiagFieldStringInternal
 // SQLGetDiagRecInternal
+// SQLGetDiagRecStringInternal
 ///////////////////////////////////////////////////////////
 
 #include "google/cloud/odbc/internal/odbc_includes.h"
+#include <string>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -34,11 +37,25 @@ SQLRETURN SQLGetDiagFieldInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
                                   SQLSMALLINT diag_info_buffer_len,
                                   SQLSMALLINT* diag_info_string_len);
 
+SQLRETURN SQLGetDiagFieldStringInternal(SQLSMALLINT handle_type,
+                                        SQLHANDLE handle,
+                                        SQLSMALLINT rec_number,
+                                        SQLSMALLINT diag_identifier,
+                                        SQLSMALLINT diag_info_buffer_len,
+                                        std::string* out_value);
+
 SQLRETURN SQLGetDiagRecInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
                                 SQLSMALLINT rec_number, SQLCHAR* sql_state,
                                 SQLINTEGER* native_error, SQLCHAR* message_text,
                                 SQLSMALLINT message_text_buffer_len,
                                 SQLSMALLINT* message_text_len);
+
+SQLRETURN SQLGetDiagRecStringInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
+                                      SQLSMALLINT rec_number,
+                                      SQLSMALLINT message_text_buffer_len,
+                                      std::string* out_sql_state,
+                                      SQLINTEGER* native_error,
+                                      std::string* out_message_text);
 
 }  // namespace google::cloud::odbc_bq_driver
 

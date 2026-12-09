@@ -1572,7 +1572,8 @@ TEST(SQLGetDescRecInternal, SuccessWithInfoBufferissmall) {
 
   ASSERT_EQ(SQL_SUCCESS_WITH_INFO, status);
   EXPECT_EQ("te", std::string(reinterpret_cast<char*>(name)));
-  EXPECT_EQ(2, string_length);
+  EXPECT_EQ(static_cast<SQLSMALLINT>(descriptor_record.name.size()),
+            string_length);
   EXPECT_EQ(descriptor_record.type, type);
   EXPECT_EQ(descriptor_record.datetime_interval_code, sub_type);
   EXPECT_EQ(descriptor_record.octet_length, length);
