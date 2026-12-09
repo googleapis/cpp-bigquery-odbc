@@ -232,7 +232,7 @@ odbc_internal::StatusRecordOr<std::wstring> Utf8ToUtf16(
     std::string_view utf_8_str);
 
 odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
-    SQLWCHAR const* in_str, SQLINTEGER in_str_len);
+    SQLWCHAR const* in_str, SQLLEN in_str_len);
 
 // Returns true when WcharEncoding=UTF-16LE is set in
 // Supported wire encodings for SQLWCHAR buffers across the ODBC driver
@@ -538,7 +538,7 @@ odbc_internal::StatusRecord PopulateOutputConnectionString(
     SQLSMALLINT* out_conn_str_len, std::string& conn_string,
     bool is_conn_str_empty = true);
 
-std::string Base64Encode(uint8_t const* data, int length);
+std::string Base64Encode(uint8_t const* data, size_t length);
 
 odbc_internal::StatusRecordOr<std::vector<ConnectionProperty>>
 ParseQueryProperties(std::string const& input);
