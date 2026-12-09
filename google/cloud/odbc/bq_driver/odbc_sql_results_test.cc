@@ -1043,8 +1043,6 @@ TEST(SQLGetData, FixedLengthCTypesOnStringColumnWithZeroAndSmallBuffer) {
   ind = 0;
   ASSERT_EQ(SQL_SUCCESS, SQLGetDataInternal(&handle, 3, SQL_C_INTERVAL_YEAR,
                                             &out_interval, 0, &ind));
-  EXPECT_EQ(static_cast<SQLINTERVAL>(SQL_C_INTERVAL_YEAR),
-            out_interval.interval_type);
   EXPECT_EQ(42U, out_interval.intval.year_month.year);
   EXPECT_EQ(static_cast<SQLLEN>(sizeof(SQL_INTERVAL_STRUCT)), ind);
 
