@@ -26,6 +26,10 @@
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "odbc_sql_results.h"
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <limits>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -43,6 +47,7 @@ using google::cloud::odbc_bq_driver_internal::FetchNextResultSet;
 using google::cloud::odbc_bq_driver_internal::GetColumnData;
 using google::cloud::odbc_bq_driver_internal::HandleType;
 using google::cloud::odbc_bq_driver_internal::IntValueToOutputBufferResponse;
+using google::cloud::odbc_bq_driver_internal::IsDSValueNull;
 using google::cloud::odbc_bq_driver_internal::IsLengthSensitiveType;
 using google::cloud::odbc_bq_driver_internal::kSqlToBqDataTypes;
 using google::cloud::odbc_bq_driver_internal::LogAndReturnCode;
@@ -837,69 +842,41 @@ SQLRETURN SQLGetDataInternal(SQLHSTMT statement_handle,
   }
   DSValue const& ds_val = ds_row[column_number - 1];
 
-  // Updating result_set.translated_data.last_column_index with column_number
-  // and row_offset_ to 0 when last fetched column number and column_number
-  // passed here are different
+  // Reset staged piecewise state when switching to a different column.
   if (result_set.translated_data.last_column_index != column_number) {
     result_set.translated_data.row_offset = 0;
+    result_set.translated_data.data.clear();
+    result_set.translated_data.last_target_c_type = 0;
   }
   result_set.translated_data.last_column_index = column_number;
 
-  SQLLEN offset = result_set.translated_data.row_offset;
+  SQLLEN const offset = result_set.translated_data.row_offset;
+  size_t const wire_sz = WireWcharSize();
+  bool const is_variable_length_bq_type =
+      bq_data_type == BQDataType::kString ||
+      bq_data_type == BQDataType::kBytes || bq_data_type == BQDataType::kJson ||
+      bq_data_type == BQDataType::kStruct || bq_data_type == BQDataType::kArray;
 
-  // Calculate the usable buffer length based on the C data type.
-  // For wide characters (SQL_C_WCHAR), convert byte length to character count.
-  // For other types, use the buffer length as-is (in bytes).
-
-  // If this is the first call to SQLGetData (offset == 0) and the data size
-  // exceeds the target buffer length for variable-length types (e.g., STRING,
-  // BYTES, JSON, STRUCT, ARRAY):
-  // 1. Translate and store the full data into result_set.translated_data.data.
-  // 2. This allows returning the data in chunks across multiple SQLGetData
-  // calls.
-  // 3. If the data fits or is not a variable-length type, return it directly in
-  // the caller’s buffer.
-  SQLLEN target_buff_len = (target_c_type == SQL_C_WCHAR)
-                               ? (target_value_buffer_len / WireWcharSize())
-                               : target_value_buffer_len;
+  // On the first call for a column (offset == 0), only stage non-NULL values of
+  // variable-length BigQuery types fetched as variable-length C types when the
+  // value may not fit in the caller buffer with its terminator (or for STRUCT,
+  // whose JSON wrapper expands the serialized length). Forward fixed-length C
+  // types, NULL values, and values guaranteed to fit directly to GetColumnData.
   if (offset == 0) {
-    if ((ds_val.size() > target_buff_len) &&
-        (bq_data_type == BQDataType::kString ||
-         bq_data_type == BQDataType::kBytes ||
-         bq_data_type == BQDataType::kJson ||
-         bq_data_type == BQDataType::kStruct ||
-         bq_data_type == BQDataType::kArray)) {
-      result_set.translated_data.last_target_c_type = target_c_type;
+    bool const can_stage = is_variable_length_bq_type &&
+                           IsLengthSensitiveType(target_c_type) &&
+                           !IsDSValueNull(ds_val);
+    auto const target_buff_units =
+        (target_c_type == SQL_C_WCHAR)
+            ? (static_cast<size_t>(target_value_buffer_len) / wire_sz)
+            : static_cast<size_t>(target_value_buffer_len);
+    bool const needs_staging =
+        can_stage && (bq_data_type == BQDataType::kStruct ||
+                      ds_val.size() >= target_buff_units);
 
-      size_t buffer_size = 0;
-      if (target_c_type == SQL_C_WCHAR) {
-        buffer_size = (ds_val.size() + 1) * WireWcharSize();
-      } else {
-        buffer_size = ds_val.size() + 1;
-      }
-
-      // Use reserve to prevent excessive reallocations
-      if (result_set.translated_data.data.capacity() < buffer_size) {
-        result_set.translated_data.data.reserve(buffer_size);
-      }
-      result_set.translated_data.data.resize(buffer_size);
-
-      SQLLEN target_value_len = 0;
-
-      status_record = GetColumnData(ds_val, bq_data_type, target_c_type,
-                                    result_set.translated_data.data.data(),
-                                    buffer_size, &target_value_len);
-      if (target_value_string_len) {
-        *target_value_string_len = target_value_len;
-      }
-
-      // Ensure resizing does not shrink below the required buffer size
-      if (target_value_len < result_set.translated_data.data.capacity()) {
-        result_set.translated_data.data.resize(target_value_len);
-      }
-
-      std::memset(target_value, '\0', target_buff_len);
-    } else {
+    if (!needs_staging) {
+      result_set.translated_data.data.clear();
+      result_set.translated_data.last_target_c_type = 0;
       status_record =
           GetColumnData(ds_val, bq_data_type, target_c_type, target_value,
                         target_value_buffer_len, target_value_string_len);
@@ -908,6 +885,61 @@ SQLRETURN SQLGetDataInternal(SQLHSTMT statement_handle,
       }
       return LogAndReturnCode(stmt_handle, status_record);
     }
+
+    size_t const unit_size =
+        (target_c_type == SQL_C_WCHAR) ? wire_sz : size_t{1};
+    // Account for the NUL terminator, plus the {"v":...} JSON wrapper (+6
+    // bytes) and extra headroom for STRUCT values.
+    size_t const extra_units =
+        (bq_data_type == BQDataType::kStruct) ? size_t{8} : size_t{1};
+    size_t buffer_size = (ds_val.size() + extra_units) * unit_size;
+
+    result_set.translated_data.data.assign(buffer_size, '\0');
+    SQLLEN target_value_len = 0;
+
+    status_record =
+        GetColumnData(ds_val, bq_data_type, target_c_type,
+                      result_set.translated_data.data.data(),
+                      static_cast<SQLLEN>(buffer_size), &target_value_len);
+
+    if (bq_data_type == BQDataType::kStruct) {
+      constexpr int kMaxStructRetries = 4;
+      auto const max_staging_bytes =
+          static_cast<size_t>(std::numeric_limits<SQLLEN>::max()) / 2U;
+      for (int attempt = 0;
+           attempt < kMaxStructRetries && !status_record.ok() &&
+           (status_record.sql_state == SQLStates::k_01004() ||
+            status_record.sql_state == SQLStates::k_22003()) &&
+           buffer_size <= max_staging_bytes;
+           ++attempt) {
+        buffer_size *= 2U;
+        result_set.translated_data.data.assign(buffer_size, '\0');
+        target_value_len = 0;
+        status_record =
+            GetColumnData(ds_val, bq_data_type, target_c_type,
+                          result_set.translated_data.data.data(),
+                          static_cast<SQLLEN>(buffer_size), &target_value_len);
+      }
+    }
+
+    if (!status_record.ok() || target_value_len < 0 ||
+        static_cast<size_t>(target_value_len) > buffer_size) {
+      result_set.translated_data.data.clear();
+      result_set.translated_data.row_offset = 0;
+      result_set.translated_data.last_target_c_type = 0;
+      if (status_record.ok()) {
+        status_record = {SQLStates::k_HY000(),
+                         "Failed to translate column data"};
+      } else if (status_record.CalculateReturnCode() != SQL_ERROR) {
+        status_record = {SQLStates::k_HY000(), status_record.message};
+      }
+      LOG(ERROR) << "SQLGetData::GetColumnData:: " << status_record.message;
+      return LogAndReturnCode(stmt_handle, status_record);
+    }
+
+    result_set.translated_data.data.resize(
+        static_cast<size_t>(target_value_len));
+    result_set.translated_data.last_target_c_type = target_c_type;
   }
 
   // Check if the target data type has changed from the last fetch.
@@ -922,55 +954,54 @@ SQLRETURN SQLGetDataInternal(SQLHSTMT statement_handle,
     return LogAndReturnCode(stmt_handle, status_record);
   }
 
-  // Validating if data size is more then buffersize, SQLGetData will return
-  // partial Data
-  if (result_set.translated_data.data.size() - offset >=
-      target_value_buffer_len) {
-    if (target_c_type == SQL_C_BINARY) {
-      std::memcpy(target_value, result_set.translated_data.data.data() + offset,
-                  target_value_buffer_len);
-      result_set.translated_data.row_offset = offset + target_value_buffer_len;
-    } else if (target_c_type == SQL_C_WCHAR) {
-      auto data_size = result_set.translated_data.data.size();
-      auto max_buff_chars = target_value_buffer_len / WireWcharSize();
-      auto offset_chars = offset / WireWcharSize();
-      auto remain_chars =
-          (data_size > offset_chars) ? (data_size - offset_chars) : 0;
-      auto copy_chars = (remain_chars >= max_buff_chars) ? (max_buff_chars - 1)
-                                                         : remain_chars;
+  auto const data_size = result_set.translated_data.data.size();
+  size_t const byte_offset =
+      (offset > 0) ? std::min(static_cast<size_t>(offset), data_size)
+                   : size_t{0};
+  size_t const remaining_bytes = data_size - byte_offset;
+  size_t const unit_bytes =
+      (target_c_type == SQL_C_WCHAR) ? wire_sz : size_t{1};
+  size_t const nul_bytes =
+      (target_c_type == SQL_C_BINARY) ? size_t{0} : unit_bytes;
+  auto const buf_bytes = static_cast<size_t>(target_value_buffer_len);
 
-      std::memcpy(target_value, result_set.translated_data.data.data() + offset,
-                  copy_chars * WireWcharSize());
-      reinterpret_cast<SQLWCHAR*>(target_value)[copy_chars] = 0;
-      result_set.translated_data.row_offset =
-          offset + (copy_chars * WireWcharSize());
-    } else {
-      std::memcpy(target_value, result_set.translated_data.data.data() + offset,
-                  target_value_buffer_len - 1);
-      result_set.translated_data.row_offset =
-          offset + target_value_buffer_len - 1;
+  if (buf_bytes >= nul_bytes && remaining_bytes <= buf_bytes - nul_bytes) {
+    if (remaining_bytes > 0) {
+      std::memcpy(target_value,
+                  result_set.translated_data.data.data() + byte_offset,
+                  remaining_bytes);
     }
-
-    status_record =
-        StatusRecord{SQLStates::k_01004(), "String data, right truncated"};
-    LOG(WARNING) << "SQLGetData:: " << status_record.message;
+    if (nul_bytes > 0) {
+      std::memset(static_cast<char*>(target_value) + remaining_bytes, 0,
+                  nul_bytes);
+    }
     if (target_value_string_len) {
-      *target_value_string_len = SQL_NO_TOTAL;
+      *target_value_string_len = static_cast<SQLLEN>(remaining_bytes);
     }
-    return LogAndReturnCode(stmt_handle, status_record);
+    return SQL_SUCCESS;
   }
-  if (offset != 0) {
-    if (target_c_type == SQL_C_BINARY) {
-      std::memcpy(target_value, result_set.translated_data.data.data() + offset,
-                  result_set.translated_data.data.size() - offset);
-    } else {
-      std::memcpy(target_value, result_set.translated_data.data.data() + offset,
-                  result_set.translated_data.data.size() - offset + 1);
+
+  if (buf_bytes >= nul_bytes) {
+    size_t const max_copy_bytes =
+        ((buf_bytes - nul_bytes) / unit_bytes) * unit_bytes;
+    size_t const copy_bytes = std::min(remaining_bytes, max_copy_bytes);
+    if (copy_bytes > 0) {
+      std::memcpy(target_value,
+                  result_set.translated_data.data.data() + byte_offset,
+                  copy_bytes);
     }
-    if (target_value_string_len) {
-      *target_value_string_len = result_set.translated_data.data.size();
+    if (nul_bytes > 0) {
+      std::memset(static_cast<char*>(target_value) + copy_bytes, 0, nul_bytes);
     }
-    return LogAndReturnCode(stmt_handle, status_record);
+    result_set.translated_data.row_offset =
+        static_cast<SQLLEN>(byte_offset + copy_bytes);
+  }
+
+  status_record =
+      StatusRecord{SQLStates::k_01004(), "String data, right truncated"};
+  LOG(WARNING) << "SQLGetData:: " << status_record.message;
+  if (target_value_string_len) {
+    *target_value_string_len = static_cast<SQLLEN>(remaining_bytes);
   }
   return LogAndReturnCode(stmt_handle, status_record);
 }
