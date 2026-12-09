@@ -64,6 +64,7 @@ using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::IsDiagIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsFieldIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsInfoTypeString;
+using google::cloud::odbc_bq_driver_internal::IsValidStringLength;
 using google::cloud::odbc_bq_driver_internal::OutputBuffer;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using ::google::cloud::odbc_bq_driver_internal::TraceOptions;
@@ -1323,13 +1324,41 @@ SQLRETURN SQL_API SQLSetDescFieldW(SQLHDESC descriptorHandle,
   }
 
   SQLPOINTER updated_desc_val = descValue;
+  SQLINTEGER updated_buf_len = descValueBufferLen;
   StatusRecordOr<std::string> updated_desc_status;
   if (IsFieldIdentifierString(fieldIdentifier)) {
-    updated_desc_status = ConvertSQLPointerToSQLChar(descValue, SQL_NTS);
-    if (!updated_desc_status) {
-      return updated_desc_status.GetCalculatedReturnCode();
+    if (!IsValidStringLength(descValueBufferLen)) {
+      auto handle_result =
+          google::cloud::odbc_bq_driver::ValidateDescriptorHandle(
+              descriptorHandle);
+      if (!handle_result) {
+        return handle_result.GetCalculatedReturnCode();
+      }
+      return RecordHandleDiagnostic(
+          descriptorHandle,
+          StatusRecord{SQLStates::k_HY090(), "Invalid buffer length"});
     }
-    updated_desc_val = (SQLPOINTER)ToSqlChar(updated_desc_status->data());
+    if (descValue != nullptr) {
+      SQLINTEGER char_len = descValueBufferLen;
+      if (descValueBufferLen > 0) {
+        char_len = static_cast<SQLINTEGER>(
+            static_cast<size_t>(descValueBufferLen) / WireWcharSize());
+      }
+      updated_desc_status = ConvertSQLPointerToSQLChar(descValue, char_len);
+      if (!updated_desc_status) {
+        auto handle_result =
+            google::cloud::odbc_bq_driver::ValidateDescriptorHandle(
+                descriptorHandle);
+        if (!handle_result) {
+          return handle_result.GetCalculatedReturnCode();
+        }
+        return RecordHandleDiagnostic(descriptorHandle,
+                                      updated_desc_status.GetStatusRecord());
+      }
+      updated_desc_val = (SQLPOINTER)ToSqlChar(updated_desc_status->data());
+      updated_buf_len =
+          SaturatingLength<SQLINTEGER>(updated_desc_status->size());
+    }
   }
 
   // Handle Unicode conversion of input parameters.
@@ -1338,7 +1367,7 @@ SQLRETURN SQL_API SQLSetDescFieldW(SQLHDESC descriptorHandle,
   // in odbc_descriptor.h.
   rc = google::cloud::odbc_bq_driver::SQLSetDescFieldInternal(
       descriptorHandle, recNumber, fieldIdentifier, updated_desc_val,
-      descValueBufferLen);
+      updated_buf_len);
 
   // Handle Unicode conversion of output parameters.
 
@@ -2706,7 +2735,7 @@ SQLRETURN SQL_API SQLColumnsW(SQLHSTMT statementHandle, SQLWCHAR* catalogName,
       return utf8_schema_name.GetCalculatedReturnCode();
     }
     sqlchar_schema_name = ToSqlChar(utf8_schema_name->data());
-    if (catalogNameLen && catalogNameLen != SQL_NTS)
+    if (schemaNameLen && schemaNameLen != SQL_NTS)
       schemaNameLen = utf8_schema_name->length();
   }
 

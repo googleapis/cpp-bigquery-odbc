@@ -18,6 +18,7 @@
 #include "google/cloud/odbc/testing/bq_driver_utils/utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
 using ::google::cloud::odbc_internal::SQLStates;
@@ -72,6 +73,29 @@ TEST(ValidateProcedureColumnParameters,
   EXPECT_EQ(SQLStates::k_HY090(), status.GetStatusRecord().sql_state);
   EXPECT_THAT(status.GetStatusRecord().message,
               HasSubstr("Catalog name cannot be a search pattern"));
+}
+
+TEST(ValidateProcedureColumnParameters,
+     SearchPatternAndParsingHonorExplicitLengths) {
+  // Trailing '%' in catalog and trailing junk in schema/proc are beyond the
+  // explicit lengths and must not be read.
+  std::vector<SQLCHAR> catalog = {'p', 'r', 'o', 'j', 'e', 'c', 't', '%'};
+  std::vector<SQLCHAR> schema = {'d', 'a', 't', 'a', 's', 'e', 't', 'X'};
+  std::vector<SQLCHAR> proc = {'p', 'r', 'o', 'c', 'Y'};
+
+  auto status = ValidateProcedureColumnParameters(
+      catalog.data(), 7, schema.data(), 7, proc.data(), 4, SQL_FALSE);
+  ASSERT_TRUE(status.Ok());
+  EXPECT_EQ(status.GetValue().catalog, "project");
+  EXPECT_EQ(status.GetValue().dataset, "dataset");
+  EXPECT_EQ(status.GetValue().procedure_name, "proc");
+
+  // Embedded NUL stops before wildcard.
+  SQLCHAR const embedded[] = {'p', 'r', 'o', 'j', '\0', '%'};
+  auto embedded_status = ValidateProcedureColumnParameters(
+      embedded, 6, schema.data(), 7, proc.data(), 4, SQL_FALSE);
+  ASSERT_TRUE(embedded_status.Ok());
+  EXPECT_EQ(embedded_status.GetValue().catalog, "proj");
 }
 
 TEST(FetchBQProceduresData, ConnectionNotEstablishedReturnsError) {
