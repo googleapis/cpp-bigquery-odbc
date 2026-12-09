@@ -797,9 +797,111 @@ StatusRecordOr<std::shared_ptr<Sections>> ParseConfig(
 
 #endif  //_WIN32
 
+bool IsSensitiveConnectionAttribute(std::string_view key) {
+  std::string_view const trimmed = absl::StripAsciiWhitespace(key);
+  return absl::EqualsIgnoreCase(trimmed, "PWD") ||
+         absl::EqualsIgnoreCase(trimmed, "PASSWORD") ||
+         absl::EqualsIgnoreCase(trimmed, "PROXYPWD") ||
+         absl::EqualsIgnoreCase(trimmed, "REFRESHTOKEN") ||
+         absl::EqualsIgnoreCase(trimmed, "CLIENTSECRET") ||
+         absl::EqualsIgnoreCase(trimmed, "BYOID_CREDENTIALSOURCE") ||
+         absl::EndsWithIgnoreCase(trimmed, "_ENC");
+}
+
+std::string RedactConnectionAttribute(std::string_view key,
+                                      std::string_view value) {
+  if (IsSensitiveConnectionAttribute(key)) {
+    return value.empty() ? std::string() : "****";
+  }
+  return std::string(value);
+}
+
+std::string RedactConnectionString(std::string_view conn_str) {
+  std::string result;
+  result.reserve(conn_str.size());
+  std::size_t pos = 0;
+  std::size_t const len = conn_str.size();
+
+  while (pos < len) {
+    // Scan up to '=' or ';' to locate the attribute key.
+    std::size_t scan = pos;
+    std::size_t eq_pos = std::string_view::npos;
+    while (scan < len && conn_str[scan] != ';') {
+      if (conn_str[scan] == '=' && eq_pos == std::string_view::npos) {
+        eq_pos = scan;
+        break;
+      }
+      ++scan;
+    }
+
+    if (eq_pos == std::string_view::npos) {
+      std::string_view const segment = conn_str.substr(pos, scan - pos);
+      if (absl::StripAsciiWhitespace(segment).empty()) {
+        result.append(segment);
+      } else {
+        result.append("<invalid>");
+      }
+      if (scan < len) {
+        result.push_back(';');
+        pos = scan + 1;
+      } else {
+        break;
+      }
+      continue;
+    }
+
+    // Found '=' at eq_pos. Scan the value, honoring ODBC brace escaping
+    // ({...} with '}}' escaping literal '}') and nested JSON braces.
+    std::size_t const val_start = eq_pos + 1;
+    std::size_t val_scan = val_start;
+    while (val_scan < len &&
+           std::isspace(static_cast<unsigned char>(conn_str[val_scan])) != 0) {
+      ++val_scan;
+    }
+
+    if (val_scan < len && conn_str[val_scan] == '{') {
+      int brace_depth = 1;
+      ++val_scan;
+      while (val_scan < len && brace_depth > 0) {
+        if (conn_str[val_scan] == '{') {
+          ++brace_depth;
+        } else if (conn_str[val_scan] == '}') {
+          if (brace_depth == 1 && val_scan + 1 < len &&
+              conn_str[val_scan + 1] == '}') {
+            val_scan += 2;
+            continue;
+          }
+          --brace_depth;
+        }
+        ++val_scan;
+      }
+    }
+
+    while (val_scan < len && conn_str[val_scan] != ';') {
+      ++val_scan;
+    }
+
+    std::string_view const key = conn_str.substr(pos, eq_pos - pos);
+    std::string_view const value =
+        conn_str.substr(val_start, val_scan - val_start);
+    result.append(key);
+    result.push_back('=');
+    result.append(RedactConnectionAttribute(key, value));
+
+    if (val_scan < len) {
+      result.push_back(';');
+      pos = val_scan + 1;
+    } else {
+      break;
+    }
+  }
+
+  return result;
+}
+
 StatusRecordOr<Section> ParseConnectionString(std::string& str) {
-  LOG(INFO) << "ParseConnectionString:: Received connection string: " << str
-            << std::endl;
+  LOG(INFO) << "ParseConnectionString:: Received connection string: "
+            << RedactConnectionString(str);
   Section section;
   std::vector<std::string> splits = Split(str, ";");
   for (std::string& property : splits) {
@@ -809,8 +911,7 @@ StatusRecordOr<Section> ParseConnectionString(std::string& str) {
     }
     std::vector<std::string> property_splits = Split(property, "=", 2);
     if (property_splits.size() < 2) {
-      LOG(ERROR) << "ParseConnectionString:: Invalid Connection String part: "
-                 << property;
+      LOG(ERROR) << "ParseConnectionString:: Invalid connection string part.";
       return StatusRecord{SQLStates::k_HY000(), "Invalid Connection String"};
     }
     std::string field = property_splits[0];
