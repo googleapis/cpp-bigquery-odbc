@@ -572,7 +572,7 @@ TEST(SQLGetDiagRecInternal, TruncationPopulatesNativeErrorAndZeroLengthGuard) {
   EXPECT_EQ(expected.substr(0, 7), reinterpret_cast<char*>(small_buf.data()));
   EXPECT_EQ('\0', small_buf[7]);
   EXPECT_EQ(0x5AU, small_buf[8]);
-  EXPECT_EQ(7, msg_len);
+  EXPECT_EQ(static_cast<SQLSMALLINT>(expected.size()), msg_len);
   EXPECT_EQ(1U, handle.GetDiagnostics().GetStatusRecords().size());
 
   // Zero-length buffer leaves guard bytes untouched and populates native_error.

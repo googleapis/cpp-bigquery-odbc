@@ -184,7 +184,10 @@ TEST(DiagnosticsTest, SQLGetDiagFieldA) {
 #ifdef BQ_DRIVER_INTEGRATION_TESTS
 TEST(DiagnosticsTest, SQLGetDiagFieldWBoundsAndNumericFields) {
   auto conn = std::make_shared<ODBCHandles>();
-  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+  ASSERT_EQ(ConnectWithNullOutputParams(kDefaultConnectionString,
+                                        Utf8ToUtf16(kDefaultConnectionString),
+                                        conn, true),
+            SQL_SUCCESS);
 
   int output = 0;
   auto status = SQLGetInfo(conn->hdbc, 65535, &output, 0, nullptr);

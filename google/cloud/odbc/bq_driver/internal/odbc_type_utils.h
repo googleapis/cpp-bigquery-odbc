@@ -147,7 +147,7 @@ odbc_internal::StatusRecord StringValueToOutputBufferResponse(
   }
   dest[buffer_len - 1] = '\0';
   if (str_len_ptr) {
-    *str_len_ptr = static_cast<U>(buffer_len - 1);
+    *str_len_ptr = clamped_src_len;
   }
   return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_01004(),
                                      "String data, right truncated"};

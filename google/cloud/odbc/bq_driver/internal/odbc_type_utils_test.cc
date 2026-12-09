@@ -88,7 +88,7 @@ TEST(StringValueToOutputBufferResponse,
   EXPECT_EQ("String data, right truncated", status_record.message);
   std::string actual = reinterpret_cast<char*>(dest);
   EXPECT_EQ("samp", actual);
-  EXPECT_EQ(4, str_len);
+  EXPECT_EQ(static_cast<SQLSMALLINT>(expected.size()), str_len);
 }
 
 TEST(StringValueToOutputBufferResponse,
@@ -106,7 +106,7 @@ TEST(StringValueToOutputBufferResponse,
   EXPECT_EQ("String data, right truncated", status_record.message);
   std::string actual = reinterpret_cast<char*>(dest);
   EXPECT_EQ("samp", actual);
-  EXPECT_EQ(4, str_len);
+  EXPECT_EQ(static_cast<SQLSMALLINT>(expected.size()), str_len);
 }
 
 TEST(StringValueToOutputBufferResponse,
@@ -167,7 +167,7 @@ TEST(StringValueToOutputBufferResponse, SingleByteBufferWritesOnlyNul) {
 
   ASSERT_FALSE(status_record.ok());
   EXPECT_EQ(SQLStates::k_01004(), status_record.sql_state);
-  EXPECT_EQ(0, str_len);
+  EXPECT_EQ(static_cast<SQLSMALLINT>(expected.size()), str_len);
   EXPECT_EQ('\0', dest[0]);
   EXPECT_EQ(0xEFU, dest[1]);
 }

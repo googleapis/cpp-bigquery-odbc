@@ -450,7 +450,7 @@ TEST(ConvertFromStringDSValue, ToSqlCCharTruncation) {
   ASSERT_FALSE(status_record.ok());
   std::string returned_val = reinterpret_cast<char*>(data.buf);
   EXPECT_EQ(returned_val, src_val.substr(0, buflen - 1));
-  EXPECT_EQ(result_len, buflen - 1);
+  EXPECT_EQ(result_len, static_cast<SQLLEN>(src_val.size()));
   EXPECT_EQ(SQLStates::k_01004(), status_record.sql_state);
   EXPECT_EQ("String data, right truncated", status_record.message);
 
@@ -2044,7 +2044,7 @@ TEST(ConvertFromArrayDSValue, ToSqlCCharInsufficientbuffer) {
   std::string src_val = R"({"v":[{"v":"121"},{"v":"123"},{"v":"1212"}]})";
   StringToDSValue(src_val, ds_value);
   StatusRecord status_record = ConvertFromArrayDSValue(ds_value, data);
-  EXPECT_EQ(data_len, buf_len - 1);
+  EXPECT_EQ(data_len, static_cast<SQLLEN>(src_val.size()));
   EXPECT_THAT(
       status_record,
       StatusRecIs(SQLStates::k_01004(), StrEq("String data, right truncated")));

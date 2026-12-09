@@ -414,7 +414,7 @@ TEST(InfoValToResponse, SQLGetInfoCharDestbufferlenLtSrclen) {
   std::string actual = reinterpret_cast<char*>(dest);
 
   EXPECT_EQ("samp", actual);
-  EXPECT_EQ(str_len, 4);
+  EXPECT_EQ(str_len, 11);
 }
 
 TEST(InfoValToResponse, SQLGetInfoCharDestbufferlenEqSrclen) {
@@ -433,7 +433,7 @@ TEST(InfoValToResponse, SQLGetInfoCharDestbufferlenEqSrclen) {
   std::string actual = reinterpret_cast<char*>(dest);
 
   EXPECT_EQ("samp", actual);
-  EXPECT_EQ(str_len, 4);
+  EXPECT_EQ(str_len, 5);
 }
 
 TEST(InfoValToResponse, SQLGetInfoCharDestbufferlenzero) {
