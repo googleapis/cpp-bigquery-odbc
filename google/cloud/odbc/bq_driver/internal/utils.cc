@@ -31,6 +31,7 @@
 #include <string>
 #ifdef _WIN32
 #include <cstdlib>
+#include <limits>
 #include <uxtheme.h>                 // Required for SetWindowTheme
 #pragma comment(lib, "UxTheme.lib")  // Link UxTheme.lib
 HINSTANCE g_hDllInstance = NULL;
@@ -930,29 +931,38 @@ odbc_internal::StatusRecordOr<std::string> Utf16ToUtf8(
     return std::string();
   }
 #ifdef _WIN32
+  if (utf_16_str.size() >
+      static_cast<size_t>(std::numeric_limits<int>::max())) {
+    LOG(ERROR) << "Utf16ToUtf8:: Input wstring exceeds maximum length";
+    return StatusRecord{
+        SQLStates::k_HY000(),
+        "Error determining buffer size while converting wstring to string"};
+  }
+  int const in_len = static_cast<int>(utf_16_str.size());
   // https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-widechartomultibyte
-  int utf8Length = WideCharToMultiByte(CP_UTF8, 0, utf_16_str.c_str(), -1, NULL,
-                                       0, NULL, NULL);
-  if (utf8Length == 0) {
+  // Pass an explicit input length so WideCharToMultiByte returns the exact
+  // UTF-8 byte count without an extra trailing NUL, matching the non-Windows
+  // iconv path.
+  int utf8_length = WideCharToMultiByte(CP_UTF8, 0, utf_16_str.data(), in_len,
+                                        nullptr, 0, nullptr, nullptr);
+  if (utf8_length <= 0) {
     LOG(ERROR) << "Utf16ToUtf8:: Error determining buffer size while "
                   "converting wstring to string";
     return StatusRecord{
         SQLStates::k_HY000(),
         "Error determining buffer size while converting wstring to string"};
   }
-  if (sizeof(SQLWCHAR) == 2) {
-    utf8Length = utf8Length * sizeof(SQLWCHAR);
-  }
-  std::string utf8Str(utf8Length, 0);
-  // https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-widechartomultibyte
-  int result = WideCharToMultiByte(CP_UTF8, 0, utf_16_str.c_str(), -1,
-                                   &utf8Str[0], utf8Length, NULL, NULL);
-  if (result == 0) {
+  std::string utf8_str(static_cast<size_t>(utf8_length), '\0');
+  int result =
+      WideCharToMultiByte(CP_UTF8, 0, utf_16_str.data(), in_len,
+                          utf8_str.data(), utf8_length, nullptr, nullptr);
+  if (result <= 0) {
     LOG(ERROR) << "Utf16ToUtf8:: Error while converting wstring to string";
     return StatusRecord{SQLStates::k_HY000(),
                         "Error while converting wstring to string"};
   }
-  return utf8Str;
+  utf8_str.resize(static_cast<size_t>(result));
+  return utf8_str;
 #else
   iconv_t cd = iconv_open("UTF-8", kFromCode.c_str());
   int errorno = -1;

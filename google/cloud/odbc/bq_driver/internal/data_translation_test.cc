@@ -509,6 +509,100 @@ TEST(ConvertFromStringDSValue, ToSqlCUshort) {
                                            SQL_C_USHORT, SQLStates::k_22003(),
                                            "Numeric value out of range");
 }
+
+TEST(ConvertFromStringDSValue, ToSqlCBinaryNonNumericAndExactFit) {
+  DSValue ds_value;
+  std::string const src_val = "hello_non_numeric";
+  StringToDSValue(src_val, ds_value);
+
+  // Larger buffer: succeeds with no trailing NUL written beyond src_val.size()
+  {
+    SQLLEN const buflen = 30;
+    std::vector<char> buf(buflen + 4, '\xAA');
+    SQLLEN res_len = -1;
+    DataBuffer data{SQL_C_BINARY, buf.data(), buflen, &res_len};
+    StatusRecord status = ConvertFromStringDSValue(ds_value, data);
+    ASSERT_TRUE(status.ok());
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(src_val.size()));
+    EXPECT_EQ(std::string(buf.data(), src_val.size()), src_val);
+    EXPECT_EQ(buf[src_val.size()], '\xAA');
+    for (SQLLEN i = buflen; i < static_cast<SQLLEN>(buf.size()); ++i) {
+      EXPECT_EQ(buf[i], '\xAA');
+    }
+  }
+
+  // Exact fit: buflen == src_val.size(), no trailing NUL, guard bytes intact
+  {
+    auto const buflen = static_cast<SQLLEN>(src_val.size());
+    std::vector<char> buf(buflen + 4, '\xBB');
+    SQLLEN res_len = -1;
+    DataBuffer data{SQL_C_BINARY, buf.data(), buflen, &res_len};
+    StatusRecord status = ConvertFromStringDSValue(ds_value, data);
+    ASSERT_TRUE(status.ok());
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(src_val.size()));
+    EXPECT_EQ(std::string(buf.data(), buflen), src_val);
+    for (SQLLEN i = buflen; i < static_cast<SQLLEN>(buf.size()); ++i) {
+      EXPECT_EQ(buf[i], '\xBB');
+    }
+  }
+}
+
+TEST(ConvertFromStringDSValue, ToSqlCBinaryTruncationAndInvalidBuffers) {
+  DSValue ds_value;
+  std::string const src_val = "hello_non_numeric";
+  StringToDSValue(src_val, ds_value);
+
+  // Truncation: copies buflen bytes, returns 01004, guard bytes untouched
+  {
+    SQLLEN const buflen = 5;
+    std::vector<char> buf(buflen + 4, '\xCC');
+    SQLLEN res_len = -1;
+    DataBuffer data{SQL_C_BINARY, buf.data(), buflen, &res_len};
+    StatusRecord status = ConvertFromStringDSValue(ds_value, data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
+                                    StrEq("Binary data, right truncated")));
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(src_val.size()));
+    EXPECT_EQ(std::string(buf.data(), buflen), src_val.substr(0, buflen));
+    for (SQLLEN i = buflen; i < static_cast<SQLLEN>(buf.size()); ++i) {
+      EXPECT_EQ(buf[i], '\xCC');
+    }
+  }
+
+  // Zero buflen: returns 01004, sentinel untouched
+  {
+    std::vector<char> buf(4, '\xDD');
+    SQLLEN res_len = -1;
+    DataBuffer data{SQL_C_BINARY, buf.data(), 0, &res_len};
+    StatusRecord status = ConvertFromStringDSValue(ds_value, data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
+                                    StrEq("Binary data, right truncated")));
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(src_val.size()));
+    for (char c : buf) {
+      EXPECT_EQ(c, '\xDD');
+    }
+  }
+
+  // Negative buflen: returns HY090
+  {
+    char buf[8] = {'\xEE'};
+    SQLLEN res_len = 99;
+    DataBuffer data{SQL_C_BINARY, buf, -1, &res_len};
+    StatusRecord status = ConvertFromStringDSValue(ds_value, data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_HY090(),
+                                    StrEq("Buffer length is negative")));
+    EXPECT_EQ(res_len, 99);
+  }
+
+  // Null buffer: returns HY090
+  {
+    SQLLEN res_len = 99;
+    DataBuffer data{SQL_C_BINARY, nullptr, 8, &res_len};
+    StatusRecord status = ConvertFromStringDSValue(ds_value, data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_HY090(),
+                                    StrEq("Destination buffer is null")));
+    EXPECT_EQ(res_len, 99);
+  }
+}
 TEST(ConvertFromDateDSValue, UnsupportedConversion) {
   SQL_DATE_STRUCT date;
   date.year = 2020;
@@ -1472,12 +1566,82 @@ TEST(ConvertFromIntervalDSValue, DataTruncatedChar) {
   DSValue src_dsval;
   std::string interval_str = FormatIntervalToString(interval);
   StringToDSValue(interval_str, src_dsval);
-  char dest_buf[20];  // Smaller buffer than required for the string
+  char dest_buf[8];  // Smaller buffer than required for the 11-char string
+  SQLLEN res_len = 0;
 
-  DataBuffer dest_data{SQL_C_CHAR, dest_buf, sizeof(dest_buf)};
+  DataBuffer dest_data{SQL_C_CHAR, dest_buf, sizeof(dest_buf), &res_len};
   auto status = ConvertFromIntervalDSValue(src_dsval, dest_data);
   EXPECT_THAT(status,
               StatusRecIs(SQLStates::k_01004(), StrEq("Data truncated")));
+  EXPECT_STREQ(dest_buf, "4-2 0 0");
+  EXPECT_EQ(res_len, 11);
+}
+
+TEST(ConvertFromIntervalDSValue, CharBoundaryAndGuardBytes11Char) {
+  DSValue src_dsval;
+  std::string const interval_str = "4-2 0 0:0:0";  // 11 chars, 6 digits
+  ASSERT_EQ(interval_str.size(), 11U);
+  StringToDSValue(interval_str, src_dsval);
+
+  for (SQLLEN buflen : {1, 6, 11, 12}) {
+    std::vector<char> buf(static_cast<size_t>(buflen) + 8, '\xAA');
+    SQLLEN res_len = -1;
+    DataBuffer dest_data{SQL_C_CHAR, buf.data(), buflen, &res_len};
+    auto status = ConvertFromIntervalDSValue(src_dsval, dest_data);
+
+    if (buflen <= 6) {
+      EXPECT_THAT(status, StatusRecIs(SQLStates::k_22003(),
+                                      StrEq("Buffer length is insufficient")));
+      EXPECT_EQ(buf[0], '\0');
+    } else if (buflen <= 11) {
+      EXPECT_THAT(status,
+                  StatusRecIs(SQLStates::k_01004(), StrEq("Data truncated")));
+      EXPECT_STREQ(buf.data(), interval_str.substr(0, buflen - 1).c_str());
+      EXPECT_EQ(res_len, 11);
+    } else {
+      EXPECT_TRUE(status.ok());
+      EXPECT_STREQ(buf.data(), interval_str.c_str());
+      EXPECT_EQ(res_len, 11);
+    }
+    for (auto i = static_cast<size_t>(buflen); i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], '\xAA')
+          << "Overrun at buflen=" << buflen << " idx=" << i;
+    }
+  }
+}
+
+TEST(ConvertFromIntervalDSValue, CharBoundaryAndGuardBytes35Char) {
+  DSValue src_dsval;
+  // 35 chars total, 27 digits
+  std::string const interval_str = "0-0  -1234567890 12:34:56.123456789";
+  ASSERT_EQ(interval_str.size(), 35U);
+  StringToDSValue(interval_str, src_dsval);
+
+  for (SQLLEN buflen : {1, 27, 28, 32, 35, 36}) {
+    std::vector<char> buf(static_cast<size_t>(buflen) + 8, '\xBB');
+    SQLLEN res_len = -1;
+    DataBuffer dest_data{SQL_C_CHAR, buf.data(), buflen, &res_len};
+    auto status = ConvertFromIntervalDSValue(src_dsval, dest_data);
+
+    if (buflen <= 27) {
+      EXPECT_THAT(status, StatusRecIs(SQLStates::k_22003(),
+                                      StrEq("Buffer length is insufficient")));
+      EXPECT_EQ(buf[0], '\0');
+    } else if (buflen <= 35) {
+      EXPECT_THAT(status,
+                  StatusRecIs(SQLStates::k_01004(), StrEq("Data truncated")));
+      EXPECT_STREQ(buf.data(), interval_str.substr(0, buflen - 1).c_str());
+      EXPECT_EQ(res_len, 35);
+    } else {
+      EXPECT_TRUE(status.ok());
+      EXPECT_STREQ(buf.data(), interval_str.c_str());
+      EXPECT_EQ(res_len, 35);
+    }
+    for (auto i = static_cast<size_t>(buflen); i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], '\xBB')
+          << "Overrun at buflen=" << buflen << " idx=" << i;
+    }
+  }
 }
 
 TEST(ConvertFromBooleanDSValue, UnsupportedConversion) {
@@ -1517,11 +1681,13 @@ TEST(ConvertFromBooleanDSValue, caseSensitive) {
 TEST(ConvertFromBooleanDSValue, convertToWChar) {
   DSValue src_dsval;
   BooleanToDSValue(false, src_dsval);
-  wchar_t dest_buf[10];
+  SQLWCHAR dest_buf[10] = {0};
   DataBuffer dest_data = {SQL_C_WCHAR, dest_buf, sizeof(dest_buf)};
   auto status = ConvertFromBooleanDSValue(src_dsval, dest_data);
-  EXPECT_EQ(std::wstring(dest_buf), L"false");
   ASSERT_TRUE(status.ok());
+  auto returned_val = BqConvertSQLWCHARToString(dest_buf, SQL_NTS);
+  ASSERT_TRUE(returned_val.Ok());
+  EXPECT_EQ(*returned_val, "false");
 }
 
 TEST(ConvertFromBooleanDSValue, convertToBinary) {
@@ -1592,6 +1758,108 @@ TEST(ConvertFromBooleanDSValue, InsufficientBufferForChar) {
   EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
                                   StrEq("String data, right truncated")));
   EXPECT_EQ(dest_buf[0], '\0');
+}
+
+TEST(ConvertFromBooleanDSValue, CharZeroAndExactLength) {
+  DSValue src_dsval;
+  BooleanToDSValue(true, src_dsval);  // "true" (4 chars)
+
+  // buflen == 0 -> 01004, sentinel untouched
+  {
+    std::vector<char> buf(4, '\xAA');
+    SQLLEN res_len = -1;
+    DataBuffer dest_data = {SQL_C_CHAR, buf.data(), 0, &res_len};
+    auto status = ConvertFromBooleanDSValue(src_dsval, dest_data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
+                                    StrEq("String data, right truncated")));
+    EXPECT_EQ(res_len, 4);
+    for (char c : buf) {
+      EXPECT_EQ(c, '\xAA');
+    }
+  }
+
+  // buflen == 4 (exact src length, no room for NUL) -> truncates to "tru"
+  {
+    std::vector<char> buf(4 + 4, '\xAA');
+    SQLLEN res_len = -1;
+    DataBuffer dest_data = {SQL_C_CHAR, buf.data(), 4, &res_len};
+    auto status = ConvertFromBooleanDSValue(src_dsval, dest_data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
+                                    StrEq("String data, right truncated")));
+    EXPECT_STREQ(buf.data(), "tru");
+    EXPECT_EQ(res_len, 4);
+    for (size_t i = 4; i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], '\xAA');
+    }
+  }
+
+  // buflen == 5 (exact fit including NUL) -> succeeds with "true"
+  {
+    std::vector<char> buf(5 + 4, '\xAA');
+    SQLLEN res_len = -1;
+    DataBuffer dest_data = {SQL_C_CHAR, buf.data(), 5, &res_len};
+    auto status = ConvertFromBooleanDSValue(src_dsval, dest_data);
+    EXPECT_TRUE(status.ok());
+    EXPECT_STREQ(buf.data(), "true");
+    EXPECT_EQ(res_len, 4);
+    for (size_t i = 5; i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], '\xAA');
+    }
+  }
+}
+
+TEST(ConvertFromBooleanDSValue, WCharZeroSubWcharAndTruncation) {
+  DSValue src_dsval;
+  BooleanToDSValue(false, src_dsval);  // "false" (5 chars)
+  size_t const wire_sz = WireWcharSize();
+
+  // buflen == 0 -> 01004, sentinel untouched
+  {
+    std::vector<uint8_t> buf(8, 0xCC);
+    SQLLEN res_len = -1;
+    DataBuffer dest_data = {SQL_C_WCHAR, buf.data(), 0, &res_len};
+    auto status = ConvertFromBooleanDSValue(src_dsval, dest_data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
+                                    StrEq("String data, right truncated")));
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(5 * wire_sz));
+    for (uint8_t b : buf) {
+      EXPECT_EQ(b, 0xCC);
+    }
+  }
+
+  // Sub-wchar buflen -> 01004, sentinel untouched
+  if (wire_sz > 1) {
+    std::vector<uint8_t> buf(8, 0xCC);
+    SQLLEN res_len = -1;
+    DataBuffer dest_data = {SQL_C_WCHAR, buf.data(),
+                            static_cast<SQLLEN>(wire_sz - 1), &res_len};
+    auto status = ConvertFromBooleanDSValue(src_dsval, dest_data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
+                                    StrEq("String data, right truncated")));
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(5 * wire_sz));
+    for (uint8_t b : buf) {
+      EXPECT_EQ(b, 0xCC);
+    }
+  }
+
+  // Truncation: 3 code units -> "fa" + NUL, guard bytes untouched
+  {
+    auto const buflen = static_cast<SQLLEN>(3 * wire_sz);
+    std::vector<uint8_t> buf(static_cast<size_t>(buflen) + 8, 0xCC);
+    SQLLEN res_len = -1;
+    DataBuffer dest_data = {SQL_C_WCHAR, buf.data(), buflen, &res_len};
+    auto status = ConvertFromBooleanDSValue(src_dsval, dest_data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
+                                    StrEq("String data, right truncated")));
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(5 * wire_sz));
+    auto converted = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(buf.data()), SQL_NTS);
+    ASSERT_TRUE(converted.Ok());
+    EXPECT_EQ(*converted, "fa");
+    for (auto i = static_cast<size_t>(buflen); i < buf.size(); ++i) {
+      EXPECT_EQ(buf[i], 0xCC);
+    }
+  }
 }
 
 TEST(ConvertFromGeographyDSValue, InsufficientBufferForWChar) {
@@ -1824,18 +2092,78 @@ TEST(ConvertFromArrayDSValue, ToSqlCBinarySuccess) {
 }
 
 TEST(ConvertFromArrayDSValue, ToSqlCBinaryInsufficientbuffer) {
-  char buf[10];
-  SQLLEN data_len;
   SQLLEN buf_len = 10;
-  DataBuffer data = {SQL_C_BINARY, buf, buf_len, &data_len};
+  std::vector<char> buf(buf_len + 4, '\xAB');
+  SQLLEN data_len = 0;
+  DataBuffer data = {SQL_C_BINARY, buf.data(), buf_len, &data_len};
   DSValue ds_value;
   std::string src_val = R"({"v":[{"v":"121"},{"v":"123"},{"v":"1212"}]})";
   StringToDSValue(src_val, ds_value);
   StatusRecord status_record = ConvertFromArrayDSValue(ds_value, data);
-  EXPECT_EQ(data_len, buf_len - 1);
+  EXPECT_EQ(data_len, static_cast<SQLLEN>(src_val.length()));
   EXPECT_THAT(
       status_record,
       StatusRecIs(SQLStates::k_01004(), StrEq("Binary data, right truncated")));
+  EXPECT_EQ(std::string(buf.data(), buf_len), src_val.substr(0, buf_len));
+  for (SQLLEN i = buf_len; i < static_cast<SQLLEN>(buf.size()); ++i) {
+    EXPECT_EQ(buf[i], '\xAB');
+  }
+}
+
+TEST(ConvertFromArrayDSValue, ToSqlCBinaryExactFitZeroNegativeAndNull) {
+  DSValue ds_value;
+  std::string const src_val = R"({"v":[{"v":"121"}]})";
+  StringToDSValue(src_val, ds_value);
+
+  // Exact fit: no NUL written, guard bytes untouched
+  {
+    auto const buflen = static_cast<SQLLEN>(src_val.size());
+    std::vector<char> buf(buflen + 4, '\xDE');
+    SQLLEN data_len = -1;
+    DataBuffer data = {SQL_C_BINARY, buf.data(), buflen, &data_len};
+    StatusRecord status = ConvertFromArrayDSValue(ds_value, data);
+    ASSERT_TRUE(status.ok());
+    EXPECT_EQ(data_len, buflen);
+    EXPECT_EQ(std::string(buf.data(), buflen), src_val);
+    for (SQLLEN i = buflen; i < static_cast<SQLLEN>(buf.size()); ++i) {
+      EXPECT_EQ(buf[i], '\xDE');
+    }
+  }
+
+  // Zero buflen: returns 01004, sentinel untouched
+  {
+    std::vector<char> buf(4, '\xDE');
+    SQLLEN data_len = -1;
+    DataBuffer data = {SQL_C_BINARY, buf.data(), 0, &data_len};
+    StatusRecord status = ConvertFromArrayDSValue(ds_value, data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
+                                    StrEq("Binary data, right truncated")));
+    EXPECT_EQ(data_len, static_cast<SQLLEN>(src_val.size()));
+    for (char c : buf) {
+      EXPECT_EQ(c, '\xDE');
+    }
+  }
+
+  // Negative buflen: returns HY090
+  {
+    char buf[8] = {'\xDE'};
+    SQLLEN data_len = 99;
+    DataBuffer data = {SQL_C_BINARY, buf, -1, &data_len};
+    StatusRecord status = ConvertFromArrayDSValue(ds_value, data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_HY090(),
+                                    StrEq("Buffer length is negative")));
+    EXPECT_EQ(data_len, 99);
+  }
+
+  // Null buffer: returns HY090
+  {
+    SQLLEN data_len = 99;
+    DataBuffer data = {SQL_C_BINARY, nullptr, 8, &data_len};
+    StatusRecord status = ConvertFromArrayDSValue(ds_value, data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_HY090(),
+                                    StrEq("Destination buffer is null")));
+    EXPECT_EQ(data_len, 99);
+  }
 }
 
 TEST(ConvertFromRangeDSValueTest, ValidDateRangeConversionToSQLCChar) {
@@ -2123,8 +2451,8 @@ void FuzzConvertFromString(std::string const& input_str, SQLSMALLINT dest_type,
 }
 FUZZ_TEST(DataTranslationFuzz, FuzzConvertFromString)
     .WithDomains(Arbitrary<std::string>(),
-                 fuzztest::ElementOf({SQL_C_CHAR, SQL_C_WCHAR, SQL_C_DOUBLE,
-                                      SQL_C_LONG, SQL_C_TYPE_DATE,
+                 fuzztest::ElementOf({SQL_C_CHAR, SQL_C_WCHAR, SQL_C_BINARY,
+                                      SQL_C_DOUBLE, SQL_C_LONG, SQL_C_TYPE_DATE,
                                       SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP,
                                       SQL_C_NUMERIC}),
                  Arbitrary<int>());
