@@ -300,8 +300,8 @@ odbc_internal::StatusRecord ValidateColumnParameters(
   }
   // Validate SQLColumns specific parameters.
 
-  if (catalog_name != nullptr &&
-      IsSearchPatternArgument(reinterpret_cast<char const*>(catalog_name))) {
+  if (catalog_name != nullptr && IsSearchPatternArgument(SqlCharToString(
+                                     catalog_name, catalog_name_len))) {
     LOG(ERROR) << "ValidateColumnParameters:: Catalog name cannot be a search "
                   "pattern.";
     return StatusRecord{SQLStates::k_HY090(),

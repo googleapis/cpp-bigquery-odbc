@@ -18,6 +18,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/internal/sql_state_constants.h"
@@ -34,7 +35,9 @@ using google::cloud::odbc_bq_driver_internal::DescriptorRecord;
 using google::cloud::odbc_bq_driver_internal::DescriptorType;
 using google::cloud::odbc_bq_driver_internal::HeaderRecord;
 using google::cloud::odbc_bq_driver_internal::IntValueToOutputBufferResponse;
+using google::cloud::odbc_bq_driver_internal::IsValidStringLength;
 using google::cloud::odbc_bq_driver_internal::LogAndReturnCode;
+using google::cloud::odbc_bq_driver_internal::SqlCharToString;
 using google::cloud::odbc_bq_driver_internal::StmtStates;
 using google::cloud::odbc_bq_driver_internal::StringValueToOutputBufferResponse;
 using google::cloud::odbc_internal::SQLStates;
@@ -164,22 +167,23 @@ StatusRecord SetCount(DescriptorHandle* handle, std::size_t desc_int_value) {
 
 StatusRecord SetName(DescriptorRecord& descriptor_record, SQLPOINTER desc_value,
                      SQLINTEGER buffer_len) {
+  if (!IsValidStringLength(buffer_len)) {
+    LOG(ERROR) << "SetName:: Invalid buffer length";
+    return StatusRecord{SQLStates::k_HY090(), "Invalid buffer length"};
+  }
   if (buffer_len > SQL_MAX_IDENTIFIER_LEN) {
     LOG(ERROR) << "SetName:: String data, right truncated";
     return StatusRecord{SQLStates::k_22001(), "String data, right truncated"};
   }
-  if (buffer_len < 0 && buffer_len != SQL_NTS) {
-    LOG(ERROR) << "SetName:: Invalid buffer length";
-    return StatusRecord{SQLStates::k_HY090(), "Invalid buffer length"};
-  }
   if (desc_value) {
-    auto const* name_str = reinterpret_cast<char const*>(desc_value);
-    if (buffer_len == SQL_NTS &&
-        std::strlen(name_str) > static_cast<size_t>(SQL_MAX_IDENTIFIER_LEN)) {
+    std::string name_str = SqlCharToString(
+        reinterpret_cast<SQLCHAR const*>(desc_value), buffer_len);
+    if (name_str.size() > static_cast<size_t>(SQL_MAX_IDENTIFIER_LEN)) {
       LOG(ERROR) << "SetName:: String data, right truncated";
       return StatusRecord{SQLStates::k_22001(), "String data, right truncated"};
     }
-    descriptor_record.SetName(name_str, buffer_len);
+    descriptor_record.SetName(name_str,
+                              static_cast<SQLINTEGER>(name_str.size()));
   } else {
     // nullptr equals to empty string
     descriptor_record.SetName("", 0);
