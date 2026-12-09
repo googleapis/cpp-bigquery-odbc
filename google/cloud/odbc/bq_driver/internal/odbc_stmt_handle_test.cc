@@ -18,6 +18,10 @@
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/status_utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
+#if (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
+#include "google/cloud/mocks/mock_stream_range.h"
+#include <arrow/type.h>
+#endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 #include <gtest/gtest.h>
 
 namespace google::cloud::odbc_bq_driver_internal {
@@ -387,6 +391,87 @@ TEST(CloseCursor, CloseCursorAftersqlexecdirect) {
   EXPECT_EQ(StmtStates::kStatementNotPrepared, handle.GetStmtState());
   EXPECT_FALSE(handle.IsCursorOpen());
 }
+
+#if (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
+TEST(CloseCursor, ClearsHtapiReadStream) {
+  using ::google::cloud::bigquery::storage::v1::ReadRowsResponse;
+
+  StatementHandle handle =
+      CreateStmtHandleWithState(StmtStates::kStatementExecutedWithRs);
+  auto schema = arrow::schema({arrow::field("col1", arrow::int64())});
+  handle.SetArrowSchema(schema);
+  handle.SetReadRowsStream(
+      google::cloud::mocks::MakeStreamRange<ReadRowsResponse>(
+          {ReadRowsResponse{}}));
+  handle.SetReadRowsIterator(handle.GetReadRowsStream()->begin());
+  ASSERT_TRUE(handle.WasHtapiEnabled());
+  ASSERT_TRUE(handle.GetReadRowsIterator().has_value());
+
+  handle.CloseCursor();
+
+  EXPECT_FALSE(handle.WasHtapiEnabled());
+  EXPECT_FALSE(handle.GetReadRowsIterator().has_value());
+  EXPECT_EQ(handle.GetArrowSchema(), nullptr);
+}
+
+TEST(SetResultSet, KeepsHtapiReadStreamForArrowResultSet) {
+  using ::google::cloud::bigquery::storage::v1::ReadRowsResponse;
+
+  StatementHandle handle = CreateStatementHandle();
+  auto schema = arrow::schema({arrow::field("col1", arrow::int64())});
+  handle.SetReadRowsStream(
+      google::cloud::mocks::MakeStreamRange<ReadRowsResponse>(
+          {ReadRowsResponse{}}));
+  handle.SetReadRowsIterator(handle.GetReadRowsStream()->begin());
+
+  ResultSet arrow_rs;
+  arrow_rs.arrow_schema = schema;
+  handle.SetResultSet(arrow_rs);
+
+  EXPECT_TRUE(handle.WasHtapiEnabled());
+  EXPECT_TRUE(handle.GetReadRowsIterator().has_value());
+  EXPECT_EQ(handle.GetArrowSchema(), schema);
+}
+
+TEST(SetResultSet, ClearsHtapiReadStreamForNonArrowResultSet) {
+  using ::google::cloud::bigquery::storage::v1::ReadRowsResponse;
+
+  StatementHandle handle = CreateStatementHandle();
+  auto schema = arrow::schema({arrow::field("col1", arrow::int64())});
+  handle.SetArrowSchema(schema);
+  handle.SetReadRowsStream(
+      google::cloud::mocks::MakeStreamRange<ReadRowsResponse>(
+          {ReadRowsResponse{}}));
+  handle.SetReadRowsIterator(handle.GetReadRowsStream()->begin());
+  ASSERT_TRUE(handle.WasHtapiEnabled());
+  ASSERT_TRUE(handle.GetReadRowsIterator().has_value());
+
+  ResultSet non_arrow_rs;
+  handle.SetResultSet(non_arrow_rs);
+
+  EXPECT_FALSE(handle.WasHtapiEnabled());
+  EXPECT_FALSE(handle.GetReadRowsIterator().has_value());
+  EXPECT_EQ(handle.GetArrowSchema(), nullptr);
+}
+
+TEST(SetReadRowsStream, ResetsReadRowsIterator) {
+  using ::google::cloud::bigquery::storage::v1::ReadRowsResponse;
+
+  StatementHandle handle = CreateStatementHandle();
+  handle.SetReadRowsStream(
+      google::cloud::mocks::MakeStreamRange<ReadRowsResponse>(
+          {ReadRowsResponse{}}));
+  handle.SetReadRowsIterator(handle.GetReadRowsStream()->begin());
+  ASSERT_TRUE(handle.GetReadRowsIterator().has_value());
+
+  handle.SetReadRowsStream(
+      google::cloud::mocks::MakeStreamRange<ReadRowsResponse>(
+          {ReadRowsResponse{}}));
+
+  EXPECT_TRUE(handle.WasHtapiEnabled());
+  EXPECT_FALSE(handle.GetReadRowsIterator().has_value());
+}
+#endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 
 TEST(CancelOperation, Default) {
   StatementHandle handle;
