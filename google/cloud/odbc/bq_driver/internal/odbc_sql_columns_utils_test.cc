@@ -18,6 +18,7 @@
 #include "google/cloud/odbc/testing/bq_driver_utils/utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -597,6 +598,28 @@ TEST(ValidateColumnParameters,
   EXPECT_EQ(SQLStates::k_HY090(), status.sql_state);
   EXPECT_THAT(status.message,
               HasSubstr("Catalog name cannot be a search pattern"));
+}
+
+TEST(ValidateColumnParameters, SearchPatternCheckHonorsExplicitCatalogLength) {
+  // Wildcard '%' sits past catalog_name_len and must not be read.
+  std::vector<SQLCHAR> catalog = {'p', 'r', 'o', 'j', 'e', 'c', 't', '%'};
+  StatusRecord ok_status = ValidateColumnParameters(
+      catalog.data(), 7, CastToSQLCHAR("dataset"), 7, CastToSQLCHAR("table"), 5,
+      CastToSQLCHAR("column"), 6, SQL_FALSE);
+  EXPECT_TRUE(ok_status.ok());
+
+  // When catalog_name_len includes the '%', validation rejects it with HY090.
+  StatusRecord bad_status = ValidateColumnParameters(
+      catalog.data(), 8, CastToSQLCHAR("dataset"), 7, CastToSQLCHAR("table"), 5,
+      CastToSQLCHAR("column"), 6, SQL_FALSE);
+  EXPECT_EQ(SQLStates::k_HY090(), bad_status.sql_state);
+
+  // Length 0 does not inspect the buffer even if it starts with '%'.
+  std::vector<SQLCHAR> wildcard = {'%'};
+  StatusRecord zero_len_status = ValidateColumnParameters(
+      wildcard.data(), 0, CastToSQLCHAR("dataset"), 7, CastToSQLCHAR("table"),
+      5, CastToSQLCHAR("column"), 6, SQL_FALSE);
+  EXPECT_TRUE(zero_len_status.ok());
 }
 
 TEST(GetTypeDescription, TypeDescriptionDiffThanTypeInteger) {

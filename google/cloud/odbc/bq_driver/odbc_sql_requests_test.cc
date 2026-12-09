@@ -759,6 +759,39 @@ TEST(SQLSetCursorNameInternal, SetCursorName) {
   EXPECT_EQ(cursor_name, stmt_handle.GetCursorName());
 }
 
+TEST(SQLSetCursorNameInternal, HonorsExplicitLengthAndValidatesBeforeReading) {
+  StatementHandle stmt_handle = CreateStatementHandle();
+
+  // Non-NUL-terminated buffer with explicit length slices cleanly and does not
+  // read trailing bytes.
+  std::vector<SQLCHAR> slice = {'m', 'y', '_', 'c', 'u', 'r',
+                                'S', 'E', 'C', 'R', 'E', 'T'};
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLSetCursorNameInternal(&stmt_handle, slice.data(), 6));
+  EXPECT_EQ("my_cur", stmt_handle.GetCursorName());
+
+  SQLCHAR out_buf[32] = {0};
+  SQLSMALLINT out_len = 0;
+  ASSERT_EQ(SQL_SUCCESS, SQLGetCursorNameInternal(&stmt_handle, out_buf,
+                                                  sizeof(out_buf), &out_len));
+  EXPECT_STREQ("my_cur", reinterpret_cast<char const*>(out_buf));
+  EXPECT_EQ(6, out_len);
+
+  // Embedded NUL stops within name_len.
+  SQLCHAR const embedded[] = {'c', 'u', 'r', '\0', 'x', 'y'};
+  ASSERT_EQ(SQL_SUCCESS, SQLSetCursorNameInternal(&stmt_handle, embedded, 6));
+  EXPECT_EQ("cur", stmt_handle.GetCursorName());
+
+  // Negative length is rejected with HY090 even when buffer begins with
+  // "SQLCUR" (length validation must run before reading the buffer).
+  std::vector<SQLCHAR> reserved_prefix = {'S', 'Q', 'L', 'C', 'U', 'R'};
+  EXPECT_EQ(SQL_ERROR,
+            SQLSetCursorNameInternal(&stmt_handle, reserved_prefix.data(), -2));
+  ASSERT_FALSE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY090(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
 TEST(SQLGetCursorNameInternal, FailNullhandle) {
   SQLRETURN status = SQLGetCursorNameInternal(nullptr, nullptr, 0, nullptr);
 

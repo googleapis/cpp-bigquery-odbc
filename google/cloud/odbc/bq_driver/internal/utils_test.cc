@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <thread>
 
@@ -488,6 +489,166 @@ TEST(BqConvertSQLWCHARToString, SuccessEmptystring) {
 
   EXPECT_STREQ("", result_str->c_str());
 }
+
+TEST(IsValidStringLength, AcceptsNonNegativeAndSqlNtsRejectsOtherNegatives) {
+  EXPECT_TRUE(IsValidStringLength(0));
+  EXPECT_TRUE(IsValidStringLength(1));
+  EXPECT_TRUE(IsValidStringLength(1024));
+  EXPECT_TRUE(IsValidStringLength(SQL_NTS));
+
+  EXPECT_FALSE(IsValidStringLength(-1));
+  EXPECT_FALSE(IsValidStringLength(-2));
+  EXPECT_FALSE(IsValidStringLength(-4));
+  EXPECT_FALSE(IsValidStringLength(std::numeric_limits<SQLINTEGER>::min()));
+}
+
+TEST(SqlCharToString, NullPointerReturnsDefault) {
+  EXPECT_EQ(SqlCharToString(nullptr, 0), "");
+  EXPECT_EQ(SqlCharToString(nullptr, SQL_NTS), "");
+  EXPECT_EQ(SqlCharToString(nullptr, 10, "%"), "%");
+  EXPECT_EQ(SqlCharToString(nullptr, 0, "%"), "%");
+}
+
+TEST(SqlCharToString, HonorsExplicitLengthWithoutNulTerminator) {
+  std::vector<SQLCHAR> non_nul = {'m', 'y', '_', 't', 'b'};
+  EXPECT_EQ(SqlCharToString(non_nul.data(), 5), "my_tb");
+  EXPECT_EQ(SqlCharToString(non_nul.data(), 2), "my");
+}
+
+TEST(SqlCharToString, StopsAtEmbeddedNul) {
+  SQLCHAR const buf[] = {'a', 'b', '\0', 'c', 'd'};
+  EXPECT_EQ(SqlCharToString(buf, 5), "ab");
+  SQLCHAR const leading_nul[] = {'\0', 'x', 'y'};
+  EXPECT_EQ(SqlCharToString(leading_nul, 3), "");
+}
+
+TEST(SqlCharToString, ZeroAndInvalidNegativeLengthsReturnEmpty) {
+  std::vector<SQLCHAR> non_nul = {'x', 'y', 'z'};
+  EXPECT_EQ(SqlCharToString(non_nul.data(), 0, "%"), "");
+  EXPECT_EQ(SqlCharToString(non_nul.data(), -5, "%"), "");
+}
+
+TEST(SqlCharToString, SqlNtsReadsUntilTerminator) {
+  SQLCHAR const buf[] = "hello";
+  EXPECT_EQ(SqlCharToString(buf, SQL_NTS), "hello");
+  SQLCHAR const empty[] = "";
+  EXPECT_EQ(SqlCharToString(empty, SQL_NTS, "%"), "");
+}
+
+TEST(BqConvertSQLWCHARToString, RejectsInvalidNegativeLengthsWithHy090) {
+  std::vector<SQLWCHAR> buf = {'a', 'b', 'c'};
+  for (SQLINTEGER bad_len :
+       {-1, -2, -5, std::numeric_limits<SQLINTEGER>::min()}) {
+    auto res = BqConvertSQLWCHARToString(buf.data(), bad_len);
+    ASSERT_FALSE(res.Ok()) << "bad_len=" << bad_len;
+    EXPECT_EQ(res.GetStatusRecord().sql_state, SQLStates::k_HY090());
+  }
+}
+
+TEST(BqConvertSQLWCHARToString, ZeroLengthReturnsEmptyWithoutReadingBuffer) {
+  std::vector<SQLWCHAR> non_nul = {'a', 'b', 'c'};
+  auto res = BqConvertSQLWCHARToString(non_nul.data(), 0);
+  ASSERT_STATUS_RECORD_OK(res);
+  EXPECT_EQ(*res, "");
+}
+
+TEST(BqConvertSQLWCHARToString, HonorsExplicitLengthAndEmbeddedNul) {
+  std::vector<SQLWCHAR> non_nul = {'t', 'a', 'b', 'l', 'e', 'X', 'Y'};
+  auto sliced = BqConvertSQLWCHARToString(non_nul.data(), 5);
+  ASSERT_STATUS_RECORD_OK(sliced);
+  EXPECT_EQ(*sliced, "table");
+
+  std::vector<SQLWCHAR> with_nul = {'a', 'b', 0, 'c', 'd'};
+  auto stopped = BqConvertSQLWCHARToString(with_nul.data(), 5);
+  ASSERT_STATUS_RECORD_OK(stopped);
+  EXPECT_EQ(*stopped, "ab");
+}
+
+#ifndef _WIN32
+TEST(BqConvertSQLWCHARToString, HonorsLengthsAcrossWireEncodings) {
+  struct EncodingGuard {
+    ~EncodingGuard() { SetWcharEncodingFromConfig(""); }
+  } guard;
+
+  // UTF-32LE
+  SetWcharEncodingFromConfig("UTF-32LE");
+  {
+    std::vector<uint32_t> slice = {'a', 'b', 'c', 0x00E9, 'X'};
+    auto res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(slice.data()), 4);
+    ASSERT_STATUS_RECORD_OK(res);
+    EXPECT_EQ(*res, "abc\xC3\xA9");
+
+    auto zero_res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(slice.data()), 0);
+    ASSERT_STATUS_RECORD_OK(zero_res);
+    EXPECT_EQ(*zero_res, "");
+
+    auto neg_res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(slice.data()), -5);
+    ASSERT_FALSE(neg_res.Ok());
+    EXPECT_EQ(neg_res.GetStatusRecord().sql_state, SQLStates::k_HY090());
+
+    std::vector<uint32_t> embedded = {'h', 'i', 0, 'z'};
+    auto nul_res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(embedded.data()), 4);
+    ASSERT_STATUS_RECORD_OK(nul_res);
+    EXPECT_EQ(*nul_res, "hi");
+  }
+
+  // UTF-16LE
+  SetWcharEncodingFromConfig("UTF-16LE");
+  {
+    std::vector<uint16_t> slice = {'a', 'b', 'c', 0x00E9, 'X'};
+    auto res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(slice.data()), 4);
+    ASSERT_STATUS_RECORD_OK(res);
+    EXPECT_EQ(*res, "abc\xC3\xA9");
+
+    auto zero_res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(slice.data()), 0);
+    ASSERT_STATUS_RECORD_OK(zero_res);
+    EXPECT_EQ(*zero_res, "");
+
+    auto neg_res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(slice.data()), -5);
+    ASSERT_FALSE(neg_res.Ok());
+    EXPECT_EQ(neg_res.GetStatusRecord().sql_state, SQLStates::k_HY090());
+
+    std::vector<uint16_t> embedded = {'h', 'i', 0, 'z'};
+    auto nul_res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(embedded.data()), 4);
+    ASSERT_STATUS_RECORD_OK(nul_res);
+    EXPECT_EQ(*nul_res, "hi");
+  }
+
+  // UTF-8
+  SetWcharEncodingFromConfig("UTF-8");
+  {
+    std::vector<char> slice = {'a', 'b', 'c', '\xC3', '\xA9', 'X'};
+    auto res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(slice.data()), 5);
+    ASSERT_STATUS_RECORD_OK(res);
+    EXPECT_EQ(*res, "abc\xC3\xA9");
+
+    auto zero_res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(slice.data()), 0);
+    ASSERT_STATUS_RECORD_OK(zero_res);
+    EXPECT_EQ(*zero_res, "");
+
+    auto neg_res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(slice.data()), -5);
+    ASSERT_FALSE(neg_res.Ok());
+    EXPECT_EQ(neg_res.GetStatusRecord().sql_state, SQLStates::k_HY090());
+
+    std::vector<char> embedded = {'h', 'i', '\0', 'z'};
+    auto nul_res = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(embedded.data()), 4);
+    ASSERT_STATUS_RECORD_OK(nul_res);
+    EXPECT_EQ(*nul_res, "hi");
+  }
+}
+#endif  // !_WIN32
 
 TEST(UnicodeConversion, SuccessUtf16ToUtf8) {
   std::wstring wstr = L"आपका स्वागत है";
