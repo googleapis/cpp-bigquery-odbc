@@ -17,6 +17,7 @@
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/internal/getenv.h"
 #include <gtest/gtest.h>
+#include <filesystem>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -873,4 +874,63 @@ TEST(ConnectionHandle, DsnSetupQuotaProjectIdExplicitlyEmpty) {
 
   EXPECT_EQ(handle.GetDsn().quota_project_id, "");
 }
+
+TEST(ConnectionHandle, DsnSetupEnableGcdAndUniverseDomain) {
+  Section true_section;
+  true_section["ENABLEGCD"] = "True";
+  true_section["UNIVERSEDOMAIN"] = "s3nsapis.fr";
+  ConnectionHandle handle_true;
+  handle_true.SetUp(true_section, "TestDSN");
+  EXPECT_TRUE(handle_true.GetDsn().enable_gcd);
+  EXPECT_EQ(handle_true.GetDsn().universe_domain, "s3nsapis.fr");
+
+  Section false_section;
+  false_section["ENABLEGCD"] = "0";
+  false_section["UNIVERSEDOMAIN"] = "googleapis.com";
+  ConnectionHandle handle_false;
+  handle_false.SetUp(false_section, "TestDSN");
+  EXPECT_FALSE(handle_false.GetDsn().enable_gcd);
+  EXPECT_EQ(handle_false.GetDsn().universe_domain, "googleapis.com");
+}
+
+TEST(ConnectionHandle, ConnectValidatesUniverseDomainAndCredentials) {
+  std::string test_data_path =
+      google::cloud::internal::GetEnv("CPP_BIGQUERY_ODBC_DRIVER_TEST_DATA_PATH")
+          .value_or("");
+  ASSERT_FALSE(test_data_path.empty())
+      << "CPP_BIGQUERY_ODBC_DRIVER_TEST_DATA_PATH must be set";
+  std::string gdu_sa_path =
+      (std::filesystem::path(test_data_path) / "gdu_service_account.json")
+          .string();
+
+  Section dsn_section;
+  ConnectionHandle default_handle;
+  default_handle.SetUp(dsn_section, "TestDSN");
+  EXPECT_FALSE(default_handle.GetDsn().enable_gcd);
+  EXPECT_TRUE(default_handle.GetDsn().universe_domain.empty());
+
+  // Malformed UniverseDomain fails with HY024.
+  Authentication bad_domain_auth;
+  bad_domain_auth.conn_props.auth_mechanism = OauthMechanism::kServiceAccount;
+  bad_domain_auth.conn_props.credentials_file_path = gdu_sa_path;
+  bad_domain_auth.conn_props.gcd.universe_domain = "https://attacker.example";
+  ConnectionHandle conn_handle_1;
+  StatusRecord status_1 = conn_handle_1.Connect(bad_domain_auth);
+  EXPECT_FALSE(status_1.ok());
+  EXPECT_EQ(status_1.sql_state, SQLStates::k_HY024());
+  EXPECT_FALSE(conn_handle_1.IsConnected());
+
+  // Mismatched UniverseDomain against GDU credentials fails with 28000.
+  Authentication mismatch_auth;
+  mismatch_auth.conn_props.auth_mechanism = OauthMechanism::kServiceAccount;
+  mismatch_auth.conn_props.credentials_file_path = gdu_sa_path;
+  mismatch_auth.conn_props.gcd.enable_gcd = true;
+  mismatch_auth.conn_props.gcd.universe_domain = "attacker.example";
+  ConnectionHandle conn_handle_2;
+  StatusRecord status_2 = conn_handle_2.Connect(mismatch_auth);
+  EXPECT_FALSE(status_2.ok());
+  EXPECT_EQ(status_2.sql_state, SQLStates::k_28000());
+  EXPECT_FALSE(conn_handle_2.IsConnected());
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal

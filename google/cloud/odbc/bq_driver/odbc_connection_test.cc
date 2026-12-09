@@ -20,7 +20,10 @@
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
+#include "google/cloud/internal/getenv.h"
 #include <gtest/gtest.h>
+#include <filesystem>
+#include <string>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -459,5 +462,79 @@ TEST(SQLBrowseConnectInternal, FailConnectionattributealreadypresent) {
             conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
   EXPECT_EQ("Connection Error: Connection Attribute 'DRIVER' already found!",
             conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
+}
+
+TEST(SQLDriverConnectInternal, ValidatesUniverseDomainAndCredentials) {
+  std::string test_data_path =
+      google::cloud::internal::GetEnv("CPP_BIGQUERY_ODBC_DRIVER_TEST_DATA_PATH")
+          .value_or("");
+  ASSERT_FALSE(test_data_path.empty())
+      << "CPP_BIGQUERY_ODBC_DRIVER_TEST_DATA_PATH must be set";
+
+  std::string tpc_sa_path =
+      (std::filesystem::path(test_data_path) / "tpc_service_account.json")
+          .string();
+  std::string gdu_sa_path =
+      (std::filesystem::path(test_data_path) / "gdu_service_account.json")
+          .string();
+
+  // TPC credential with omitted UniverseDomain (defaults to googleapis.com)
+  // fails authentication with SQLSTATE 28000.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER=" + kExistingDriver +
+        ";Catalog=test-project;OAuthMechanism=0;KeyFilePath=" + tpc_sa_path +
+        ";";
+    SQLCHAR out_conn_str[1024] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(SQL_ERROR, status);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(SQLStates::k_28000(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+
+  // GDU credential paired with non-GDU UniverseDomain fails with SQLSTATE
+  // 28000.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER=" + kExistingDriver +
+        ";Catalog=test-project;OAuthMechanism=0;KeyFilePath=" + gdu_sa_path +
+        ";EnableGCD=1;UniverseDomain=localhost.test;";
+    SQLCHAR out_conn_str[1024] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(SQL_ERROR, status);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(SQLStates::k_28000(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+
+  // Malformed UniverseDomain fails validation with SQLSTATE HY024.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER=" + kExistingDriver +
+        ";Catalog=test-project;OAuthMechanism=0;KeyFilePath=" + gdu_sa_path +
+        ";UniverseDomain=https://attacker.com;";
+    SQLCHAR out_conn_str[1024] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(SQL_ERROR, status);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(SQLStates::k_HY024(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
 }
 }  // namespace google::cloud::odbc_bq_driver
