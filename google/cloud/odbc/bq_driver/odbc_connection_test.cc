@@ -28,6 +28,7 @@ using google::cloud::odbc_bq_driver::ToSqlChar;
 using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
 using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::EnvironmentHandle;
+using google::cloud::odbc_bq_driver_internal::Section;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using google::cloud::odbc_internal::SQLStates;
 using google::cloud::odbc_testing_bq_driver_utils::CreateConnectionHandle;
@@ -181,6 +182,106 @@ TEST(SQLDisconnectInternal, FailActivetransaction) {
 
   EXPECT_EQ(SQL_ERROR, status);
   EXPECT_EQ(SQLStates::k_25000(),
+            conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
+TEST(SQLDisconnectInternal,
+     DisconnectClearsSessionAndReconnectRefreshesCatalog) {
+  ConnectionHandle conn_handle = CreateConnectionHandle(true);
+  Section first_dsn;
+  first_dsn["CATALOG"] = "project-a";
+  first_dsn["ENABLESESSION"] = "1";
+  conn_handle.SetUp(first_dsn, "DsnA");
+  conn_handle.SetSessionId("session-a");
+  ASSERT_TRUE(conn_handle.IsSessionStarted());
+
+  EXPECT_EQ(SQL_SUCCESS, SQLDisconnectInternal(&conn_handle));
+  EXPECT_FALSE(conn_handle.IsConnected());
+  EXPECT_FALSE(conn_handle.IsSessionStarted());
+  EXPECT_TRUE(conn_handle.GetSessionId().empty());
+
+  Section second_dsn;
+  second_dsn["CATALOG"] = "project-b";
+  second_dsn["ENABLESESSION"] = "0";
+  conn_handle.SetUp(second_dsn, "DsnB");
+
+  SQLCHAR catalog_out[256] = {};
+  SQLINTEGER str_len = 0;
+  EXPECT_EQ(SQL_SUCCESS, SQLGetConnectAttrInternal(
+                             &conn_handle, SQL_ATTR_CURRENT_CATALOG,
+                             catalog_out, sizeof(catalog_out), &str_len));
+  EXPECT_EQ(std::string(reinterpret_cast<char*>(catalog_out)), "project-b");
+  EXPECT_FALSE(conn_handle.IsSessionStarted());
+  EXPECT_FALSE(conn_handle.GetDsn().sessions_enabled);
+}
+
+TEST(SetConnectionAttr, ResetConnectionClearsStateAndRestoresDefaults) {
+  ConnectionHandle conn_handle = CreateConnectionHandle(true);
+  Section dsn_section;
+  dsn_section["CATALOG"] = "project-a";
+  dsn_section["ENABLESESSION"] = "1";
+  conn_handle.SetUp(dsn_section, "DsnA");
+
+  SQLCHAR override_catalog[256] = "override-catalog";
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLSetConnectAttrInternal(&conn_handle, SQL_ATTR_CURRENT_CATALOG,
+                                      override_catalog, SQL_NTS));
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLSetConnectAttrInternal(&conn_handle, SQL_ATTR_AUTOCOMMIT,
+                                      (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0));
+  conn_handle.SetSessionId("session-a");
+  conn_handle.SetTransactionActive(true);
+
+  EXPECT_EQ(SQL_SUCCESS,
+            SQLSetConnectAttrInternal(&conn_handle, SQL_ATTR_RESET_CONNECTION,
+                                      (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0));
+  EXPECT_TRUE(conn_handle.IsConnected());
+  EXPECT_FALSE(conn_handle.IsSessionStarted());
+  EXPECT_FALSE(conn_handle.IsTransactionActive());
+
+  SQLUINTEGER autocommit = 0;
+  EXPECT_EQ(SQL_SUCCESS,
+            SQLGetConnectAttrInternal(&conn_handle, SQL_ATTR_AUTOCOMMIT,
+                                      &autocommit, 0, nullptr));
+  EXPECT_EQ(autocommit, static_cast<SQLUINTEGER>(SQL_AUTOCOMMIT_ON));
+
+  SQLCHAR catalog_out[256] = {};
+  EXPECT_EQ(SQL_SUCCESS, SQLGetConnectAttrInternal(
+                             &conn_handle, SQL_ATTR_CURRENT_CATALOG,
+                             catalog_out, sizeof(catalog_out), nullptr));
+  EXPECT_EQ(std::string(reinterpret_cast<char*>(catalog_out)), "project-a");
+
+  // Reset also succeeds in disconnected state.
+  ConnectionHandle disconnected_handle = CreateConnectionHandle(false);
+  ASSERT_EQ(SQL_SUCCESS, SQLSetConnectAttrInternal(
+                             &disconnected_handle, SQL_ATTR_ACCESS_MODE,
+                             (SQLPOINTER)SQL_MODE_READ_ONLY, 0));
+  EXPECT_EQ(SQL_SUCCESS, SQLSetConnectAttrInternal(
+                             &disconnected_handle, SQL_ATTR_RESET_CONNECTION,
+                             (SQLPOINTER)SQL_RESET_CONNECTION_YES, 0));
+  SQLUINTEGER access_mode = 0;
+  EXPECT_EQ(SQL_SUCCESS, SQLGetConnectAttrInternal(&disconnected_handle,
+                                                   SQL_ATTR_ACCESS_MODE,
+                                                   &access_mode, 0, nullptr));
+  EXPECT_EQ(access_mode, static_cast<SQLUINTEGER>(SQL_MODE_READ_WRITE));
+}
+
+TEST(SetConnectionAttr, ResetConnectionInvalidValueAndGetRejected) {
+  ConnectionHandle conn_handle = CreateConnectionHandle(true);
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLSetConnectAttrInternal(&conn_handle, SQL_ATTR_RESET_CONNECTION,
+                                      (SQLPOINTER)2, 0));
+  ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY024(),
+            conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+
+  SQLUINTEGER val = 0;
+  EXPECT_EQ(SQL_ERROR,
+            SQLGetConnectAttrInternal(&conn_handle, SQL_ATTR_RESET_CONNECTION,
+                                      &val, 0, nullptr));
+  ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY092(),
             conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
 }
 

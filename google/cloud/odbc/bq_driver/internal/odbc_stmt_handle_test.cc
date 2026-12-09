@@ -405,4 +405,47 @@ TEST(CancelOperation, DisableCancellation) {
   EXPECT_FALSE(handle.IsOperationCanceled());
 }
 
+TEST(BuildPrepareJobRequest, CreatesSessionWhenEnabledAndNotStarted) {
+  ConnectionHandle conn_handle;
+  Section dsn_section;
+  dsn_section["ENABLESESSION"] = "1";
+  dsn_section["SESSIONLOCATION"] = "US";
+  conn_handle.SetUp(dsn_section, "TestDSN");
+
+  auto req = StatementHandle::BuildPrepareJobRequest(conn_handle, "SELECT 1");
+
+  EXPECT_TRUE(req.configuration.query.create_session);
+  EXPECT_EQ(req.job_reference.location, "US");
+  EXPECT_TRUE(req.configuration.query.connection_properties.empty());
+}
+
+TEST(BuildPrepareJobRequest, AttachesSessionIdWhenEnabledAndStarted) {
+  ConnectionHandle conn_handle;
+  Section dsn_section;
+  dsn_section["ENABLESESSION"] = "1";
+  conn_handle.SetUp(dsn_section, "TestDSN");
+  conn_handle.SetSessionId("active-session-id");
+
+  auto req = StatementHandle::BuildPrepareJobRequest(conn_handle, "SELECT 1");
+
+  EXPECT_FALSE(req.configuration.query.create_session);
+  ASSERT_EQ(req.configuration.query.connection_properties.size(), 1);
+  EXPECT_EQ(req.configuration.query.connection_properties[0].key, "session_id");
+  EXPECT_EQ(req.configuration.query.connection_properties[0].value,
+            "active-session-id");
+}
+
+TEST(BuildPrepareJobRequest, DoesNotAttachSessionIdWhenSessionsDisabled) {
+  ConnectionHandle conn_handle;
+  Section dsn_section;
+  dsn_section["ENABLESESSION"] = "0";
+  conn_handle.SetUp(dsn_section, "TestDSN");
+  conn_handle.SetSessionId("stale-session-id");
+
+  auto req = StatementHandle::BuildPrepareJobRequest(conn_handle, "SELECT 1");
+
+  EXPECT_FALSE(req.configuration.query.create_session);
+  EXPECT_TRUE(req.configuration.query.connection_properties.empty());
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal
