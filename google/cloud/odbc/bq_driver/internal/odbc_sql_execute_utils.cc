@@ -439,6 +439,10 @@ StatusRecordOr<std::shared_ptr<arrow::RecordBatch>> GetArrowRecordBatch(
     ::google::cloud::bigquery::storage::v1::ArrowRecordBatch const&
         record_batch_in,
     std::shared_ptr<arrow::Schema> schema) {
+  if (!schema) {
+    return StatusRecord{SQLStates::k_HY000(),
+                        "Internal Error: Null Arrow schema"};
+  }
   std::shared_ptr<arrow::Buffer> buffer = std::make_shared<arrow::Buffer>(
       record_batch_in.serialized_record_batch());
   arrow::io::BufferReader buffer_reader(buffer);
@@ -813,12 +817,31 @@ bool IsTransientStreamError(google::cloud::Status const& status) {
   return false;
 }
 
+namespace {
+
+void ClearReadRowsStreamState(StatementHandle& stmt_handle) {
+  stmt_handle.ClearReadRowsIterator();
+  stmt_handle.ClearReadRowsStream();
+}
+
+}  // namespace
+
 StatusRecord ReadNextResultsFromStream(StatementHandle& stmt_handle) {
   std::optional<StreamRange<ReadRowsResponse>>& optional_stream =
       stmt_handle.GetReadRowsStream();
   if (!optional_stream.has_value()) {
     return StatusRecord{SQLStates::k_HY000(),
                         "Internal Error: No HTAPI read stream found!!"};
+  }
+  // The schema is coming from ResultSet cached in the statement handle.
+  // Validate it before reading from the stream so a stale stream paired with
+  // a non-Arrow ResultSet cannot be read or decoded with a null schema.
+  std::shared_ptr<arrow::Schema> schema = stmt_handle.GetArrowSchema();
+  if (!schema) {
+    ClearReadRowsStreamState(stmt_handle);
+    return StatusRecord{
+        SQLStates::k_HY000(),
+        "Internal Error: No Arrow schema for the HTAPI read stream"};
   }
   auto& read_rows_stream = *optional_stream;
   auto& optional_it = stmt_handle.GetReadRowsIterator();
@@ -839,17 +862,17 @@ StatusRecord ReadNextResultsFromStream(StatementHandle& stmt_handle) {
   if (it != read_rows_stream.end()) {
     auto const& read_row_status = *it;
     if (!read_row_status) {
-      return StatusRecord::ConvertFrom(read_row_status.status());
+      StatusRecord error_status =
+          StatusRecord::ConvertFrom(read_row_status.status());
+      ClearReadRowsStreamState(stmt_handle);
+      return error_status;
     }
     ReadRowsResponse row = *read_row_status;
     if (row.has_arrow_record_batch()) {
-      // The schema is coming from ResultSet cached in the statement handle.
-      // We don't want to generate the schema again for every batch since it
-      // will remain the same.
-      std::shared_ptr<arrow::Schema> schema = stmt_handle.GetArrowSchema();
       StatusRecordOr<std::shared_ptr<arrow::RecordBatch>> record_batch_status =
           GetArrowRecordBatch(row.arrow_record_batch(), schema);
       if (!record_batch_status) {
+        ClearReadRowsStreamState(stmt_handle);
         return record_batch_status.GetStatusRecord();
       }
       // We are reading ResultSet from the stmt_handle because we want to
@@ -858,15 +881,21 @@ StatusRecord ReadNextResultsFromStream(StatementHandle& stmt_handle) {
       // To have SQLFetch read the rows from the start, we are setting the
       // cursor to default.
       result_set.cursor = -1;
-      return ProcessRecordBatch(schema, *record_batch_status, result_set);
+      StatusRecord process_status =
+          ProcessRecordBatch(schema, *record_batch_status, result_set);
+      if (!process_status.ok()) {
+        ClearReadRowsStreamState(stmt_handle);
+        return process_status;
+      }
+      return StatusRecord::Ok();
     } else {
+      ClearReadRowsStreamState(stmt_handle);
       return StatusRecord{
           SQLStates::k_HY000(),
           "Internal Error: cannot find arrow record batch to process!"};
     }
   } else {
-    stmt_handle.ClearReadRowsStream();
-    stmt_handle.ClearReadRowsIterator();
+    ClearReadRowsStreamState(stmt_handle);
     // Empty result set.
     stmt_handle.GetResultSet().rows.clear();
     stmt_handle.GetResultSet().cursor = -1;
