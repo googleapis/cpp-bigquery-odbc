@@ -494,8 +494,11 @@ TEST(UnicodeConversion, SuccessUtf16ToUtf8) {
   std::vector<wchar_t> sql_w_str(wstr.begin(), wstr.end());
   sql_w_str.emplace_back(L'\0');
   auto result_str = Utf16ToUtf8(sql_w_str.data());
+  ASSERT_STATUS_RECORD_OK(result_str);
   ASSERT_FALSE(result_str->empty());
   auto result_wstr = Utf8ToUtf16(*result_str);
+  ASSERT_STATUS_RECORD_OK(result_wstr);
+  EXPECT_EQ(wstr, *result_wstr);
   EXPECT_STREQ(sql_w_str.data(), result_wstr->data());
 }
 
@@ -504,9 +507,25 @@ TEST(UnicodeConversion, SuccessUtf16ToUtf8Chinese) {
   std::vector<wchar_t> sql_w_str(wstr.begin(), wstr.end());
   sql_w_str.emplace_back(L'\0');
   auto result_str = Utf16ToUtf8(sql_w_str.data());
+  ASSERT_STATUS_RECORD_OK(result_str);
   ASSERT_FALSE(result_str->empty());
   auto result_wstr = Utf8ToUtf16(*result_str);
+  ASSERT_STATUS_RECORD_OK(result_wstr);
+  EXPECT_EQ(wstr, *result_wstr);
   EXPECT_STREQ(sql_w_str.data(), result_wstr->data());
+}
+
+TEST(UnicodeConversion, Utf16ToUtf8ExactLengthWithoutTrailingNul) {
+  std::wstring ascii_wstr = L"SELECT * FROM table_a";
+  auto ascii_utf8 = Utf16ToUtf8(ascii_wstr);
+  ASSERT_STATUS_RECORD_OK(ascii_utf8);
+  EXPECT_EQ(*ascii_utf8, "SELECT * FROM table_a");
+  EXPECT_EQ(ascii_utf8->size(), 21U);
+
+  auto ascii_roundtrip = Utf8ToUtf16(*ascii_utf8);
+  ASSERT_STATUS_RECORD_OK(ascii_roundtrip);
+  EXPECT_EQ(*ascii_roundtrip, ascii_wstr);
+  EXPECT_EQ(ascii_roundtrip->size(), ascii_wstr.size());
 }
 
 TEST(UnicodeConversion, EmptyDataUtf16ToUtf8) {
