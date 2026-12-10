@@ -50,7 +50,6 @@ using ::google::cloud::bigquery::storage::v1::DataFormat::ARROW;
 using ::google::cloud::bigquery_v2_minimal_internal::JobReference;
 using ::google::cloud::bigquery_v2_minimal_internal::QueryRequest;
 using ::google::cloud::bigquery_v2_minimal_internal::TableFieldSchema;
-using ::google::cloud::bigquery_v2_minimal_internal::TableSchema;
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 using ::google::cloud::bigquery_v2_minimal_internal::GetQueryResults;
 using ::google::cloud::bigquery_v2_minimal_internal::GetQueryResultsRequest;
@@ -58,6 +57,7 @@ using ::google::cloud::bigquery_v2_minimal_internal::Job;
 using ::google::cloud::bigquery_v2_minimal_internal::PostQueryRequest;
 using ::google::cloud::bigquery_v2_minimal_internal::QueryParameter;
 using ::google::cloud::bigquery_v2_minimal_internal::TableReference;
+using ::google::cloud::bigquery_v2_minimal_internal::TableSchema;
 using google::cloud::odbc_bigquery_client_interface::MaxRetriesOption;
 using google::cloud::odbc_bq_driver_internal::DescriptorRecord;
 using google::cloud::odbc_bq_driver_internal::DoubleStrToInt;
@@ -1216,6 +1216,22 @@ StatusRecord FetchBQDataReadFromJob(StatementHandle& stmt_handle,
 
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 
+static StatusRecord PopulateIrdIfEmpty(StatementHandle& stmt_handle,
+                                       ConnectionHandle& conn_handle,
+                                       TableSchema const& schema) {
+  if (schema.fields.empty()) {
+    return StatusRecord::Ok();
+  }
+  DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+  if (ird.GetHeaderRecord().count != 0) {
+    return StatusRecord::Ok();
+  }
+  ird.SetConnectionHandle(&conn_handle);
+  ird.ClearDescriptorRecordsMap();
+  TableReference table_fields;
+  return StatementHandle::PopulateIrd(ird, schema, table_fields);
+}
+
 // TODO(b/388947009): Add unit tests for this function
 StatusRecordOr<DSResults> FetchBQData(
     StatementHandle& stmt_handle, PostQueryRequest const& post_query_request,
@@ -1246,13 +1262,10 @@ StatusRecordOr<DSResults> FetchBQData(
     executed_job.statistics.job_query_stats.schema = pq_status->schema;
     stmt_handle.SetPreparedJob(executed_job);
 
-    if (!pq_status->schema.fields.empty()) {
-      DescriptorHandle& ird =
-          stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
-      ird.SetConnectionHandle(&conn_handle);
-      ird.ClearDescriptorRecordsMap();
-      TableReference table_fields;
-      StatementHandle::PopulateIrd(ird, pq_status->schema, table_fields);
+    StatusRecord ird_status =
+        PopulateIrdIfEmpty(stmt_handle, conn_handle, pq_status->schema);
+    if (!ird_status.ok()) {
+      return ird_status;
     }
     if (!pq_status->job_reference.location.empty()) {
       auto query_req = actual_post_query_request.query_request();
@@ -1304,6 +1317,11 @@ StatusRecordOr<DSResults> FetchBQData(
       LOG(ERROR) << "FetchBQData::FetchNextPageOfQueryResults:: "
                  << gq_status.GetStatusRecord().message;
       return gq_status.GetStatusRecord();
+    }
+    StatusRecord gq_ird_status =
+        PopulateIrdIfEmpty(stmt_handle, conn_handle, gq_status->schema);
+    if (!gq_ird_status.ok()) {
+      return gq_ird_status;
     }
     results.num_dml_affected_rows = gq_status->num_dml_affected_rows;
     results.data_source_results = *gq_status;
