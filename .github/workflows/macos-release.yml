@@ -1,12 +1,13 @@
 name: macOS Release Build
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  workflow_call:
+    secrets:
+      BUILD_CACHE_KEY:
+        required: true
 
 permissions:
-  contents: write # Needed for release upload
+  contents: read
   id-token: write # Needed for build provenance attestation
   attestations: write # Needed for build provenance attestation
 
@@ -16,7 +17,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     permissions:
-      contents: 'write'
+      contents: 'read'
       id-token: 'write'
       attestations: 'write'
     strategy:
@@ -151,6 +152,13 @@ jobs:
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: ODBCDriverforBigQuery_macos_${{ steps.version.outputs.version }}.tar.gz
+
+      - name: Upload macOS tarball artifact for OSS Exit Gate release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: odbc-macos
+          path: ODBCDriverforBigQuery_macos_${{ steps.version.outputs.version }}.tar.gz
+          if-no-files-found: error
 
 
     env:  
