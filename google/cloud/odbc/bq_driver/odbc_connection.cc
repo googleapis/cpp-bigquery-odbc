@@ -319,12 +319,10 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
   if (!dsn_name.empty()) {
     OverrideDsnSectionFromEnv(dsn_section, dsn_name);
 
-    for (auto& it : connection_params_resp) {
+    for (auto const& it : connection_params_resp) {
       std::string property = it.first;
       GetUpperStr(property);
-      if (!dsn_section[property].empty()) {
-        dsn_section[property] = it.second;
-      }
+      dsn_section[property] = it.second;
     }
     if (GetTraceOptsFile().Ok()) {
       auto const& trace_options = GetTraceOptsFile().GetValue();
@@ -584,11 +582,10 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
   if (!dsn_name.empty()) {
     OverrideDsnSectionFromEnv(dsn_section, dsn_name);
 
-    for (auto& it : connection_params_resp) {
+    for (auto const& it : connection_params_resp) {
       std::string property = it.first;
-      if (!dsn_section[property].empty()) {
-        dsn_section[property] = it.second;
-      }
+      GetUpperStr(property);
+      dsn_section[property] = it.second;
     }
   }
   handle_ref->SetUp(dsn_section, dsn_name);
