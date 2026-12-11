@@ -562,6 +562,16 @@ TEST(BqConvertSQLWCHARToString, HonorsExplicitLengthAndEmbeddedNul) {
   auto stopped = BqConvertSQLWCHARToString(with_nul.data(), 5);
   ASSERT_STATUS_RECORD_OK(stopped);
   EXPECT_EQ(*stopped, "ab");
+
+  auto preserved = BqConvertSQLWCHARToString(with_nul.data(), 5,
+                                             /*stop_at_nul=*/false);
+  ASSERT_STATUS_RECORD_OK(preserved);
+  EXPECT_EQ(*preserved, std::string("ab\0cd", 5));
+
+  auto nts = BqConvertSQLWCHARToString(with_nul.data(), SQL_NTS,
+                                      /*stop_at_nul=*/false);
+  ASSERT_STATUS_RECORD_OK(nts);
+  EXPECT_EQ(*nts, "ab");
 }
 
 #ifndef _WIN32
@@ -594,6 +604,12 @@ TEST(BqConvertSQLWCHARToString, HonorsLengthsAcrossWireEncodings) {
         reinterpret_cast<SQLWCHAR const*>(embedded.data()), 4);
     ASSERT_STATUS_RECORD_OK(nul_res);
     EXPECT_EQ(*nul_res, "hi");
+
+    auto preserved = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(embedded.data()), 4,
+        /*stop_at_nul=*/false);
+    ASSERT_STATUS_RECORD_OK(preserved);
+    EXPECT_EQ(*preserved, std::string("hi\0z", 4));
   }
 
   // UTF-16LE
@@ -620,6 +636,12 @@ TEST(BqConvertSQLWCHARToString, HonorsLengthsAcrossWireEncodings) {
         reinterpret_cast<SQLWCHAR const*>(embedded.data()), 4);
     ASSERT_STATUS_RECORD_OK(nul_res);
     EXPECT_EQ(*nul_res, "hi");
+
+    auto preserved = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(embedded.data()), 4,
+        /*stop_at_nul=*/false);
+    ASSERT_STATUS_RECORD_OK(preserved);
+    EXPECT_EQ(*preserved, std::string("hi\0z", 4));
   }
 
   // UTF-8
@@ -646,6 +668,12 @@ TEST(BqConvertSQLWCHARToString, HonorsLengthsAcrossWireEncodings) {
         reinterpret_cast<SQLWCHAR const*>(embedded.data()), 4);
     ASSERT_STATUS_RECORD_OK(nul_res);
     EXPECT_EQ(*nul_res, "hi");
+
+    auto preserved = BqConvertSQLWCHARToString(
+        reinterpret_cast<SQLWCHAR const*>(embedded.data()), 4,
+        /*stop_at_nul=*/false);
+    ASSERT_STATUS_RECORD_OK(preserved);
+    EXPECT_EQ(*preserved, std::string("hi\0z", 4));
   }
 }
 #endif  // !_WIN32

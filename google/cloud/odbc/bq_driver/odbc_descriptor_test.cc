@@ -336,15 +336,21 @@ TEST(SQLSetDescFieldW, HonorsByteLengthZeroNullAndRejectsNegativeLength) {
   EXPECT_EQ("param", handle.GetDescriptorRecord(1).name);
   EXPECT_EQ(SQL_NAMED, handle.GetDescriptorRecord(1).unnamed);
 
-  // Zero byte length produces empty unnamed descriptor without reading buffer.
+  // Null pointer clears an existing descriptor name.
   ASSERT_EQ(SQL_SUCCESS,
-            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, non_nul.data(), 0));
+            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, nullptr, 0));
   EXPECT_EQ("", handle.GetDescriptorRecord(1).name);
   EXPECT_EQ(SQL_UNNAMED, handle.GetDescriptorRecord(1).unnamed);
 
-  // Null pointer produces empty unnamed descriptor.
+  // Restore a non-empty name so zero length must clear it as well.
   ASSERT_EQ(SQL_SUCCESS,
-            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, nullptr, 0));
+            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, nts.data(), SQL_NTS));
+  EXPECT_EQ("param", handle.GetDescriptorRecord(1).name);
+  EXPECT_EQ(SQL_NAMED, handle.GetDescriptorRecord(1).unnamed);
+
+  // Zero byte length produces empty unnamed descriptor without reading buffer.
+  ASSERT_EQ(SQL_SUCCESS,
+            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, non_nul.data(), 0));
   EXPECT_EQ("", handle.GetDescriptorRecord(1).name);
   EXPECT_EQ(SQL_UNNAMED, handle.GetDescriptorRecord(1).unnamed);
 

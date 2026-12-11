@@ -1068,7 +1068,7 @@ odbc_internal::StatusRecordOr<std::wstring> Utf8ToUtf16(
 }
 
 odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
-    SQLWCHAR const* in_str, SQLINTEGER in_str_len) {
+    SQLWCHAR const* in_str, SQLINTEGER in_str_len, bool stop_at_nul) {
   if (in_str == nullptr) {
     return StatusRecord{SQLStates::k_HY000(), "in_str string is empty/Null"};
   }
@@ -1084,6 +1084,8 @@ odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
   size_t count = 0;
   if (in_str_len == SQL_NTS) {
     count = std::char_traits<SQLWCHAR>::length(in_str);
+  } else if (!stop_at_nul) {
+    count = static_cast<size_t>(in_str_len);
   } else {
     auto const max_len = static_cast<size_t>(in_str_len);
     auto const* nul =
@@ -1103,6 +1105,8 @@ odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
       size_t count = 0;
       if (in_str_len == SQL_NTS) {
         while (utf32[count] != 0) ++count;
+      } else if (!stop_at_nul) {
+        count = static_cast<size_t>(in_str_len);
       } else {
         auto const max_len = static_cast<size_t>(in_str_len);
         while (count < max_len && utf32[count] != 0) ++count;
@@ -1122,6 +1126,8 @@ odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
       size_t count = 0;
       if (in_str_len == SQL_NTS) {
         while (utf16[count] != 0) ++count;
+      } else if (!stop_at_nul) {
+        count = static_cast<size_t>(in_str_len);
       } else {
         auto const max_len = static_cast<size_t>(in_str_len);
         while (count < max_len && utf16[count] != 0) ++count;
@@ -1142,6 +1148,9 @@ odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
         return std::string(bytes);
       }
       auto const max_len = static_cast<size_t>(in_str_len);
+      if (!stop_at_nul) {
+        return std::string(bytes, max_len);
+      }
       auto const* nul =
           static_cast<char const*>(std::memchr(bytes, '\0', max_len));
       size_t const actual_len =

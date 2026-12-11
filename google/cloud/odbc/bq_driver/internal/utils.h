@@ -269,9 +269,10 @@ inline std::string SqlCharToString(SQLCHAR const* ptr, SQLINTEGER len,
 // - `0` returns an empty string without dereferencing `in_str`.
 // - `SQL_NTS` reads until the terminating NUL code unit.
 // - Positive values read at most `in_str_len` code units, stopping at any
-//   embedded NUL code unit.
+//   embedded NUL code unit unless `stop_at_nul` is false. In that case,
+//   all explicit-length code units are converted, including embedded NULs.
 odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
-    SQLWCHAR const* in_str, SQLINTEGER in_str_len);
+    SQLWCHAR const* in_str, SQLINTEGER in_str_len, bool stop_at_nul = true);
 
 // Returns true when WcharEncoding=UTF-16LE is set in
 // Supported wire encodings for SQLWCHAR buffers across the ODBC driver

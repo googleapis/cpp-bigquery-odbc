@@ -64,7 +64,6 @@ using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::IsDiagIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsFieldIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsInfoTypeString;
-using google::cloud::odbc_bq_driver_internal::IsValidStringLength;
 using google::cloud::odbc_bq_driver_internal::OutputBuffer;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using ::google::cloud::odbc_bq_driver_internal::TraceOptions;
@@ -1327,17 +1326,6 @@ SQLRETURN SQL_API SQLSetDescFieldW(SQLHDESC descriptorHandle,
   SQLINTEGER updated_buf_len = descValueBufferLen;
   StatusRecordOr<std::string> updated_desc_status;
   if (IsFieldIdentifierString(fieldIdentifier)) {
-    if (!IsValidStringLength(descValueBufferLen)) {
-      auto handle_result =
-          google::cloud::odbc_bq_driver::ValidateDescriptorHandle(
-              descriptorHandle);
-      if (!handle_result) {
-        return handle_result.GetCalculatedReturnCode();
-      }
-      return RecordHandleDiagnostic(
-          descriptorHandle,
-          StatusRecord{SQLStates::k_HY090(), "Invalid buffer length"});
-    }
     if (descValue != nullptr) {
       SQLINTEGER char_len = descValueBufferLen;
       if (descValueBufferLen > 0) {
