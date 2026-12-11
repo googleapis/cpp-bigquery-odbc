@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <cstring>
 #include <random>
 #include <sstream>
 #include <string>
@@ -1067,67 +1068,94 @@ odbc_internal::StatusRecordOr<std::wstring> Utf8ToUtf16(
 }
 
 odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
-    SQLWCHAR const* in_str, SQLINTEGER in_str_len) {
+    SQLWCHAR const* in_str, SQLINTEGER in_str_len, bool stop_at_nul) {
   if (in_str == nullptr) {
     return StatusRecord{SQLStates::k_HY000(), "in_str string is empty/Null"};
   }
-
-#if defined(_WIN32)
-  if (in_str[0] == '\0') {
+  if (!IsValidStringLength(in_str_len)) {
+    return StatusRecord{SQLStates::k_HY090(),
+                        "Invalid string or buffer length"};
+  }
+  if (in_str_len == 0) {
     return std::string();
   }
-  if (in_str_len == SQL_NTS || in_str_len == 0) {
-    in_str_len =
-        static_cast<SQLINTEGER>(std::char_traits<SQLWCHAR>::length(in_str));
+
+#if defined(_WIN32)
+  size_t count = 0;
+  if (in_str_len == SQL_NTS) {
+    count = std::char_traits<SQLWCHAR>::length(in_str);
+  } else if (!stop_at_nul) {
+    count = static_cast<size_t>(in_str_len);
+  } else {
+    auto const max_len = static_cast<size_t>(in_str_len);
+    auto const* nul =
+        std::char_traits<SQLWCHAR>::find(in_str, max_len, SQLWCHAR{0});
+    count = nul != nullptr ? static_cast<size_t>(nul - in_str) : max_len;
   }
-  std::wstring wstr(in_str, in_str + in_str_len);
+  if (count == 0) {
+    return std::string();
+  }
+  std::wstring wstr(in_str, in_str + count);
   return Utf16ToUtf8(wstr);
 #else
   switch (GetEffectiveWireEncoding()) {
     case WireEncoding::kUtf32Le:
     case WireEncoding::kDefault: {
       auto const* utf32 = reinterpret_cast<uint32_t const*>(in_str);
-      if (utf32[0] == 0) {
-        return std::string();
-      }
-      SQLINTEGER count = in_str_len;
-      if (count == SQL_NTS || count == 0) {
-        count = 0;
+      size_t count = 0;
+      if (in_str_len == SQL_NTS) {
         while (utf32[count] != 0) ++count;
+      } else if (!stop_at_nul) {
+        count = static_cast<size_t>(in_str_len);
+      } else {
+        auto const max_len = static_cast<size_t>(in_str_len);
+        while (count < max_len && utf32[count] != 0) ++count;
+      }
+      if (count == 0) {
+        return std::string();
       }
       std::wstring wstr;
       wstr.reserve(count);
-      for (SQLINTEGER i = 0; i < count; ++i) {
+      for (size_t i = 0; i < count; ++i) {
         wstr.push_back(static_cast<wchar_t>(utf32[i]));
       }
       return Utf16ToUtf8(wstr);
     }
     case WireEncoding::kUtf16Le: {
       auto const* utf16 = reinterpret_cast<uint16_t const*>(in_str);
-      if (utf16[0] == 0) {
-        return std::string();
-      }
-      SQLINTEGER count = in_str_len;
-      if (count == SQL_NTS || count == 0) {
-        count = 0;
+      size_t count = 0;
+      if (in_str_len == SQL_NTS) {
         while (utf16[count] != 0) ++count;
+      } else if (!stop_at_nul) {
+        count = static_cast<size_t>(in_str_len);
+      } else {
+        auto const max_len = static_cast<size_t>(in_str_len);
+        while (count < max_len && utf16[count] != 0) ++count;
+      }
+      if (count == 0) {
+        return std::string();
       }
       std::wstring wstr;
       wstr.reserve(count);
-      for (SQLINTEGER i = 0; i < count; ++i) {
+      for (size_t i = 0; i < count; ++i) {
         wstr.push_back(static_cast<wchar_t>(utf16[i]));
       }
       return Utf16ToUtf8(wstr);
     }
     case WireEncoding::kUtf8: {
       auto const* bytes = reinterpret_cast<char const*>(in_str);
-      if (bytes[0] == '\0') {
-        return std::string();
-      }
-      if (in_str_len == SQL_NTS || in_str_len == 0) {
+      if (in_str_len == SQL_NTS) {
         return std::string(bytes);
       }
-      return std::string(bytes, in_str_len);
+      auto const max_len = static_cast<size_t>(in_str_len);
+      if (!stop_at_nul) {
+        return std::string(bytes, max_len);
+      }
+      auto const* nul =
+          static_cast<char const*>(std::memchr(bytes, '\0', max_len));
+      size_t const actual_len =
+          nul != nullptr ? static_cast<size_t>(nul - bytes) : max_len;
+      return std::string(bytes, actual_len);
     }
   }
 

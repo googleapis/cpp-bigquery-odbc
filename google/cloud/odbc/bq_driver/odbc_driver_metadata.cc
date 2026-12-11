@@ -24,8 +24,10 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_statistics.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_tables.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
+#include <algorithm>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -47,6 +49,7 @@ using google::cloud::odbc_bq_driver_internal::GetResultSetForProjects;
 using google::cloud::odbc_bq_driver_internal::GetResultSetForTables;
 using google::cloud::odbc_bq_driver_internal::IsFunctionIdOdbc2;
 using google::cloud::odbc_bq_driver_internal::IsFunctionIdOdbc3;
+using google::cloud::odbc_bq_driver_internal::IsValidStringLength;
 using google::cloud::odbc_bq_driver_internal::kDriverOdbcVer;
 using google::cloud::odbc_bq_driver_internal::kForeignKeysMap;
 using google::cloud::odbc_bq_driver_internal::kMatchAll;
@@ -63,6 +66,7 @@ using google::cloud::odbc_bq_driver_internal::ProcessQueryResults;
 using google::cloud::odbc_bq_driver_internal::ProcessTableResults;
 using google::cloud::odbc_bq_driver_internal::ResultSet;
 using google::cloud::odbc_bq_driver_internal::SanitizeIdentifierArgument;
+using google::cloud::odbc_bq_driver_internal::SqlCharToString;
 using google::cloud::odbc_bq_driver_internal::SQLGetInfoBitmask;
 using google::cloud::odbc_bq_driver_internal::SQLGetInfoSqlChar;
 using google::cloud::odbc_bq_driver_internal::SQLGetInfoSqlUInt;
@@ -342,6 +346,15 @@ SQLRETURN SQLPrimaryKeysInternal(SQLHSTMT stmt_handle,
 
   StatementHandle& handle = *(*handle_result);
 
+  if (!IsValidStringLength(catalog_name_len) ||
+      !IsValidStringLength(schema_name_len) ||
+      !IsValidStringLength(table_name_len)) {
+    LOG(ERROR) << "SQLPrimaryKeys:: Invalid string or buffer length";
+    return LogAndReturnCode(
+        handle,
+        StatusRecord{SQLStates::k_HY090(), "Invalid string or buffer length"});
+  }
+
   std::string catalog_str;
   if (catalog_name == nullptr || catalog_name_len == 0) {
     SQLINTEGER catalog_len = 0;
@@ -357,10 +370,11 @@ SQLRETURN SQLPrimaryKeysInternal(SQLHSTMT stmt_handle,
   }
 
   StatusRecordOr<ResultSet> rs_status_record_or =
-      FetchPKResultSetFromTableMetaData(handle, ToCharStr(catalog_name),
-                                        catalog_name_len,
-                                        ToCharStr(schema_name), schema_name_len,
-                                        ToCharStr(table_name), table_name_len);
+      FetchPKResultSetFromTableMetaData(
+          handle, SqlCharToString(catalog_name, catalog_name_len),
+          catalog_name_len, SqlCharToString(schema_name, schema_name_len),
+          schema_name_len, SqlCharToString(table_name, table_name_len),
+          table_name_len);
   if (!rs_status_record_or) {
     LOG(ERROR) << "SQLPrimaryKeys::FetchResultSetFromTableMetaData:: "
                << rs_status_record_or.GetStatusRecord().message;
@@ -443,11 +457,22 @@ SQLRETURN SQLSpecialColumnsInternal(
     return LogAndReturnCode(handle, status_record);
   }
 
+  if (!IsValidStringLength(catalog_name_len) ||
+      !IsValidStringLength(schema_name_len) ||
+      !IsValidStringLength(table_name_len)) {
+    LOG(ERROR) << "SQLSpecialColumnsInternal:: Invalid string or buffer length";
+    StatusRecord status_record{SQLStates::k_HY090(),
+                               "Invalid string or buffer length"};
+    return LogAndReturnCode(handle, status_record);
+  }
+
   StatusRecordOr<ResultSet> rs_status_record_or = google::cloud::
       odbc_bq_driver_internal::FetchSpecialColumnsResultSetFromTableMetaData(
-          handle, identifier_type, ToCharStr(catalog_name), catalog_name_len,
-          ToCharStr(schema_name), schema_name_len, ToCharStr(table_name),
-          table_name_len, min_row_id_scope, col_nullable);
+          handle, identifier_type,
+          SqlCharToString(catalog_name, catalog_name_len), catalog_name_len,
+          SqlCharToString(schema_name, schema_name_len), schema_name_len,
+          SqlCharToString(table_name, table_name_len), table_name_len,
+          min_row_id_scope, col_nullable);
 
   if (!rs_status_record_or) {
     LOG(ERROR) << "SQLSpecialColumnsInternal::FetchResultSet:: "
@@ -521,6 +546,18 @@ SQLRETURN SQLForeignKeysInternal(
   }
   StatementHandle& handle = *(*handle_result);
 
+  if (!IsValidStringLength(pk_catalog_name_len) ||
+      !IsValidStringLength(pk_schema_name_len) ||
+      !IsValidStringLength(pk_table_name_len) ||
+      !IsValidStringLength(fk_catalog_name_len) ||
+      !IsValidStringLength(fk_schema_name_len) ||
+      !IsValidStringLength(fk_table_name_len)) {
+    LOG(ERROR) << "SQLForeignKeys:: Invalid string or buffer length";
+    return LogAndReturnCode(
+        handle,
+        StatusRecord{SQLStates::k_HY090(), "Invalid string or buffer length"});
+  }
+
   std::string pk_catalog_str;
   std::string fk_catalog_str;
   if (pk_catalog_name == nullptr || pk_catalog_name_len == 0 ||
@@ -549,12 +586,16 @@ SQLRETURN SQLForeignKeysInternal(
   // First fetch the foreign keys from data source.
   StatusRecordOr<DSResults> ds_status_record_or =
       FetchForeignKeysFromDataSource(
-          handle, ToCharStr(pk_catalog_name), pk_catalog_name_len,
-          ToCharStr(pk_schema_name), pk_schema_name_len,
-          ToCharStr(pk_table_name), pk_table_name_len,
-          ToCharStr(fk_catalog_name), fk_catalog_name_len,
-          ToCharStr(fk_schema_name), fk_schema_name_len,
-          ToCharStr(fk_table_name), fk_table_name_len);
+          handle, SqlCharToString(pk_catalog_name, pk_catalog_name_len),
+          pk_catalog_name_len,
+          SqlCharToString(pk_schema_name, pk_schema_name_len),
+          pk_schema_name_len, SqlCharToString(pk_table_name, pk_table_name_len),
+          pk_table_name_len,
+          SqlCharToString(fk_catalog_name, fk_catalog_name_len),
+          fk_catalog_name_len,
+          SqlCharToString(fk_schema_name, fk_schema_name_len),
+          fk_schema_name_len, SqlCharToString(fk_table_name, fk_table_name_len),
+          fk_table_name_len);
   if (!ds_status_record_or) {
     LOG(ERROR) << "SQLForeignKeys::FetchForeignKeysFromDataSource:: "
                << ds_status_record_or.GetStatusRecord().message;
@@ -659,10 +700,14 @@ SQLRETURN SQLTablesInternal(SQLHSTMT stmt_handle, SQLCHAR* catalog_name,
     }
   }
 
-  std::string project_filter = ToCharStr(catalog_name, kMatchAll);
-  std::string dataset_filter = ToCharStr(schema_name, kMatchAll);
-  std::string table_filter = ToCharStr(table_name, kMatchAll);
-  std::string table_type_filter = ToCharStr(table_type, kMatchAll);
+  std::string project_filter =
+      SqlCharToString(catalog_name, catalog_name_len, kMatchAll);
+  std::string dataset_filter =
+      SqlCharToString(schema_name, schema_name_len, kMatchAll);
+  std::string table_filter =
+      SqlCharToString(table_name, table_name_len, kMatchAll);
+  std::string table_type_filter =
+      SqlCharToString(table_type, table_type_len, kMatchAll);
 
   if (!metadata_id && dataset_filter == kMatchAll) {
     auto const dsn = conn_handle.GetDsn();
@@ -794,7 +839,8 @@ SQLRETURN SQLColumnsInternal(SQLHSTMT stmt_handle, SQLCHAR* catalog_name,
   }
 
   std::string catalog_str;
-  if (catalog_name == nullptr || catalog_name_len == 0) {
+  if ((catalog_name == nullptr && IsValidStringLength(catalog_name_len)) ||
+      catalog_name_len == 0) {
     SQLINTEGER catalog_len = 0;
     SQLCHAR current_catalog[256] = {0};
     conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
@@ -814,11 +860,14 @@ SQLRETURN SQLColumnsInternal(SQLHSTMT stmt_handle, SQLCHAR* catalog_name,
     return LogAndReturnCode(handle, input_param_status);
   }
   // catalog_name cannot be search pattern.
-  std::string s_catalog_name = ToCharStr(catalog_name);
+  std::string s_catalog_name = SqlCharToString(catalog_name, catalog_name_len);
   // Rest of the arguments can have search pattern characters.
-  std::string s_dataset_name = ToCharStr(schema_name, kMatchAll);
-  std::string s_table_name = ToCharStr(table_name, kMatchAll);
-  std::string s_column_name = ToCharStr(column_name, kMatchAll);
+  std::string s_dataset_name =
+      SqlCharToString(schema_name, schema_name_len, kMatchAll);
+  std::string s_table_name =
+      SqlCharToString(table_name, table_name_len, kMatchAll);
+  std::string s_column_name =
+      SqlCharToString(column_name, column_name_len, kMatchAll);
   if (!metadata_id && s_dataset_name == kMatchAll) {
     auto const dsn = conn_handle.GetDsn();
     if (dsn.filter_tables_on_default_dataset && !dsn.default_dataset.empty()) {
@@ -956,7 +1005,8 @@ SQLRETURN SQLProcedureInternal(SQLHSTMT stmt_handle, SQLCHAR* catalog_name,
   }
 
   std::string catalog_str;
-  if (catalog_name == nullptr || catalog_name_len == 0) {
+  if ((catalog_name == nullptr && IsValidStringLength(catalog_name_len)) ||
+      catalog_name_len == 0) {
     SQLINTEGER catalog_len = 0;
     SQLCHAR current_catalog[256] = {0};
     conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
@@ -977,9 +1027,12 @@ SQLRETURN SQLProcedureInternal(SQLHSTMT stmt_handle, SQLCHAR* catalog_name,
   }
 
   // Convert parameters to strings
-  std::string project_filter = ToCharStr(catalog_name, kMatchAll);
-  std::string dataset_filter = ToCharStr(schema_name, kMatchAll);
-  std::string proc_filter = ToCharStr(proc_name, kMatchAll);
+  std::string project_filter =
+      SqlCharToString(catalog_name, catalog_name_len, kMatchAll);
+  std::string dataset_filter =
+      SqlCharToString(schema_name, schema_name_len, kMatchAll);
+  std::string proc_filter =
+      SqlCharToString(proc_name, proc_name_len, kMatchAll);
 
   auto filtered_procedure_data_status = FetchBQSQLProceduresData(
       handle, project_filter, dataset_filter, proc_filter, metadata_id);
@@ -1070,7 +1123,8 @@ SQLRETURN SQLProcedureColumnsInternal(
   }
 
   std::string catalog_str;
-  if (catalog_name == nullptr || catalog_name_len == 0) {
+  if ((catalog_name == nullptr && IsValidStringLength(catalog_name_len)) ||
+      catalog_name_len == 0) {
     SQLINTEGER catalog_len = 0;
     SQLCHAR current_catalog[256] = {0};
     conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
@@ -1078,6 +1132,14 @@ SQLRETURN SQLProcedureColumnsInternal(
     catalog_str.assign(reinterpret_cast<char*>(current_catalog), catalog_len);
     catalog_name = reinterpret_cast<SQLCHAR*>(catalog_str.data());
     catalog_name_len = static_cast<SQLSMALLINT>(catalog_str.size());
+  }
+
+  if (!IsValidStringLength(column_name_len)) {
+    LOG(ERROR) << "SQLProcedureColumns:: Invalid column name length";
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_HY090(),
+                             "Invalid buffer length - column name length is "
+                             "invalid"});
   }
 
   auto input_param_status = ValidateProcedureColumnParameters(
@@ -1089,14 +1151,13 @@ SQLRETURN SQLProcedureColumnsInternal(
     return LogAndReturnCode(handle, input_param_status);
   }
 
-  std::string s_catalog_name = ToCharStr(catalog_name);
-  std::string s_dataset_name = ToCharStr(schema_name, kMatchAll);
-  std::string s_proc_name = ToCharStr(proc_name, kMatchAll);
-
-  std::string s_column_name;
-  if (column_name_len != 0) {
-    s_column_name = ToCharStr(column_name, kMatchAll);
-  }
+  std::string s_catalog_name = SqlCharToString(catalog_name, catalog_name_len);
+  std::string s_dataset_name =
+      SqlCharToString(schema_name, schema_name_len, kMatchAll);
+  std::string s_proc_name =
+      SqlCharToString(proc_name, proc_name_len, kMatchAll);
+  std::string s_column_name =
+      SqlCharToString(column_name, column_name_len, kMatchAll);
 
   if (metadata_id == SQL_TRUE) {
     SanitizeIdentifierArgument(s_dataset_name);
@@ -1156,14 +1217,11 @@ SQLRETURN SQLProcedureColumnsInternal(
   return SQL_SUCCESS;
 }
 
-SQLRETURN SQLStatisticsInternal(SQLHSTMT stmt_handle,
-                                SQLCHAR const* catalog_name,
-                                SQLSMALLINT catalog_name_len,
-                                SQLCHAR const* schema_name,
-                                SQLSMALLINT /*schema_name_len*/,
-                                SQLCHAR const* table_name,
-                                SQLSMALLINT /*table_name_len*/,
-                                SQLUSMALLINT unique, SQLUSMALLINT reserved) {
+SQLRETURN SQLStatisticsInternal(
+    SQLHSTMT stmt_handle, SQLCHAR const* catalog_name,
+    SQLSMALLINT catalog_name_len, SQLCHAR const* schema_name,
+    SQLSMALLINT schema_name_len, SQLCHAR const* table_name,
+    SQLSMALLINT table_name_len, SQLUSMALLINT unique, SQLUSMALLINT reserved) {
   StatusRecordOr<StatementHandle*> handle_result =
       ValidateStatementHandle(stmt_handle);
   if (!handle_result) {
@@ -1172,6 +1230,15 @@ SQLRETURN SQLStatisticsInternal(SQLHSTMT stmt_handle,
     return handle_result.GetCalculatedReturnCode();
   }
   StatementHandle& handle = *(*handle_result);
+
+  if (!IsValidStringLength(catalog_name_len) ||
+      !IsValidStringLength(schema_name_len) ||
+      !IsValidStringLength(table_name_len)) {
+    LOG(ERROR) << "SQLStatistics:: Invalid string or buffer length";
+    return LogAndReturnCode(
+        handle,
+        StatusRecord{SQLStates::k_HY090(), "Invalid string or buffer length"});
+  }
 
   if (handle.GetConnectionHandle() == nullptr) {
     LOG(ERROR) << "SQLStatistics:: Internal connection handle is null";
@@ -1184,22 +1251,24 @@ SQLRETURN SQLStatisticsInternal(SQLHSTMT stmt_handle,
   // Resolve catalog (project). Per the spec, catalog_name is not a search
   // pattern. When null/empty, use the connection's current catalog.
   std::string s_catalog_name;
-  if (catalog_name == nullptr || catalog_name_len == 0 ||
-      catalog_name_len == SQL_NULL_DATA) {
+  if (catalog_name == nullptr || catalog_name_len == 0) {
     SQLINTEGER catalog_len = 0;
     SQLCHAR current_catalog[256] = {0};
     conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
                              sizeof(current_catalog), &catalog_len);
-    s_catalog_name = ToCharStr(current_catalog);
+    s_catalog_name = SqlCharToString(
+        current_catalog,
+        std::min<SQLINTEGER>(
+            catalog_len, static_cast<SQLINTEGER>(sizeof(current_catalog) - 1)));
   } else {
-    s_catalog_name = ToCharStr(catalog_name);
+    s_catalog_name = SqlCharToString(catalog_name, catalog_name_len);
   }
 
   // Per the spec, table_name is a required identifier argument (not a search
   // pattern). Applications may pass "dataset.table" in table_name with a null
   // schema_name; we split on '.' to extract the schema in that case.
-  std::string s_schema_name = ToCharStr(schema_name, "");
-  std::string s_table_name = ToCharStr(table_name, "");
+  std::string s_schema_name = SqlCharToString(schema_name, schema_name_len);
+  std::string s_table_name = SqlCharToString(table_name, table_name_len);
 
   if (s_schema_name.empty()) {
     // Try to parse "dataset.table" notation from table_name.

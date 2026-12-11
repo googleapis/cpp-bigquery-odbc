@@ -60,11 +60,13 @@ StatusRecordOr<std::string> ConvertFromCharBuffer(DataBuffer& src_data,
     case SQL_C_WCHAR: {
       auto* wchar_buf = static_cast<SQLWCHAR*>(src_buf);
       if ((result_len > 0) || (result_len == SQL_NTS)) {
+        bool const stop_at_nul =
+            src_result_len == nullptr || result_len == SQL_NTS;
         if (result_len > 0) {
           result_len /= WireWcharSize();
         }
         auto utf8_res = BqConvertSQLWCHARToString(
-            wchar_buf, static_cast<SQLINTEGER>(result_len));
+            wchar_buf, static_cast<SQLINTEGER>(result_len), stop_at_nul);
         if (!utf8_res) {
           LOG(ERROR) << "ConvertFromCharBuffer::BqConvertSQLWCHARToString:: "
                         "UTF-8 conversion failed ";

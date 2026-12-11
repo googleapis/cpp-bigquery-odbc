@@ -35,6 +35,7 @@ extern HINSTANCE g_hDllInstance;
 #include <algorithm>
 #include <chrono>
 #include <codecvt>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -231,8 +232,47 @@ odbc_internal::StatusRecordOr<std::string> Utf16ToUtf8(
 odbc_internal::StatusRecordOr<std::wstring> Utf8ToUtf16(
     std::string_view utf_8_str);
 
+// Returns true if `len` is a valid ODBC input string length (>= 0 or SQL_NTS).
+inline bool IsValidStringLength(SQLINTEGER len) {
+  return len >= 0 || len == SQL_NTS;
+}
+
+// Converts an ODBC (SQLCHAR*, length) input pair to a std::string without
+// reading past `len` bytes:
+// - `ptr == nullptr` returns `default_val`.
+// - `len == SQL_NTS` reads up to the NUL terminator.
+// - `len <= 0` (non-SQL_NTS) returns an empty string without dereferencing
+//   `ptr`.
+// - `len > 0` reads at most `len` bytes, stopping at any embedded NUL.
+inline std::string SqlCharToString(SQLCHAR const* ptr, SQLINTEGER len,
+                                   std::string const& default_val = "") {
+  if (ptr == nullptr) {
+    return default_val;
+  }
+  if (len == SQL_NTS) {
+    return std::string(reinterpret_cast<char const*>(ptr));
+  }
+  if (len <= 0) {
+    return "";
+  }
+  auto const* cptr = reinterpret_cast<char const*>(ptr);
+  auto const max_len = static_cast<size_t>(len);
+  auto const* nul = static_cast<char const*>(std::memchr(cptr, '\0', max_len));
+  size_t const actual_len =
+      nul != nullptr ? static_cast<size_t>(nul - cptr) : max_len;
+  return std::string(cptr, actual_len);
+}
+
+// Converts an ODBC wide-character input buffer into a UTF-8 std::string.
+// `in_str_len` is measured in wire code units (not bytes):
+// - Negative values other than `SQL_NTS` fail with SQLSTATE HY090.
+// - `0` returns an empty string without dereferencing `in_str`.
+// - `SQL_NTS` reads until the terminating NUL code unit.
+// - Positive values read at most `in_str_len` code units, stopping at any
+//   embedded NUL code unit unless `stop_at_nul` is false. In that case,
+//   all explicit-length code units are converted, including embedded NULs.
 odbc_internal::StatusRecordOr<std::string> BqConvertSQLWCHARToString(
-    SQLWCHAR const* in_str, SQLINTEGER in_str_len);
+    SQLWCHAR const* in_str, SQLINTEGER in_str_len, bool stop_at_nul = true);
 
 // Returns true when WcharEncoding=UTF-16LE is set in
 // Supported wire encodings for SQLWCHAR buffers across the ODBC driver

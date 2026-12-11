@@ -48,9 +48,11 @@ using google::cloud::odbc_bq_driver_internal::DSResults;
 using google::cloud::odbc_bq_driver_internal::ExecuteScript;
 using google::cloud::odbc_bq_driver_internal::FetchBQData;
 using google::cloud::odbc_bq_driver_internal::IntValueToOutputBufferResponse;
+using google::cloud::odbc_bq_driver_internal::IsValidStringLength;
 using google::cloud::odbc_bq_driver_internal::LogAndReturnCode;
 using google::cloud::odbc_bq_driver_internal::PopulateScriptChildJobs;
 using google::cloud::odbc_bq_driver_internal::ResultSet;
+using google::cloud::odbc_bq_driver_internal::SqlCharToString;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using google::cloud::odbc_bq_driver_internal::StmtStates;
 using google::cloud::odbc_bq_driver_internal::StringValueToOutputBufferResponse;
@@ -1293,16 +1295,17 @@ SQLRETURN SQLSetCursorNameInternal(SQLHSTMT statement_handle,
   }
   StatementHandle& stmt_handle = *(*handle_result);
 
-  std::string name = ToCharStr(cursor_name);
-
-  if (absl::StartsWith(name, "SQLCUR") || absl::StartsWith(name, "SQL_CUR")) {
-    StatusRecord status_record = {SQLStates::k_34000(), "Invalid cursor name"};
+  if (!IsValidStringLength(name_len)) {
+    StatusRecord status_record = {SQLStates::k_HY090(),
+                                  "Invalid string length"};
     LOG(ERROR) << "SQLSetCursorName:: " << status_record.message;
     return LogAndReturnCode(stmt_handle, status_record);
   }
-  if (name_len < 0 && name_len != SQL_NTS) {
-    StatusRecord status_record = {SQLStates::k_HY090(),
-                                  "Invalid string length"};
+
+  std::string name = SqlCharToString(cursor_name, name_len);
+
+  if (absl::StartsWith(name, "SQLCUR") || absl::StartsWith(name, "SQL_CUR")) {
+    StatusRecord status_record = {SQLStates::k_34000(), "Invalid cursor name"};
     LOG(ERROR) << "SQLSetCursorName:: " << status_record.message;
     return LogAndReturnCode(stmt_handle, status_record);
   }

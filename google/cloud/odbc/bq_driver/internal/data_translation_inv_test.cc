@@ -391,6 +391,35 @@ TEST(ConvertFromBuffer, FromSqlCWcharBasic) {
   EXPECT_EQ(conv_status.GetStatusRecord().message, "Conversion is unsupported");
 }
 
+TEST(ConvertFromBuffer, FromSqlCWcharPreservesExplicitLengthEmbeddedNul) {
+  SQLWCHAR value[] = {'a', 'b', 0, 'c', 'd', 'X'};
+  SQLLEN data_size = 5 * sizeof(SQLWCHAR);
+  DataBuffer data = {SQL_C_WCHAR, value, sizeof(value), &data_size};
+
+  auto result = ConvertFromBuffer(data, SQL_WCHAR);
+  ASSERT_STATUS_RECORD_OK(result);
+  EXPECT_EQ(*result, std::string("ab\0cd", 5));
+
+  // SQL_NTS still treats the first NUL as the end of the value.
+  data_size = SQL_NTS;
+  result = ConvertFromBuffer(data, SQL_WCHAR);
+  ASSERT_STATUS_RECORD_OK(result);
+  EXPECT_EQ(*result, "ab");
+
+  // Without an indicator, the buffer length is treated as a capacity.
+  DataBuffer no_indicator = {SQL_C_WCHAR, value, sizeof(value), nullptr};
+  result = ConvertFromBuffer(no_indicator, SQL_WCHAR);
+  ASSERT_STATUS_RECORD_OK(result);
+  EXPECT_EQ(*result, "ab");
+
+  // A leading NUL is also data with an explicit positive length.
+  value[0] = 0;
+  data_size = 5 * sizeof(SQLWCHAR);
+  result = ConvertFromBuffer(data, SQL_WCHAR);
+  ASSERT_STATUS_RECORD_OK(result);
+  EXPECT_EQ(*result, std::string("\0b\0cd", 5));
+}
+
 TEST(ConvertFromBuffer, FromSqlCWcharInvalidBufferLength) {
   SQLWCHAR wstr[10] = {0};
   SQLLEN data_size = -1;  // Invalid length
