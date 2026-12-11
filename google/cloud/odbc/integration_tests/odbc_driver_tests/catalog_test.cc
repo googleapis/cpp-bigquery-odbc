@@ -2656,4 +2656,382 @@ TEST(CatalogTest, ANSI_SQLSpecialColumns_SQL_ROWVER) {
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
+#ifndef BQ_DRIVER_INTEGRATION_TESTS
+static std::vector<SQLWCHAR> AsSqlWChar(std::string const& value) {
+  std::vector<SQLWCHAR> out;
+  out.reserve(value.size() + 1);
+  for (char ch : value) {
+    out.push_back(static_cast<SQLWCHAR>(static_cast<unsigned char>(ch)));
+  }
+  out.push_back(0);
+  return out;
+}
+
+static std::string GetStmtSqlState(SQLHSTMT hstmt) {
+  SQLCHAR sql_state[6] = {0};
+  SQLINTEGER native_error = 0;
+  SQLCHAR message[1024] = {0};
+  SQLSMALLINT message_len = 0;
+  SQLRETURN diag_rc = SQLGetDiagRec(
+      SQL_HANDLE_STMT, hstmt, 1, sql_state, &native_error, message,
+      static_cast<SQLSMALLINT>(sizeof(message)), &message_len);
+  if (diag_rc == SQL_SUCCESS || diag_rc == SQL_SUCCESS_WITH_INFO) {
+    return std::string(reinterpret_cast<char const*>(sql_state));
+  }
+  return {};
+}
+
+static void VerifyEmptyTablePrivilegesResultSet(SQLHSTMT hstmt) {
+  ExpectedColMetadata const expected[] = {
+      {"TABLE_CAT", SQL_WVARCHAR, 128, 0, SQL_NULLABLE},
+      {"TABLE_SCHEM", SQL_WVARCHAR, 1024, 0, SQL_NULLABLE},
+      {"TABLE_NAME", SQL_WVARCHAR, 1024, 0, SQL_NULLABLE},
+      {"GRANTOR", SQL_WVARCHAR, 1024, 0, SQL_NULLABLE},
+      {"GRANTEE", SQL_WVARCHAR, 1024, 0, SQL_NO_NULLS},
+      {"PRIVILEGE", SQL_WVARCHAR, 32, 0, SQL_NO_NULLS},
+      {"IS_GRANTABLE", SQL_WVARCHAR, 3, 0, SQL_NULLABLE},
+  };
+  VerifyResultSetMetadata(hstmt, static_cast<SQLSMALLINT>(std::size(expected)),
+                          expected);
+  EXPECT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_ValidTable) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  auto status = SQLTablePrivileges(
+      conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+      ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+      ToSqlChar(kCatalogDatasetTableWithPK.c_str()), SQL_NTS);
+  CheckError(status, "SQLTablePrivileges", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_DottedTableName) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  auto status = SQLTablePrivileges(
+      conn->hstmt, nullptr, 0, nullptr, 0,
+      ToSqlChar(kCatalogDatasetTableWithPKFull.c_str()), SQL_NTS);
+  CheckError(status, "SQLTablePrivileges", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_NullAndEmptyArguments) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_METADATA_ID,
+                           ToSqlPointer(static_cast<SQLULEN>(SQL_FALSE)), 0),
+            SQL_SUCCESS);
+
+  auto status =
+      SQLTablePrivileges(conn->hstmt, nullptr, 0, nullptr, 0, nullptr, 0);
+  CheckError(status, "SQLTablePrivileges(all null)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  ASSERT_EQ(SQLCloseCursor(conn->hstmt), SQL_SUCCESS);
+
+  status = SQLTablePrivileges(conn->hstmt, ToSqlChar(kNullString.c_str()),
+                              SQL_NTS, ToSqlChar(kNullString.c_str()), SQL_NTS,
+                              ToSqlChar(kNullString.c_str()), SQL_NTS);
+  CheckError(status, "SQLTablePrivileges(empty SQL_NTS)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  ASSERT_EQ(SQLCloseCursor(conn->hstmt), SQL_SUCCESS);
+
+  status = SQLTablePrivileges(conn->hstmt, nullptr, 0, nullptr, 0,
+                              ToSqlChar(kNullString.c_str()), 0);
+  CheckError(status, "SQLTablePrivileges(empty len 0)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_SearchPatterns) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_METADATA_ID,
+                           ToSqlPointer(static_cast<SQLULEN>(SQL_FALSE)), 0),
+            SQL_SUCCESS);
+
+  auto status =
+      SQLTablePrivileges(conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+                         ToSqlChar("%"), SQL_NTS, ToSqlChar("%"), SQL_NTS);
+  CheckError(status, "SQLTablePrivileges(% wildcard)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  ASSERT_EQ(SQLCloseCursor(conn->hstmt), SQL_SUCCESS);
+
+  std::string const schema_pattern =
+      kDatasetName.substr(0, kDatasetName.size() - 1) + "_";
+  status = SQLTablePrivileges(conn->hstmt, ToSqlChar(kCatalogName.c_str()),
+                              SQL_NTS, ToSqlChar(schema_pattern.c_str()),
+                              SQL_NTS, ToSqlChar("ODBC_%"), SQL_NTS);
+  CheckError(status, "SQLTablePrivileges(_ wildcard)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_NonExistentTable) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  auto status =
+      SQLTablePrivileges(conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+                         ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+                         ToSqlChar("table_that_does_not_exist"), SQL_NTS);
+  CheckError(status, "SQLTablePrivileges", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_MetadataIdTrue_TrailingSpaces) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_METADATA_ID,
+                           ToSqlPointer(static_cast<SQLULEN>(SQL_TRUE)), 0),
+            SQL_SUCCESS);
+
+  std::string const table_with_spaces = kCatalogDatasetTableWithPK + "   ";
+  auto status =
+      SQLTablePrivileges(conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+                         ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+                         ToSqlChar(table_with_spaces.c_str()), SQL_NTS);
+  CheckError(status, "SQLTablePrivileges(METADATA_ID=SQL_TRUE)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_MaxRowsAndExplicitLengths) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_MAX_ROWS,
+                           ToSqlPointer(static_cast<SQLULEN>(1)), 0),
+            SQL_SUCCESS);
+
+  auto status = SQLTablePrivileges(
+      conn->hstmt, ToSqlChar(kCatalogName.c_str()),
+      static_cast<SQLSMALLINT>(kCatalogName.size()),
+      ToSqlChar(kDatasetName.c_str()),
+      static_cast<SQLSMALLINT>(kDatasetName.size()),
+      ToSqlChar(kCatalogDatasetTableWithPK.c_str()),
+      static_cast<SQLSMALLINT>(kCatalogDatasetTableWithPK.size()));
+  CheckError(status, "SQLTablePrivileges(explicit lengths)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, ANSI_SQLTablePrivileges_ValidTable) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
+
+  auto status = SQLTablePrivilegesA(
+      conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+      ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+      ToSqlChar(kCatalogDatasetTableWithPK.c_str()), SQL_NTS);
+  CheckError(status, "SQLTablePrivilegesA", conn, true);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivilegesW_ValidTable) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  auto catalog = AsSqlWChar(kCatalogName);
+  auto schema = AsSqlWChar(kDatasetName);
+  auto table = AsSqlWChar(kCatalogDatasetTableWithPK);
+
+  auto status =
+      SQLTablePrivilegesW(conn->hstmt, catalog.data(), SQL_NTS, schema.data(),
+                          SQL_NTS, table.data(), SQL_NTS);
+  CheckError(status, "SQLTablePrivilegesW", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+  ASSERT_EQ(SQLCloseCursor(conn->hstmt), SQL_SUCCESS);
+
+  SQLWCHAR empty[] = {0};
+  status = SQLTablePrivilegesW(
+      conn->hstmt, catalog.data(),
+      static_cast<SQLSMALLINT>(kCatalogName.size()), schema.data(),
+      static_cast<SQLSMALLINT>(kDatasetName.size()), empty, 0);
+  CheckError(status, "SQLTablePrivilegesW(explicit lengths)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_CursorLifecycleAndQueryIsolation) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  auto status = SQLTablePrivileges(
+      conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+      ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+      ToSqlChar(kCatalogDatasetTableWithPK.c_str()), SQL_NTS);
+  CheckError(status, "SQLTablePrivileges", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  EXPECT_EQ(SQLFetch(conn->hstmt), SQL_NO_DATA);
+
+  ASSERT_EQ(SQLCloseCursor(conn->hstmt), SQL_SUCCESS);
+
+  status = SQLTablePrivileges(conn->hstmt, ToSqlChar(kCatalogName.c_str()),
+                              SQL_NTS, ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+                              ToSqlChar(kCatalogDatasetTableWithPK.c_str()),
+                              SQL_NTS);
+  CheckError(status, "SQLTablePrivileges(re-execute)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  VerifyEmptyTablePrivilegesResultSet(conn->hstmt);
+
+  ASSERT_EQ(SQLFreeStmt(conn->hstmt, SQL_CLOSE), SQL_SUCCESS);
+
+  status =
+      SQLExecDirect(conn->hstmt, ToSqlChar("SELECT 1 AS PRIVILEGE"), SQL_NTS);
+  CheckError(status, "SQLExecDirect", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  SQLSMALLINT col_count = 0;
+  ASSERT_EQ(SQLNumResultCols(conn->hstmt, &col_count), SQL_SUCCESS);
+  ASSERT_EQ(col_count, 1);
+
+  SQLCHAR col_name[64] = {0};
+  SQLSMALLINT name_len = 0;
+  SQLSMALLINT data_type = 0;
+  SQLULEN col_size = 0;
+  SQLSMALLINT decimal_digits = 0;
+  SQLSMALLINT nullable = 0;
+  ASSERT_EQ(
+      SQLDescribeCol(conn->hstmt, 1, col_name,
+                     static_cast<SQLSMALLINT>(sizeof(col_name)), &name_len,
+                     &data_type, &col_size, &decimal_digits, &nullable),
+      SQL_SUCCESS);
+  EXPECT_STREQ(reinterpret_cast<char const*>(col_name), "PRIVILEGE");
+  EXPECT_EQ(data_type, SQL_BIGINT);
+
+  ASSERT_EQ(SQLFetch(conn->hstmt), SQL_SUCCESS);
+  std::int64_t value = 0;
+  SQLLEN indicator = 0;
+  ASSERT_EQ(SQLGetData(conn->hstmt, 1, SQL_C_SBIGINT, &value, sizeof(value),
+                       &indicator),
+            SQL_SUCCESS);
+  EXPECT_EQ(value, 1);
+
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_OpenCursor_Returns24000) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  auto status = SQLTablePrivileges(
+      conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+      ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+      ToSqlChar(kCatalogDatasetTableWithPK.c_str()), SQL_NTS);
+  CheckError(status, "SQLTablePrivileges", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  status = SQLTablePrivileges(conn->hstmt, ToSqlChar(kCatalogName.c_str()),
+                              SQL_NTS, ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+                              ToSqlChar(kCatalogDatasetTableWithPK.c_str()),
+                              SQL_NTS);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(GetStmtSqlState(conn->hstmt), "24000");
+
+  EXPECT_EQ(SQLFreeStmt(conn->hstmt, SQL_CLOSE), SQL_SUCCESS);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest,
+     SQLTablePrivileges_MetadataIdTrue_NullArguments_ReturnsHY009) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_METADATA_ID,
+                           ToSqlPointer(static_cast<SQLULEN>(SQL_TRUE)), 0),
+            SQL_SUCCESS);
+
+  auto status = SQLTablePrivileges(
+      conn->hstmt, nullptr, 0, ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+      ToSqlChar(kCatalogDatasetTableWithPK.c_str()), SQL_NTS);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(GetStmtSqlState(conn->hstmt), "HY009");
+
+  status = SQLTablePrivileges(
+      conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS, nullptr, 0,
+      ToSqlChar(kCatalogDatasetTableWithPK.c_str()), SQL_NTS);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(GetStmtSqlState(conn->hstmt), "HY009");
+
+  status =
+      SQLTablePrivileges(conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+                         ToSqlChar(kDatasetName.c_str()), SQL_NTS, nullptr, 0);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(GetStmtSqlState(conn->hstmt), "HY009");
+
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST(CatalogTest, SQLTablePrivileges_InvalidLength_ReturnsHY090) {
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+
+  SQLSMALLINT constexpr kInvalidNegativeLen = -7;
+
+  auto status = SQLTablePrivileges(
+      conn->hstmt, ToSqlChar(kCatalogName.c_str()), kInvalidNegativeLen,
+      ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+      ToSqlChar(kCatalogDatasetTableWithPK.c_str()), SQL_NTS);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_THAT(GetStmtSqlState(conn->hstmt), ::testing::AnyOf("HY090", "S1090"));
+
+  status = SQLTablePrivileges(
+      conn->hstmt, ToSqlChar(kCatalogName.c_str()), SQL_NTS,
+      ToSqlChar(kDatasetName.c_str()), kInvalidNegativeLen,
+      ToSqlChar(kCatalogDatasetTableWithPK.c_str()), SQL_NTS);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_THAT(GetStmtSqlState(conn->hstmt), ::testing::AnyOf("HY090", "S1090"));
+
+  status = SQLTablePrivileges(conn->hstmt, ToSqlChar(kCatalogName.c_str()),
+                              SQL_NTS, ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+                              ToSqlChar(kCatalogDatasetTableWithPK.c_str()),
+                              kInvalidNegativeLen);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_THAT(GetStmtSqlState(conn->hstmt), ::testing::AnyOf("HY090", "S1090"));
+
+  std::string const long_catalog(129, 'a');
+  status = SQLTablePrivileges(conn->hstmt, ToSqlChar(long_catalog.c_str()),
+                              SQL_NTS, ToSqlChar(kDatasetName.c_str()), SQL_NTS,
+                              ToSqlChar(kCatalogDatasetTableWithPK.c_str()),
+                              SQL_NTS);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(GetStmtSqlState(conn->hstmt), "HY090");
+
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+#endif
+
 }  // namespace google::cloud::odbc_tests
