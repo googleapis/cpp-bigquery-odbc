@@ -14,15 +14,12 @@
 
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_client_interface/setenv.h"
+#include "google/cloud/odbc/testing/utils/scoped_log_capture.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/internal/getenv.h"
-#include "absl/log/globals.h"
-#include "absl/log/log_sink.h"
-#include "absl/log/log_sink_registry.h"
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
 #include <random>
 #include <thread>
 #include <vector>
@@ -35,6 +32,7 @@ using ::google::cloud::odbc_bigquery_client_interface::UnsetEnv;
 using ::google::cloud::odbc_internal::SQLStates;
 using ::google::cloud::odbc_internal::StatusRecord;
 using ::google::cloud::odbc_internal::StatusRecordOr;
+using google::cloud::odbc_testing_utils::ScopedLogCapture;
 using google::cloud::odbc_testing_utils::StatusRecordIs;
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
@@ -1362,42 +1360,6 @@ TEST(GetDsnSectionWin, NonExistentDsnReturnsError) {
 }
 #endif  // _WIN32
 
-namespace {
-
-class ScopedLogCapture : public absl::LogSink {
- public:
-  ScopedLogCapture() : prev_min_level_(absl::MinLogLevel()) {
-    absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfo);
-    absl::AddLogSink(this);
-  }
-  ~ScopedLogCapture() override {
-    absl::RemoveLogSink(this);
-    absl::SetMinLogLevel(prev_min_level_);
-  }
-
-  void Send(absl::LogEntry const& entry) override {
-    std::lock_guard<std::mutex> lock(mu_);
-    messages_.emplace_back(entry.text_message());
-  }
-
-  std::string JoinedMessages() const {
-    std::lock_guard<std::mutex> lock(mu_);
-    std::string out;
-    for (auto const& msg : messages_) {
-      out.append(msg);
-      out.push_back('\n');
-    }
-    return out;
-  }
-
- private:
-  absl::LogSeverityAtLeast prev_min_level_;
-  mutable std::mutex mu_;
-  std::vector<std::string> messages_;
-};
-
-}  // namespace
-
 TEST(ConnectionRedaction,
      IsSensitiveConnectionAttributeMatchesCaseInsensitive) {
   EXPECT_TRUE(IsSensitiveConnectionAttribute("PWD"));
@@ -1473,9 +1435,21 @@ TEST(ConnectionRedaction,
   // Unclosed brace fails closed without leaking remainder.
   EXPECT_EQ(RedactConnectionString("ProxyPwd={secret;tail;DSN=MyDsn"),
             "ProxyPwd=****");
-  // Non-sensitive braced value containing ';' is preserved intact.
+  // Non-sensitive values follow the parser's semicolon delimiter.
   EXPECT_EQ(RedactConnectionString("Driver={BigQuery;Driver};ProxyPwd={s;e;c}"),
-            "Driver={BigQuery;Driver};ProxyPwd=****");
+            "Driver={BigQuery;<invalid>;ProxyPwd=****");
+}
+
+TEST(ConnectionRedaction,
+     RedactConnectionStringDoesNotHideSecretsBehindNonSensitiveBraces) {
+  EXPECT_EQ(RedactConnectionString("Catalog={foo;ProxyPwd=bar"),
+            "Catalog={foo;ProxyPwd=****");
+  EXPECT_EQ(RedactConnectionString("Driver={a{b};ProxyPwd=bar"),
+            "Driver={a{b};ProxyPwd=****");
+  EXPECT_EQ(RedactConnectionString("Catalog={foo;ProxyPwd=bar};DSN=MyDsn"),
+            "Catalog={foo;ProxyPwd=****;DSN=MyDsn");
+  EXPECT_EQ(RedactConnectionString("Catalog={foo};RefreshToken=secret"),
+            "Catalog={foo};RefreshToken=****");
 }
 
 TEST(ConnectionRedaction, RedactConnectionStringDoesNotEchoInvalidParts) {
@@ -1511,6 +1485,7 @@ TEST(ConnectionRedaction,
     auto status = ParseConnectionString(bad_conn_str);
     EXPECT_FALSE(status.Ok());
     std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, HasSubstr("Invalid connection string part."));
     EXPECT_THAT(logs, Not(HasSubstr("SecretInvalidPart")));
   }
 }

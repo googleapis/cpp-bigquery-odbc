@@ -850,8 +850,10 @@ std::string RedactConnectionString(std::string_view conn_str) {
       continue;
     }
 
-    // Found '=' at eq_pos. Scan the value, honoring ODBC brace escaping
-    // ({...} with '}}' escaping literal '}') and nested JSON braces.
+    // Only scan braces for sensitive values. For other attributes, honor
+    // ParseConnectionString's semicolon delimiter so a malformed brace
+    // cannot hide a subsequent credential from redaction.
+    std::string_view const key = conn_str.substr(pos, eq_pos - pos);
     std::size_t const val_start = eq_pos + 1;
     std::size_t val_scan = val_start;
     while (val_scan < len &&
@@ -859,7 +861,8 @@ std::string RedactConnectionString(std::string_view conn_str) {
       ++val_scan;
     }
 
-    if (val_scan < len && conn_str[val_scan] == '{') {
+    if (IsSensitiveConnectionAttribute(key) && val_scan < len &&
+        conn_str[val_scan] == '{') {
       int brace_depth = 1;
       ++val_scan;
       while (val_scan < len && brace_depth > 0) {
@@ -881,7 +884,6 @@ std::string RedactConnectionString(std::string_view conn_str) {
       ++val_scan;
     }
 
-    std::string_view const key = conn_str.substr(pos, eq_pos - pos);
     std::string_view const value =
         conn_str.substr(val_start, val_scan - val_start);
     result.append(key);

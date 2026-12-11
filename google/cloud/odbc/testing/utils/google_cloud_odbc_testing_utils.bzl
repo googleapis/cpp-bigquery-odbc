@@ -18,6 +18,7 @@
 
 google_cloud_odbc_testing_utils_hdrs = [
     "env_vars.h",
+    "scoped_log_capture.h",
     "status_matchers.h",
 ]
 

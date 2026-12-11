@@ -68,7 +68,6 @@ using ::google::cloud::bigquery_v2_minimal_internal::ErrorProto;
 using ::google::cloud::bigquery_v2_minimal_internal::GetQueryResults;
 using ::google::cloud::bigquery_v2_minimal_internal::PostQueryResults;
 using ::google::cloud::bigquery_v2_minimal_internal::QueryParameter;
-using ::google::cloud::bigquery_v2_minimal_internal::QueryParameterValue;
 using ::google::cloud::bigquery_v2_minimal_internal::QueryRequest;
 using ::google::cloud::bigquery_v2_minimal_internal::RowData;
 using ::google::cloud::bigquery_v2_minimal_internal::TableFieldSchema;
@@ -127,9 +126,9 @@ TEST(LogRedaction, RedactJsonForLoggingRedactsRowsArrowAndParameters) {
   EXPECT_THAT(dumped, Not(HasSubstr("QUJDREVGRw==")));
 }
 
-TEST(LogRedaction, RedactJsonForLoggingTruncatesSqlTextAndPreservesQueryObj) {
+TEST(LogRedaction, RedactJsonForLoggingRedactsSqlTextAndPreservesQueryObj) {
   std::string const short_sql = "SELECT 1";
-  std::string const exact_sql(kMaxLoggedSqlLength, 'A');
+  std::string const exact_sql(128, 'A');
   std::string const long_sql = "SELECT * FROM sensitive_table WHERE " +
                                std::string(120, 'x') + " SECRET_TAIL";
 
@@ -147,25 +146,24 @@ TEST(LogRedaction, RedactJsonForLoggingTruncatesSqlTextAndPreservesQueryObj) {
 
   RedactJsonForLogging(payload);
 
-  EXPECT_EQ(payload["query"], short_sql);
-  std::string const truncated = payload["configuration"]["query"]["query"];
-  EXPECT_EQ(truncated.size(), kMaxLoggedSqlLength + 3);
-  EXPECT_EQ(truncated, long_sql.substr(0, kMaxLoggedSqlLength) + "...");
-  EXPECT_THAT(truncated, Not(HasSubstr("SECRET_TAIL")));
+  EXPECT_EQ(payload["query"], "<redacted>");
+  EXPECT_EQ(payload["configuration"]["query"]["query"], "<redacted>");
   EXPECT_EQ(payload["configuration"]["query"]["destinationTable"]["tableId"],
             "dest_tbl");
   EXPECT_EQ(payload["statistics"]["scriptStatistics"]["stackFrames"][0]["text"],
-            truncated);
+            "<redacted>");
   EXPECT_EQ(payload["statistics"]["scriptStatistics"]["stackFrames"][1]["text"],
-            exact_sql);
+            "<redacted>");
+  EXPECT_EQ(payload["statistics"]["scriptStatistics"]["stackFrames"][0]
+                   ["startLine"],
+            1);
 }
 
-TEST(LogRedaction, TruncateSqlForLoggingRespectsUtf8Boundary) {
-  // 127 ASCII bytes + 3-byte UTF-8 character (U+3042) + trailing text.
+TEST(LogRedaction, RedactJsonForLoggingRedactsUnicodeSql) {
   std::string const sql = std::string(127, 'a') + "\xE3\x81\x82" + "tail";
-  std::string const truncated = TruncateSqlForLogging(sql);
-  // Cuts before the 3-byte character rather than splitting it.
-  EXPECT_EQ(truncated, std::string(127, 'a') + "...");
+  nlohmann::json payload = {{"query", sql}};
+  RedactJsonForLogging(payload);
+  EXPECT_EQ(payload["query"], "<redacted>");
 }
 
 TEST(LogRedaction, GetRedactedJsonRegRespHandlesInvalidUtf8WithoutThrowing) {
@@ -173,7 +171,7 @@ TEST(LogRedaction, GetRedactedJsonRegRespHandlesInvalidUtf8WithoutThrowing) {
   req.set_query(std::string("SELECT '\xFF\xFE\x80' AS raw_bytes"));
   req.set_location("US");
   QueryParameter param;
-  param.name = "secret_param";
+  param.name = std::string("secret_param\xFF");
   param.parameter_type.type = "STRING";
   param.parameter_value.value = "top-secret-param-value";
   req.set_query_parameters({param});
@@ -181,6 +179,8 @@ TEST(LogRedaction, GetRedactedJsonRegRespHandlesInvalidUtf8WithoutThrowing) {
   std::string output;
   EXPECT_NO_THROW(output = GetRedactedJsonRegResp<QueryRequest>(req));
   EXPECT_THAT(output, HasSubstr("US"));
+  EXPECT_THAT(output, HasSubstr("secret_param"));
+  EXPECT_EQ(nlohmann::json::parse(output)["query"], "<redacted>");
   EXPECT_THAT(output, HasSubstr("<redacted>"));
   EXPECT_THAT(output, Not(HasSubstr("top-secret-param-value")));
 }
@@ -205,6 +205,10 @@ TEST(LogRedaction, GetRedactedJsonRegRespRedactsQueryResultsPayloads) {
 
   std::string const post_out =
       GetRedactedJsonRegResp<PostQueryResults>(post_results);
+  nlohmann::json post_expected;
+  to_json(post_expected, post_results);
+  RedactJsonForLogging(post_expected);
+  EXPECT_EQ(nlohmann::json::parse(post_out), post_expected);
   EXPECT_THAT(post_out, HasSubstr("job-123"));
   EXPECT_THAT(post_out, HasSubstr("col1"));
   EXPECT_THAT(post_out, HasSubstr("sample error"));
@@ -223,12 +227,45 @@ TEST(LogRedaction, GetRedactedJsonRegRespRedactsQueryResultsPayloads) {
 
   std::string const get_out =
       GetRedactedJsonRegResp<GetQueryResults>(get_results);
+  nlohmann::json get_expected;
+  to_json(get_expected, get_results);
+  RedactJsonForLogging(get_expected);
+  EXPECT_EQ(nlohmann::json::parse(get_out), get_expected);
   EXPECT_THAT(get_out, HasSubstr("job-456"));
   EXPECT_THAT(get_out, HasSubstr("<redacted (1 rows)>"));
   EXPECT_THAT(get_out, Not(HasSubstr("sensitive-row-payload")));
   EXPECT_THAT(get_out, Not(HasSubstr("arrow-secret-data")));
   EXPECT_THAT(get_out, Not(HasSubstr("serializedRecordBatch")));
   EXPECT_THAT(get_out, Not(HasSubstr("YXJyb3ctc2VjcmV0LWRhdGE")));
+  EXPECT_EQ(post_results.rows.size(), 1);
+  EXPECT_EQ(get_results.rows.size(), 1);
+  EXPECT_EQ(post_results.arrow_record_batch.serialized_record_batch,
+            "arrow-secret-data");
+  EXPECT_EQ(get_results.arrow_record_batch.serialized_record_batch,
+            "arrow-secret-data");
+}
+
+TEST(LogRedaction, LargeQueryResultsLogContainsOnlyMetadataAndRowCount) {
+  GetQueryResults results;
+  results.job_reference.job_id = "large-job";
+  results.total_rows = 1000;
+  results.page_row_count = 64;
+  RowData row;
+  row.columns.push_back(ColumnData{std::string(8192, 'x'), false});
+  results.rows.assign(64, row);
+  results.arrow_record_batch.serialized_record_batch =
+      std::string(1024 * 1024, 'y');
+  auto const output = GetRedactedJsonRegResp<GetQueryResults>(results);
+  auto const logged = nlohmann::json::parse(output);
+  EXPECT_EQ(logged["rows"], "<redacted (64 rows)>");
+  EXPECT_EQ(logged["arrowRecordBatch"], "<redacted>");
+  EXPECT_EQ(logged["totalRows"], 1000);
+  EXPECT_EQ(logged["pageRowCount"], "64");
+  EXPECT_EQ(logged["jobReference"]["jobId"], "large-job");
+  EXPECT_LT(output.size(), 4096);
+  EXPECT_EQ(results.rows.size(), 64);
+  EXPECT_EQ(results.arrow_record_batch.serialized_record_batch.size(),
+            1024 * 1024);
 }
 
 }  // namespace

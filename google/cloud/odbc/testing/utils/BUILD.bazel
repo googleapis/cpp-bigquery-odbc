@@ -25,6 +25,10 @@ cc_library(
     hdrs = google_cloud_odbc_testing_utils_hdrs,
     visibility = ["//visibility:public"],
     deps = [
+        "@abseil-cpp//absl/log:globals",
+        "@abseil-cpp//absl/log:log_entry",
+        "@abseil-cpp//absl/log:log_sink",
+        "@abseil-cpp//absl/log:log_sink_registry",
         "@com_google_cloud_cpp//:experimental-bigquery-rest",
         "@googletest//:gtest",
     ],
