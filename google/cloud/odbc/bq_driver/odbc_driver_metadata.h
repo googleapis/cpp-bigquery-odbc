@@ -195,6 +195,28 @@ SQLRETURN SQLStatisticsInternal(
     SQLSMALLINT schema_name_len, SQLCHAR const* table_name,
     SQLSMALLINT table_name_len, SQLUSMALLINT unique, SQLUSMALLINT reserved);
 
+// Implements the semantics for SQLTablePrivileges ODBC API
+// as per the ODBC 3.8 spec and the design doc.
+//
+// Design Doc: http://go/bq-odbc-sql-table-privileges-design
+// ODBC Spec:
+// https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqltableprivileges-function
+SQLRETURN SQLTablePrivilegesInternal(SQLHSTMT stmt_handle,
+                                     SQLCHAR const* catalog_name,
+                                     SQLSMALLINT catalog_name_len,
+                                     SQLCHAR const* schema_name,
+                                     SQLSMALLINT schema_name_len,
+                                     SQLCHAR const* table_name,
+                                     SQLSMALLINT table_name_len);
+
+SQLRETURN SQLTablePrivilegesWInternal(SQLHSTMT stmt_handle,
+                                      SQLWCHAR const* catalog_name,
+                                      SQLSMALLINT catalog_name_len,
+                                      SQLWCHAR const* schema_name,
+                                      SQLSMALLINT schema_name_len,
+                                      SQLWCHAR const* table_name,
+                                      SQLSMALLINT table_name_len);
+
 }  // namespace google::cloud::odbc_bq_driver
 
 #endif  // CPP_BIGQUERY_ODBC_GOOGLE_CLOUD_ODBC_BQ_DRIVER_ODBC_DRIVER_METADATA_H
