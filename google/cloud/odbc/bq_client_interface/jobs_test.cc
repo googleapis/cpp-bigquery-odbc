@@ -14,14 +14,11 @@
 
 #include "google/cloud/odbc/bq_client_interface/jobs.h"
 #include "google/cloud/odbc/internal/sql_state_constants.h"
+#include "google/cloud/odbc/testing/utils/scoped_log_capture.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/bigquery/v2/minimal/mocks/mock_job_connection.h"
 #include "google/cloud/mocks/mock_stream_range.h"
-#include "absl/log/globals.h"
-#include "absl/log/log_sink.h"
-#include "absl/log/log_sink_registry.h"
 #include <gmock/gmock.h>
-#include <mutex>
 #include <vector>
 
 namespace google::cloud::odbc_bigquery_client_interface {
@@ -51,6 +48,7 @@ using ::google::cloud::bigquery_v2_minimal_internal::ScriptOptions;
 using ::google::cloud::bigquery_v2_minimal_internal::StateFilter;
 using google::cloud::odbc_internal::SQLStates;
 using google::cloud::odbc_internal::StatusRecordOr;
+using google::cloud::odbc_testing_utils::ScopedLogCapture;
 using google::cloud::odbc_testing_utils::StatusRecordIs;
 using ::testing::Contains;
 using ::testing::HasSubstr;
@@ -1110,43 +1108,7 @@ TEST(FilterQueryResults, FilterQueryResultsFailureUnauthenticatedrequest) {
               StatusRecordIs(SQLStates::k_28000(), HasSubstr("denied")));
 }
 
-namespace {
-
-class ScopedLogCapture : public absl::LogSink {
- public:
-  ScopedLogCapture() : prev_min_level_(absl::MinLogLevel()) {
-    absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfo);
-    absl::AddLogSink(this);
-  }
-  ~ScopedLogCapture() override {
-    absl::RemoveLogSink(this);
-    absl::SetMinLogLevel(prev_min_level_);
-  }
-
-  void Send(absl::LogEntry const& entry) override {
-    std::lock_guard<std::mutex> lock(mu_);
-    messages_.emplace_back(entry.text_message());
-  }
-
-  std::string JoinedMessages() const {
-    std::lock_guard<std::mutex> lock(mu_);
-    std::string out;
-    for (auto const& msg : messages_) {
-      out.append(msg);
-      out.push_back('\n');
-    }
-    return out;
-  }
-
- private:
-  absl::LogSeverityAtLeast prev_min_level_;
-  mutable std::mutex mu_;
-  std::vector<std::string> messages_;
-};
-
-}  // namespace
-
-TEST(JobsLogRedaction, QueryRedactsParametersRowsArrowAndTruncatesSql) {
+TEST(JobsLogRedaction, QueryRedactsParametersRowsArrowAndSql) {
   Options options;
   std::string const project_id = "proj-redact";
   QueryRequest query_request;
@@ -1187,6 +1149,9 @@ TEST(JobsLogRedaction, QueryRedactsParametersRowsArrowAndTruncatesSql) {
   EXPECT_THAT(logs, Not(HasSubstr("ARROW_SECRET_BYTES")));
   EXPECT_THAT(logs, Not(HasSubstr("QVJST1dfU0VDUkVUX0JZVEVT")));
   EXPECT_THAT(logs, Not(HasSubstr("serializedRecordBatch")));
+  EXPECT_THAT(logs, HasSubstr("\"query\": \"<redacted>\""));
+  EXPECT_THAT(logs, HasSubstr("\"parameterValue\": \"<redacted>\""));
+  EXPECT_THAT(logs, Not(HasSubstr("SELECT * FROM my_dataset.users")));
   EXPECT_THAT(logs, Not(HasSubstr("SECRET_SQL_TAIL_MARKER")));
 }
 
@@ -1223,7 +1188,7 @@ TEST(JobsLogRedaction, GetAllQueryResultsRedactsRowsAndArrowBatch) {
   EXPECT_THAT(logs, Not(HasSubstr("serializedRecordBatch")));
 }
 
-TEST(JobsLogRedaction, InsertJobRedactsParametersAndTruncatesSql) {
+TEST(JobsLogRedaction, InsertJobRedactsParametersAndSql) {
   Options options;
   Job job;
   job.id = "job-insert-redact";
@@ -1251,7 +1216,40 @@ TEST(JobsLogRedaction, InsertJobRedactsParametersAndTruncatesSql) {
   EXPECT_THAT(logs, HasSubstr("job-insert-redact"));
   EXPECT_THAT(logs, HasSubstr("<redacted>"));
   EXPECT_THAT(logs, Not(HasSubstr("BOUND_PARAM_SECRET")));
+  EXPECT_THAT(logs, HasSubstr("\"query\": \"<redacted>\""));
+  EXPECT_THAT(logs, HasSubstr("\"parameterValue\": \"<redacted>\""));
+  EXPECT_THAT(logs, Not(HasSubstr("SELECT * FROM my_dataset.secret_table")));
   EXPECT_THAT(logs, Not(HasSubstr("INSERT_SQL_TAIL_SECRET")));
+}
+
+TEST(JobsLogRedaction, ListAllJobsRedactsSqlAndParameters) {
+  Options options;
+  ListFormatJob expected{"job-list-redact"};
+  expected.configuration.query.query = "SELECT 'LIST_SQL_SECRET'";
+  QueryParameter param;
+  param.name = "token";
+  param.parameter_type.type = "STRING";
+  param.parameter_value.value = "LIST_PARAM_SECRET";
+  expected.configuration.query.query_parameters.push_back(param);
+  auto mock = std::make_shared<MockBigQueryJobConnection>();
+  EXPECT_CALL(*mock, options);
+  EXPECT_CALL(*mock, ListJobs).WillOnce([&](ListJobsRequest const&) {
+    return mocks::MakeStreamRange<ListFormatJob>({expected});
+  });
+  JobClient job_client(std::move(mock));
+
+  ScopedLogCapture capture;
+  auto actual = ListAllJobs(job_client, "proj-redact", options);
+  ASSERT_STATUS_RECORD_OK(actual);
+  ASSERT_EQ(actual->size(), 1);
+  EXPECT_EQ(actual->at(0).configuration.query.query,
+            "SELECT 'LIST_SQL_SECRET'");
+  std::string const logs = capture.JoinedMessages();
+  EXPECT_THAT(logs, HasSubstr("job-list-redact"));
+  EXPECT_THAT(logs, HasSubstr("\"query\": \"<redacted>\""));
+  EXPECT_THAT(logs, HasSubstr("\"parameterValue\": \"<redacted>\""));
+  EXPECT_THAT(logs, Not(HasSubstr("LIST_SQL_SECRET")));
+  EXPECT_THAT(logs, Not(HasSubstr("LIST_PARAM_SECRET")));
 }
 
 TEST(JobsLogRedaction, FilterQueryResultsRedactsRows) {

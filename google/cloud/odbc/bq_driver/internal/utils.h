@@ -436,7 +436,8 @@ std::string RedactConnectionAttribute(std::string_view key,
 
 // Returns a copy of an ODBC connection string with sensitive attribute values
 // replaced by "****" and malformed segments (missing '=') replaced by
-// "<invalid>". Safely handles braced values containing ';'.
+// "<invalid>". Handles braced sensitive values containing ';' and treats
+// semicolons in other values as delimiters, matching ParseConnectionString.
 std::string RedactConnectionString(std::string_view conn_str);
 
 odbc_internal::StatusRecordOr<Section> ParseConnectionString(std::string& str);
