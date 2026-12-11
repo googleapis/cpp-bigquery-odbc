@@ -1182,4 +1182,50 @@ TEST(SQLProcedureColumnsInternal, FailureCatalognameissearchpattern) {
   EXPECT_EQ(status_record.message, "Catalog name cannot be a search pattern");
 }
 
+TEST(SQLColumnPrivilegesInternal, InvalidHandle) {
+  EXPECT_EQ(SQL_INVALID_HANDLE,
+            SQLColumnPrivilegesInternal(nullptr, nullptr, 0, nullptr, 0,
+                                        nullptr, 0, nullptr, 0, 1));
+}
+
+TEST(SQLColumnPrivilegesInternal, InvalidArguments) {
+  auto conn_handle = CreateConnectionHandle(true);
+  StatementHandle handle(&conn_handle);
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        nullptr, 0, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY009());
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        "table", -2, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+  std::string const long_table(1025, 't');
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        long_table.c_str(), SQL_NTS, nullptr,
+                                        0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+  EXPECT_EQ(StmtStates::kStatementNotPrepared, handle.GetStmtState());
+  ASSERT_TRUE(handle.SetAttribute(SQL_ATTR_METADATA_ID, SQL_TRUE).ok());
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, "p", 1, "d", 1, "table",
+                                        SQL_NTS, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY009());
+}
+
+TEST(SQLColumnPrivilegesInternal, InvalidStatementState) {
+  auto conn_handle = CreateConnectionHandle(true);
+  StatementHandle handle(&conn_handle);
+  handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        "table", SQL_NTS, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_24000());
+  handle.SetStmtState(StmtStates::kNeedsParams);
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        "table", SQL_NTS, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY010());
+}
+
 }  // namespace google::cloud::odbc_bq_driver

@@ -96,6 +96,14 @@ SQLRETURN SQLPrimaryKeysInternal(SQLHSTMT stmt_handle,
                                  SQLCHAR const* table_name,
                                  SQLSMALLINT table_name_len);
 
+// Implements SQLColumnPrivileges. Name lengths are expressed in the original
+// ANSI or Unicode wire units; unit_size is the byte width of one such unit.
+SQLRETURN SQLColumnPrivilegesInternal(
+    SQLHSTMT stmt_handle, void const* catalog_name, SQLSMALLINT catalog_name_len,
+    void const* schema_name, SQLSMALLINT schema_name_len, void const* table_name,
+    SQLSMALLINT table_name_len, void const* column_name,
+    SQLSMALLINT column_name_len, SQLULEN unit_size);
+
 // Implements the semantics for SQLForeignKeys ODBC API
 // as per the ODBC 3.8 spec and the design doc.
 //
