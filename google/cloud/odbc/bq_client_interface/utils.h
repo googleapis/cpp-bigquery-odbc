@@ -17,15 +17,21 @@
 
 #include "google/cloud/odbc/internal/sql_state_constants.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
+#include "google/cloud/bigquery/v2/minimal/internal/job_response.h"
 #include "google/cloud/internal/backoff_policy.h"
 #include "absl/log/log.h"
+#include <nlohmann/json.hpp>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <iomanip>
 #include <regex>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <vector>
 
 namespace google::cloud::odbc_bigquery_client_interface {
 struct MaxRetriesOption {
@@ -122,6 +128,120 @@ ParsePartnerToken(std::string const& raw_token) {
   return google::cloud::odbc_internal::StatusRecord{
       google::cloud::odbc_internal::SQLStates::k_HY024(),
       "Invalid PartnerToken format."};
+}
+
+// Redacts sensitive BigQuery request/response fields in-place for diagnostic
+// logging:
+// - Replaces `rows`, `arrowRecordBatch`, `serializedRecordBatch`, and
+//   `parameterValue` payloads.
+// - Replaces SQL `query` strings and script stack frame `text` with
+//   "<redacted>" while preserving query objects and other metadata.
+// Preserves job references, statistics, schema, and error metadata.
+inline void RedactJsonForLogging(nlohmann::json& json_obj) {
+  std::vector<nlohmann::json*> stack;
+  stack.push_back(&json_obj);
+  while (!stack.empty()) {
+    nlohmann::json* current = stack.back();
+    stack.pop_back();
+    if (current->is_object()) {
+      for (auto& [key, val] : current->items()) {
+        if (key == "rows") {
+          if (val.is_array()) {
+            val = "<redacted (" + std::to_string(val.size()) + " rows)>";
+          } else {
+            val = "<redacted>";
+          }
+        } else if (key == "arrowRecordBatch" ||
+                   key == "serializedRecordBatch" || key == "parameterValue") {
+          val = "<redacted>";
+        } else if (key == "query" && val.is_string()) {
+          val = "<redacted>";
+        } else if (key == "stackFrames" && val.is_array()) {
+          for (auto& frame : val) {
+            if (frame.is_object()) {
+              auto text_it = frame.find("text");
+              if (text_it != frame.end() && text_it->is_string()) {
+                *text_it = "<redacted>";
+              }
+            }
+            if (frame.is_object() || frame.is_array()) {
+              stack.push_back(&frame);
+            }
+          }
+        } else if (val.is_object() || val.is_array()) {
+          stack.push_back(&val);
+        }
+      }
+    } else if (current->is_array()) {
+      for (auto& elem : *current) {
+        if (elem.is_object() || elem.is_array()) {
+          stack.push_back(&elem);
+        }
+      }
+    }
+  }
+}
+
+// The response metadata mirrors the SDK's to_json fields, except for rows
+// and arrowRecordBatch, which are deliberately not serialized here.
+// Keep this in sync with the SDK when updating its version.
+template <typename T>
+inline nlohmann::json QueryResultsMetadataForLogging(T const& response) {
+  nlohmann::json metadata = {
+      {"kind", response.kind},
+      {"pageToken", response.page_token},
+      {"totalRows", response.total_rows},
+      {"totalBytesProcessed", response.total_bytes_processed},
+      {"numDmlAffectedRows", response.num_dml_affected_rows},
+      {"jobComplete", response.job_complete},
+      {"cacheHit", response.cache_hit},
+      {"schema", response.schema},
+      {"jobReference", response.job_reference},
+      {"errors", response.errors}};
+  if constexpr (std::is_same_v<
+                    T, bigquery_v2_minimal_internal::PostQueryResults>) {
+    metadata["statementType"] = response.statement_type;
+    metadata["sessionInfo"] = response.session_info;
+    metadata["dmlStats"] = response.dml_stats;
+  } else {
+    metadata["etag"] = response.etag;
+  }
+  if (!response.arrow_schema.serialized_schema.empty()) {
+    metadata["arrowSchema"] = response.arrow_schema;
+  }
+  if (response.page_row_count > 0) {
+    metadata["pageRowCount"] = std::to_string(response.page_row_count);
+  }
+  return metadata;
+}
+
+// Serializes a BigQuery request or response to indented JSON for logging,
+// applying RedactJsonForLogging and replacing invalid UTF-8 bytes so logging
+// never throws.
+template <typename T>
+inline std::string GetRedactedJsonRegResp(T const& req_or_resp) {
+  try {
+    nlohmann::json json_obj;
+    if constexpr (std::is_same_v<
+                      T, bigquery_v2_minimal_internal::GetQueryResults> ||
+                  std::is_same_v<
+                      T, bigquery_v2_minimal_internal::PostQueryResults>) {
+      json_obj = QueryResultsMetadataForLogging(req_or_resp);
+      RedactJsonForLogging(json_obj);
+      json_obj["rows"] =
+          "<redacted (" + std::to_string(req_or_resp.rows.size()) + " rows)>";
+      if (!req_or_resp.arrow_record_batch.serialized_record_batch.empty()) {
+        json_obj["arrowRecordBatch"] = "<redacted>";
+      }
+    } else {
+      to_json(json_obj, req_or_resp);
+      RedactJsonForLogging(json_obj);
+    }
+    return json_obj.dump(4, ' ', false,
+                         nlohmann::json::error_handler_t::replace);
+  } catch (std::exception const&) {
+    return "<failed to serialize payload for logging>";
+  }
 }
 
 }  // namespace google::cloud::odbc_bigquery_client_interface

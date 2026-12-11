@@ -20,6 +20,7 @@
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
+#include "google/cloud/odbc/testing/utils/scoped_log_capture.h"
 #include <gtest/gtest.h>
 
 namespace google::cloud::odbc_bq_driver {
@@ -357,6 +358,25 @@ TEST(SQLBrowseConnectInternal, FailInvalidconnectionstring) {
       sizeof(out_conn_str), &out_conn_str_len);
 
   EXPECT_EQ(result, SQL_ERROR);
+}
+
+TEST(ConnectionRedaction, BrowseConnectRedactsCredentialsInLogs) {
+  std::string const conn_str =
+      "DRIVER=" + kExistingDriver +
+      ";Catalog=bigquery-devtools-drivers;ProxyPwd=BROWSE_PROXY_SECRET;";
+  SQLCHAR* in_conn_str = ToSqlChar(conn_str.c_str());
+  SQLCHAR out_conn_str[1024] = {0};
+  SQLSMALLINT out_conn_str_len = 0;
+  ConnectionHandle conn_handle = CreateConnectionHandle(false);
+  google::cloud::odbc_testing_utils::ScopedLogCapture capture;
+  auto const status = SQLBrowseConnectInternal(
+      &conn_handle, in_conn_str, SQL_NTS, out_conn_str, sizeof(out_conn_str),
+      &out_conn_str_len);
+  EXPECT_TRUE(status == SQL_NEED_DATA || status == SQL_ERROR);
+  auto const logs = capture.JoinedMessages();
+  EXPECT_NE(logs.find("SQLBrowseConnect:: Connection string params:: "
+                      "PROXYPWD : ****"), std::string::npos);
+  EXPECT_EQ(logs.find("BROWSE_PROXY_SECRET"), std::string::npos);
 }
 
 TEST(SQLBrowseConnectInternal, FailMissingrequiredattribute) {
