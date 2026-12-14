@@ -1212,8 +1212,9 @@ TEST(SQLBrowseConnectBoundsTest, UnicodeScratchNullZeroNegativeAndTruncation) {
               conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
   }
 
-  // 5. Final-connect 01004 truncation returns SQL_SUCCESS_WITH_INFO (not
-  // SQL_NEED_DATA) and leaves zero-length output buffer untouched.
+  // 5. Final-connect 01004 truncation returns SQL_NEED_DATA (matching ANSI
+  // SQLBrowseConnectInternal and existing driver parity) and leaves
+  // zero-length output buffer untouched.
   {
     ConnectionHandle conn_handle = CreateConnectionHandle(false);
     std::wstring const complete_wconn =
@@ -1226,7 +1227,7 @@ TEST(SQLBrowseConnectBoundsTest, UnicodeScratchNullZeroNegativeAndTruncation) {
     std::vector<uint8_t> guard(32, 0xAA);
     SQLSMALLINT out_len = -1;
     EXPECT_EQ(
-        SQL_SUCCESS_WITH_INFO,
+        SQL_NEED_DATA,
         ::SQLBrowseConnectW(
             &conn_handle, reinterpret_cast<SQLWCHAR*>(complete_wbuf.data()),
             static_cast<SQLSMALLINT>(complete_wconn.size()),

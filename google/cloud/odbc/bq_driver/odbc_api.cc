@@ -553,8 +553,10 @@ SQLRETURN SQL_API SQLBrowseConnectW(SQLHDBC connectionHandle,
       *outConnectionStringLen =
           SaturatingLength<SQLSMALLINT>(wire_bytes / WireWcharSize());
     }
-    if (write_rc == SQL_SUCCESS_WITH_INFO && rc != SQL_NEED_DATA) {
-      rc = SQL_SUCCESS_WITH_INFO;
+    // Match ANSI SQLBrowseConnectInternal and existing driver parity: return
+    // SQL_NEED_DATA on output string truncation (01004).
+    if (write_rc == SQL_SUCCESS_WITH_INFO) {
+      rc = SQL_NEED_DATA;
     }
   }
 
