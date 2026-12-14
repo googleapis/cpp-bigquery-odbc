@@ -20,10 +20,12 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_foreign_keys.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_info.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_primary_keys.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_sql_privileges.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_special_columns.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_statistics.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_tables.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 
@@ -33,6 +35,8 @@ using google::cloud::bigquery_v2_minimal_internal::TableReference;
 using google::cloud::odbc_bigquery_client_interface::ODBCBQClient;
 using google::cloud::odbc_bq_driver_internal::BuildTableSchemaFromRowSchema;
 using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
+using google::cloud::odbc_bq_driver_internal::
+    CreateEmptyTablePrivilegesResultSet;
 using google::cloud::odbc_bq_driver_internal::CreateResultSetForTableTypes;
 using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::DescriptorType;
@@ -55,6 +59,7 @@ using google::cloud::odbc_bq_driver_internal::kPrimaryKeysMap;
 using google::cloud::odbc_bq_driver_internal::kSchema;
 using google::cloud::odbc_bq_driver_internal::kSqlApiAllFuncsSize;
 using google::cloud::odbc_bq_driver_internal::kStatisticsMap;
+using google::cloud::odbc_bq_driver_internal::kTablePrivilegesMap;
 using google::cloud::odbc_bq_driver_internal::LogAndReturnCode;
 using google::cloud::odbc_bq_driver_internal::PopulateSupportedODBC2Functions;
 using google::cloud::odbc_bq_driver_internal::PopulateSupportedODBC3Functions;
@@ -75,6 +80,11 @@ using google::cloud::odbc_bq_driver_internal::UnSupportedInfoType;
 using google::cloud::odbc_bq_driver_internal::ValidateColumnParameters;
 using google::cloud::odbc_bq_driver_internal::ValidateInputParameters;
 using google::cloud::odbc_bq_driver_internal::ValidateProcedureColumnParameters;
+using google::cloud::odbc_bq_driver_internal::ValidateTableParameters;
+using google::cloud::odbc_bq_driver_internal::
+    ValidateTablePrivilegesCharLengths;
+using google::cloud::odbc_bq_driver_internal::
+    ValidateTablePrivilegesWideParameters;
 using google::cloud::odbc_internal::SQLStates;
 using google::cloud::odbc_internal::StatusRecord;
 using google::cloud::odbc_internal::StatusRecordOr;
@@ -1276,6 +1286,142 @@ SQLRETURN SQLStatisticsInternal(SQLHSTMT stmt_handle,
   handle.SetResultSet(result_set);
   handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
   return SQL_SUCCESS;
+}
+
+SQLRETURN SQLTablePrivilegesInternal(SQLHSTMT stmt_handle,
+                                     SQLCHAR const* catalog_name,
+                                     SQLSMALLINT catalog_name_len,
+                                     SQLCHAR const* schema_name,
+                                     SQLSMALLINT schema_name_len,
+                                     SQLCHAR const* table_name,
+                                     SQLSMALLINT table_name_len) {
+  LOG(INFO) << "SQLTablePrivilegesInternal:: Start";
+
+  StatusRecordOr<StatementHandle*> handle_result =
+      ValidateStatementHandle(stmt_handle);
+  if (!handle_result) {
+    LOG(ERROR) << "SQLTablePrivilegesInternal::ValidateStatementHandle:: "
+               << handle_result.GetStatusRecord().message;
+    return handle_result.GetCalculatedReturnCode();
+  }
+  StatementHandle& handle = *(*handle_result);
+
+  if (handle.GetConnectionHandle() == nullptr) {
+    LOG(ERROR)
+        << "SQLTablePrivilegesInternal:: Internal connection handle is null";
+    return LogAndReturnCode(handle,
+                            StatusRecord{SQLStates::k_HY013(),
+                                         "Internal connection handle is null"});
+  }
+
+  if (handle.IsCursorOpen()) {
+    LOG(ERROR) << "SQLTablePrivilegesInternal:: Invalid cursor state";
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_24000(), "Invalid cursor state."});
+  }
+
+  auto attr_status = handle.GetAttribute(SQL_ATTR_METADATA_ID);
+  if (!attr_status) {
+    LOG(ERROR) << "SQLTablePrivilegesInternal::GetAttribute:: "
+               << attr_status.GetStatusRecord().message;
+    return LogAndReturnCode(handle, attr_status);
+  }
+
+  StatusRecord param_status = ValidateTableParameters(
+      catalog_name, catalog_name_len, schema_name, schema_name_len, table_name,
+      table_name_len, *attr_status);
+  if (!param_status.ok()) {
+    return LogAndReturnCode(handle, param_status);
+  }
+
+  StatusRecord len_status = ValidateTablePrivilegesCharLengths(
+      catalog_name, catalog_name_len, schema_name, schema_name_len, table_name,
+      table_name_len);
+  if (!len_status.ok()) {
+    return LogAndReturnCode(handle, len_status);
+  }
+
+  ResultSet result_set = CreateEmptyTablePrivilegesResultSet();
+  auto table_schema =
+      BuildTableSchemaFromRowSchema(result_set.row_schema, kTablePrivilegesMap);
+  if (!table_schema) {
+    LOG(ERROR) << "SQLTablePrivilegesInternal::BuildTableSchemaFromRowSchema:: "
+               << table_schema.GetStatusRecord().message;
+    return LogAndReturnCode(handle, table_schema);
+  }
+
+  ConnectionHandle& conn_handle = *(handle.GetConnectionHandle());
+  DescriptorHandle& ird = handle.GetDescriptorHandle(DescriptorType::kIRD);
+  ird.SetConnectionHandle(&conn_handle);
+  ird.ClearDescriptorRecordsMap();
+
+  TableReference table_fields;
+  auto ird_status =
+      StatementHandle::PopulateIrd(ird, *table_schema, table_fields, true);
+  if (!ird_status.ok()) {
+    LOG(ERROR) << "SQLTablePrivilegesInternal::PopulateIrd:: "
+               << ird_status.message;
+    return LogAndReturnCode(handle, ird_status);
+  }
+
+  handle.SetResultSet(result_set);
+  handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
+  return SQL_SUCCESS;
+}
+
+SQLRETURN SQLTablePrivilegesWInternal(SQLHSTMT stmt_handle,
+                                      SQLWCHAR const* catalog_name,
+                                      SQLSMALLINT catalog_name_len,
+                                      SQLWCHAR const* schema_name,
+                                      SQLSMALLINT schema_name_len,
+                                      SQLWCHAR const* table_name,
+                                      SQLSMALLINT table_name_len) {
+  LOG(INFO) << "SQLTablePrivilegesWInternal:: Start";
+
+  StatusRecordOr<StatementHandle*> handle_result =
+      ValidateStatementHandle(stmt_handle);
+  if (!handle_result) {
+    LOG(ERROR) << "SQLTablePrivilegesWInternal::ValidateStatementHandle:: "
+               << handle_result.GetStatusRecord().message;
+    return handle_result.GetCalculatedReturnCode();
+  }
+  StatementHandle& handle = *(*handle_result);
+
+  if (handle.GetConnectionHandle() == nullptr) {
+    LOG(ERROR)
+        << "SQLTablePrivilegesWInternal:: Internal connection handle is null";
+    return LogAndReturnCode(handle,
+                            StatusRecord{SQLStates::k_HY013(),
+                                         "Internal connection handle is null"});
+  }
+
+  if (handle.IsCursorOpen()) {
+    LOG(ERROR) << "SQLTablePrivilegesWInternal:: Invalid cursor state";
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_24000(), "Invalid cursor state."});
+  }
+
+  auto attr_status = handle.GetAttribute(SQL_ATTR_METADATA_ID);
+  if (!attr_status) {
+    LOG(ERROR) << "SQLTablePrivilegesWInternal::GetAttribute:: "
+               << attr_status.GetStatusRecord().message;
+    return LogAndReturnCode(handle, attr_status);
+  }
+
+  StatusRecord param_status = ValidateTablePrivilegesWideParameters(
+      catalog_name, catalog_name_len, schema_name, schema_name_len, table_name,
+      table_name_len, *attr_status);
+  if (!param_status.ok()) {
+    return LogAndReturnCode(handle, param_status);
+  }
+
+  // Identifier values are not queried against BigQuery; pass validated
+  // non-null/null markers with length 0 to skip redundant UTF-8 byte checks.
+  SQLCHAR const* empty_marker = ToSqlChar("");
+  return SQLTablePrivilegesInternal(
+      stmt_handle, catalog_name != nullptr ? empty_marker : nullptr, 0,
+      schema_name != nullptr ? empty_marker : nullptr, 0,
+      table_name != nullptr ? empty_marker : nullptr, 0);
 }
 
 }  // namespace google::cloud::odbc_bq_driver

@@ -565,7 +565,11 @@ void DescriptorRecord::ApplyMetadataIrdOverrides(std::string const& col_name) {
   bool const is_long_wvarchar =
       col_name == "TABLE_SCHEM" || col_name == "TABLE_NAME" ||
       col_name == "PKTABLE_SCHEM" || col_name == "PKTABLE_NAME" ||
-      col_name == "FKTABLE_SCHEM" || col_name == "FKTABLE_NAME";
+      col_name == "FKTABLE_SCHEM" || col_name == "FKTABLE_NAME" ||
+      col_name == "GRANTOR" || col_name == "GRANTEE";
+
+  bool const is_privilege_wvarchar = col_name == "PRIVILEGE";
+  bool const is_grantable_wvarchar = col_name == "IS_GRANTABLE";
 
   bool const is_smallint =
       col_name == "DATA_TYPE" || col_name == "DECIMAL_DIGITS" ||
@@ -582,7 +586,8 @@ void DescriptorRecord::ApplyMetadataIrdOverrides(std::string const& col_name) {
 
   bool const is_wchar_one = col_name == "ASC_OR_DESC";
 
-  if (is_short_wvarchar || is_medium_wvarchar || is_long_wvarchar) {
+  if (is_short_wvarchar || is_medium_wvarchar || is_long_wvarchar ||
+      is_privilege_wvarchar || is_grantable_wvarchar) {
     type_name = "WVARCHAR";
     local_type_name = "WVARCHAR";
     SetConciseType(SQL_WVARCHAR, DescriptorType::kIRD);
@@ -591,6 +596,10 @@ void DescriptorRecord::ApplyMetadataIrdOverrides(std::string const& col_name) {
       length = 128;
     else if (is_medium_wvarchar)
       length = 255;
+    else if (is_privilege_wvarchar)
+      length = 32;
+    else if (is_grantable_wvarchar)
+      length = 3;
     else
       length = 1024;
 
@@ -645,7 +654,8 @@ void DescriptorRecord::ApplyMetadataIrdOverrides(std::string const& col_name) {
       col_name == "FKTABLE_NAME" || col_name == "FKCOLUMN_NAME" ||
       col_name == "KEY_SEQ" || col_name == "DATA_TYPE" ||
       col_name == "TYPE_NAME" || col_name == "TYPE" ||
-      col_name == "ORDINAL_POSITION") {
+      col_name == "ORDINAL_POSITION" || col_name == "GRANTEE" ||
+      col_name == "PRIVILEGE") {
     nullable = SQL_NO_NULLS;
   }
 }
