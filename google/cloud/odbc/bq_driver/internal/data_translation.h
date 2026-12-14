@@ -279,17 +279,21 @@ inline odbc_internal::StatusRecord ConvertFromArithmeticDSValue(
                    << status_record.message;
       return status_record;
     }
-    case SQL_WCHAR: {
+    case SQL_C_WCHAR: {
       std::string str = std::to_string(src_val);
-      int src_len = str.length();
       StatusRecordOr<std::wstring> wstr = Utf8ToUtf16(str);
+      if (!wstr.Ok()) {
+        LOG(ERROR) << "ConvertFromArithmeticDSValue::Utf8ToUtf16:: "
+                   << wstr.GetStatusRecord().message;
+        return StatusRecord{SQLStates::k_HY000(), "Conversion Failed"};
+      }
 
-      StatusRecord status_record = WStrToOutputBufferResponse(
-          wstr.GetValue(), dest_data.buf, dest_data.buflen, src_len,
-          dest_data.buflen, dest_data.result_len);
+      StatusRecord status_record =
+          BoundedWideCopyToDataBuffer(*wstr, dest_data);
       if (status_record.sql_state == SQLStates::k_01004()) {
-        LOG(ERROR) << "ConvertFromArithmeticDSValue::"
-                      "WStrToOutputBufferResponse:: Numeric value out of range";
+        LOG(ERROR)
+            << "ConvertFromArithmeticDSValue::"
+               "BoundedWideCopyToDataBuffer:: Numeric value out of range";
         return StatusRecord{SQLStates::k_22003(), "Numeric value out of range"};
       }
       return status_record;

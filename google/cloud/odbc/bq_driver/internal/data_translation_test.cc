@@ -249,6 +249,153 @@ TEST(ConvertFromArithmeticDsValue, ToSqlCChar) {
                                      SQL_C_CHAR);
 }
 
+namespace {
+
+template <typename SrcType>
+void VerifyArithmeticToWCharBounds(SrcType src_val) {
+  DSValue ds_value;
+  ArithmeticToDSValue<SrcType>(src_val, ds_value);
+
+  std::string const expected = std::to_string(src_val);
+  size_t const wire_sz = WireWcharSize();
+  auto const expected_bytes = static_cast<SQLLEN>(expected.size() * wire_sz);
+  constexpr size_t kGuard = 16;  // Multiple of 8 to keep slice aligned.
+  constexpr uint8_t kSentinel = 0xA5;
+
+  auto check_buffer = [&](SQLLEN buflen, bool expect_ok,
+                          std::string const& expected_state,
+                          std::string const& expected_prefix) {
+    size_t const alloc_bytes = buflen > 0 ? static_cast<size_t>(buflen) : 0;
+    std::vector<uint8_t> storage(kGuard + alloc_bytes + kGuard, kSentinel);
+    SQLLEN res_len = -999;
+    DataBuffer data = {SQL_C_WCHAR, storage.data() + kGuard, buflen, &res_len};
+
+    StatusRecord status = ConvertFromArithmeticDSValue<SrcType>(ds_value, data);
+    if (expect_ok) {
+      EXPECT_TRUE(status.ok()) << status.sql_state << ": " << status.message;
+    } else {
+      EXPECT_FALSE(status.ok());
+      EXPECT_EQ(status.sql_state, expected_state);
+    }
+
+    // Leading and trailing sentinels must never be modified.
+    for (size_t i = 0; i < kGuard; ++i) {
+      EXPECT_EQ(storage[i], kSentinel) << "leading sentinel clobbered at " << i;
+    }
+    for (size_t i = kGuard + alloc_bytes; i < storage.size(); ++i) {
+      EXPECT_EQ(storage[i], kSentinel)
+          << "trailing sentinel clobbered at offset "
+          << (i - kGuard - alloc_bytes) << " (buflen=" << buflen << ")";
+    }
+
+    if (buflen < 0) {
+      EXPECT_EQ(res_len, -999);
+      return;
+    }
+
+    EXPECT_EQ(res_len, expected_bytes);
+    size_t const unit_capacity = static_cast<size_t>(buflen) / wire_sz;
+    if (unit_capacity == 0) {
+      for (size_t i = 0; i < alloc_bytes; ++i) {
+        EXPECT_EQ(storage[kGuard + i], kSentinel)
+            << "sub-wchar buffer modified at byte " << i;
+      }
+    } else {
+      auto converted = BqConvertSQLWCHARToString(
+          reinterpret_cast<SQLWCHAR const*>(storage.data() + kGuard), SQL_NTS);
+      ASSERT_TRUE(converted.Ok());
+      EXPECT_EQ(*converted, expected_prefix);
+
+      // Trailing partial-unit bytes in odd/unaligned buffers must stay intact.
+      size_t const written_bytes = (expected_prefix.size() + 1) * wire_sz;
+      for (size_t i = written_bytes; i < alloc_bytes; ++i) {
+        EXPECT_EQ(storage[kGuard + i], kSentinel)
+            << "unwritten trailing byte modified at " << i
+            << " (buflen=" << buflen << ")";
+      }
+    }
+  };
+
+  // Sufficient buffer.
+  check_buffer(static_cast<SQLLEN>((expected.size() + 8) * wire_sz), true, "",
+               expected);
+
+  // Exact-fit buffer (chars + NUL).
+  check_buffer(static_cast<SQLLEN>((expected.size() + 1) * wire_sz), true, "",
+               expected);
+
+  // Undersized even-byte buffers: exact char count without NUL, 10 bytes,
+  // 12 bytes (exercises src_len < buflen < (src_len + 1) * wire_sz when
+  // src_len == 10), and single wire unit (NUL only).
+  for (SQLLEN buflen :
+       {expected_bytes, static_cast<SQLLEN>(10), static_cast<SQLLEN>(12),
+        static_cast<SQLLEN>(wire_sz)}) {
+    if (buflen >= static_cast<SQLLEN>((expected.size() + 1) * wire_sz)) {
+      continue;
+    }
+    size_t const unit_cap = static_cast<size_t>(buflen) / wire_sz;
+    std::string const prefix =
+        unit_cap > 0 ? expected.substr(0, unit_cap - 1) : "";
+    check_buffer(buflen, false, SQLStates::k_22003(), prefix);
+  }
+
+  // Undersized odd-byte buffers (1, 3, 5 bytes).
+  for (SQLLEN buflen : {SQLLEN{1}, SQLLEN{3}, SQLLEN{5}}) {
+    if (buflen >= static_cast<SQLLEN>((expected.size() + 1) * wire_sz)) {
+      continue;
+    }
+    size_t const unit_cap = static_cast<size_t>(buflen) / wire_sz;
+    std::string const prefix =
+        unit_cap > 0 ? expected.substr(0, unit_cap - 1) : "";
+    check_buffer(buflen, false, SQLStates::k_22003(), prefix);
+  }
+
+  // Zero-length buffer.
+  check_buffer(0, false, SQLStates::k_22003(), "");
+
+  // Negative-length buffers.
+  check_buffer(-1, false, SQLStates::k_HY090(), "");
+  check_buffer(-10, false, SQLStates::k_HY090(), "");
+
+  // Null buffer.
+  {
+    SQLLEN res_len = -999;
+    DataBuffer null_data = {SQL_C_WCHAR, nullptr, 32, &res_len};
+    StatusRecord status =
+        ConvertFromArithmeticDSValue<SrcType>(ds_value, null_data);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.sql_state, SQLStates::k_HY090());
+    EXPECT_EQ(res_len, -999);
+  }
+}
+
+}  // namespace
+
+TEST(ConvertFromArithmeticDsValue, ToSqlCWCharBoundsInt64AndFloat64) {
+  VerifyArithmeticToWCharBounds<SQLBIGINT>(std::numeric_limits<int64_t>::min());
+  VerifyArithmeticToWCharBounds<SQLBIGINT>(1234567890LL);
+  VerifyArithmeticToWCharBounds<SQLBIGINT>(42LL);
+  VerifyArithmeticToWCharBounds<SQLDOUBLE>(-123456.789012);
+  VerifyArithmeticToWCharBounds<SQLDOUBLE>(42.5);
+}
+
+#ifndef _WIN32
+TEST(ConvertFromArithmeticDsValue, ToSqlCWCharBoundsUtf16AndUtf32) {
+  struct EncodingGuard {
+    ~EncodingGuard() { SetWcharEncodingFromConfig(""); }
+  } guard;
+
+  for (char const* encoding : {"UTF-16LE", "UTF-32LE"}) {
+    SCOPED_TRACE(encoding);
+    SetWcharEncodingFromConfig(encoding);
+    VerifyArithmeticToWCharBounds<SQLBIGINT>(
+        std::numeric_limits<int64_t>::min());
+    VerifyArithmeticToWCharBounds<SQLBIGINT>(1234567890LL);
+    VerifyArithmeticToWCharBounds<SQLDOUBLE>(-123456.789012);
+  }
+}
+#endif
+
 TEST(ConvertFromArithmeticDsValue, ToSqlCBit) {
   FromArithmeticToArithmeticTest<int64_t, SQLCHAR>(1, 1, SQL_C_BIT);
   FromArithmeticToArithmeticTest<int64_t, SQLCHAR>(0, 0, SQL_C_BIT);

@@ -534,4 +534,76 @@ TEST(WriteRowset, SkipsUnboundArdRecordWithBindOffsetAndRowNum) {
   EXPECT_EQ(str_octet, expected);
 }
 
+TEST(WriteRowset, ArithmeticToWCharRespectsByteBufferLength) {
+  constexpr size_t kGuard = 16;
+  constexpr size_t kSmallBufBytes = 10;
+  constexpr uint8_t kSentinel = 0xCC;
+
+  // Undersized 10-byte SQL_C_WCHAR buffer for INT64_MIN (-9223372036854775808).
+  {
+    StatementHandle stmt_handle = CreateStatementHandle();
+    std::vector<uint8_t> storage(kGuard + kSmallBufBytes + kGuard, kSentinel);
+    SQLLEN strlen_ind = 0;
+    ASSERT_EQ(SQL_SUCCESS,
+              SQLBindColInternal(
+                  &stmt_handle, 1, SQL_C_WCHAR, storage.data() + kGuard,
+                  static_cast<SQLLEN>(kSmallBufBytes), &strlen_ind));
+
+    DSValue int_val;
+    ArithmeticToDSValue<SQLBIGINT>(std::numeric_limits<int64_t>::min(),
+                                   int_val);
+    stmt_handle.GetResultSet().row_schema = {{0, BQDataType::kInt64}};
+    stmt_handle.GetResultSet().rows = {{int_val}};
+    stmt_handle.GetResultSet().cursor = 0;
+
+    DescriptorHandle& ard =
+        stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
+    DescriptorHandle& ird =
+        stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+    StatusRecord status = WriteRowset(stmt_handle, 1, ard, ird);
+    EXPECT_EQ(status.sql_state, SQLStates::k_22003());
+    EXPECT_EQ(strlen_ind, static_cast<SQLLEN>(20 * WireWcharSize()));
+    for (size_t i = 0; i < kGuard; ++i) {
+      EXPECT_EQ(storage[i], kSentinel);
+    }
+    for (size_t i = kGuard + kSmallBufBytes; i < storage.size(); ++i) {
+      EXPECT_EQ(storage[i], kSentinel);
+    }
+  }
+
+  // Undersized 10-byte SQL_C_WCHAR buffer for FLOAT64.
+  {
+    StatementHandle stmt_handle = CreateStatementHandle();
+    std::vector<uint8_t> storage(kGuard + kSmallBufBytes + kGuard, kSentinel);
+    SQLLEN strlen_ind = 0;
+    ASSERT_EQ(SQL_SUCCESS,
+              SQLBindColInternal(
+                  &stmt_handle, 1, SQL_C_WCHAR, storage.data() + kGuard,
+                  static_cast<SQLLEN>(kSmallBufBytes), &strlen_ind));
+
+    SQLDOUBLE const val = -123456.789012;
+    std::string const expected = std::to_string(val);
+    DSValue double_val;
+    ArithmeticToDSValue<SQLDOUBLE>(val, double_val);
+    stmt_handle.GetResultSet().row_schema = {{0, BQDataType::kFloat64}};
+    stmt_handle.GetResultSet().rows = {{double_val}};
+    stmt_handle.GetResultSet().cursor = 0;
+
+    DescriptorHandle& ard =
+        stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
+    DescriptorHandle& ird =
+        stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+    StatusRecord status = WriteRowset(stmt_handle, 1, ard, ird);
+    EXPECT_EQ(status.sql_state, SQLStates::k_22003());
+    EXPECT_EQ(strlen_ind,
+              static_cast<SQLLEN>(expected.size() * WireWcharSize()));
+    for (size_t i = 0; i < kGuard; ++i) {
+      EXPECT_EQ(storage[i], kSentinel);
+    }
+    for (size_t i = kGuard + kSmallBufBytes; i < storage.size(); ++i) {
+      EXPECT_EQ(storage[i], kSentinel);
+    }
+  }
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal
