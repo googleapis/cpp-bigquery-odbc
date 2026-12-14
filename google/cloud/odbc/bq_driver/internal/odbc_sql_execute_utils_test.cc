@@ -606,6 +606,20 @@ TEST(CreateLargeDatasetIfNeeded, RejectsInvalidDatasetId) {
   EXPECT_THAT(status.message, HasSubstr("Invalid LargeResultsDataSetId"));
 }
 
+TEST(CreateLargeDatasetIfNeeded, AcceptsValidIdentifiersAndReachesClient) {
+  for (std::string const& project_id :
+       {"valid-project-123", "example.com:my-project"}) {
+    StatusRecord status = CreateLargeDatasetIfNeeded(
+        /*bq_client=*/nullptr, project_id, "_bqodbc_temp_tables", "US",
+        "3600000", ::google::cloud::Options{});
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+    EXPECT_THAT(
+        status.message,
+        HasSubstr("Invalid or null BQ Client within the connection handle"));
+  }
+}
+
 TEST(FetchBQDataRead, RejectsInvalidCatalog) {
   auto conn_handle = CreateConnectionHandle(true);
   Section dsn_section;

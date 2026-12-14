@@ -1024,25 +1024,38 @@ StatusRecord FetchBQDataReadArrow(StatementHandle& stmt_handle,
                       "No valid stream found to read results"};
 }
 
+namespace {
+
+StatusRecord ValidateLargeResultsIdentifiers(std::string const& caller,
+                                             std::string const& project_id,
+                                             std::string const& dataset_id) {
+  if (!IsValidProjectId(project_id)) {
+    std::string err_msg =
+        caller + ":: Invalid Catalog (project ID): " + project_id;
+    LOG(ERROR) << err_msg;
+    return StatusRecord{SQLStates::k_HY000(), err_msg};
+  }
+  if (!IsValidDatasetId(dataset_id)) {
+    std::string err_msg =
+        caller + ":: Invalid LargeResultsDataSetId: " + dataset_id;
+    LOG(ERROR) << err_msg;
+    return StatusRecord{SQLStates::k_HY000(), err_msg};
+  }
+  return StatusRecord::Ok();
+}
+
+}  // namespace
+
 StatusRecord CreateLargeDatasetIfNeeded(std::shared_ptr<ODBCBQClient> bq_client,
                                         std::string project_id,
                                         std::string dataset_id,
                                         std::string location,
                                         std::string large_table_expiration_time,
                                         Options opt) {
-  if (!IsValidProjectId(project_id)) {
-    std::string err_msg =
-        "CreateLargeDatasetIfNeeded:: Invalid Catalog (project ID): " +
-        project_id;
-    LOG(ERROR) << err_msg;
-    return StatusRecord{SQLStates::k_HY000(), err_msg};
-  }
-  if (!IsValidDatasetId(dataset_id)) {
-    std::string err_msg =
-        "CreateLargeDatasetIfNeeded:: Invalid LargeResultsDataSetId: " +
-        dataset_id;
-    LOG(ERROR) << err_msg;
-    return StatusRecord{SQLStates::k_HY000(), err_msg};
+  StatusRecord validation_status = ValidateLargeResultsIdentifiers(
+      "CreateLargeDatasetIfNeeded", project_id, dataset_id);
+  if (!validation_status.ok()) {
+    return validation_status;
   }
 
   // 1. Construct the CREATE SCHEMA DDL.
@@ -1157,17 +1170,10 @@ StatusRecord FetchBQDataRead(StatementHandle& stmt_handle,
   std::string dest_dataset_id = dsn.use_default_large_results_dataset
                                     ? kDefaultDestDatasetId
                                     : dsn.large_results_dataset_id;
-  if (!IsValidProjectId(catalog_name)) {
-    std::string err_msg =
-        "FetchBQDataRead:: Invalid Catalog (project ID): " + catalog_name;
-    LOG(ERROR) << err_msg;
-    return StatusRecord{SQLStates::k_HY000(), err_msg};
-  }
-  if (!IsValidDatasetId(dest_dataset_id)) {
-    std::string err_msg =
-        "FetchBQDataRead:: Invalid LargeResultsDataSetId: " + dest_dataset_id;
-    LOG(ERROR) << err_msg;
-    return StatusRecord{SQLStates::k_HY000(), err_msg};
+  StatusRecord validation_status = ValidateLargeResultsIdentifiers(
+      "FetchBQDataRead", catalog_name, dest_dataset_id);
+  if (!validation_status.ok()) {
+    return validation_status;
   }
   std::string default_dataset = dsn.default_dataset;
   if (!default_dataset.empty()) {

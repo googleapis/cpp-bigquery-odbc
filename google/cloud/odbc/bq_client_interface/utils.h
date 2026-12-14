@@ -21,6 +21,7 @@
 #include "google/cloud/internal/backoff_policy.h"
 #include "absl/log/log.h"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -44,15 +45,19 @@ struct MaxRetriesOption {
 constexpr std::int32_t kMetadataPageSize = 1000;
 
 // Maximum length of a BigQuery dataset ID (per BigQuery documentation).
-constexpr std::size_t kMaxDatasetIdLength = 1024;
+inline constexpr std::size_t kMaxDatasetIdLength = 1024;
 
 // Maximum length of a GCP project ID (including domain-scoped IDs).
-constexpr std::size_t kMaxProjectIdLength = 1024;
+inline constexpr std::size_t kMaxProjectIdLength = 1024;
+
+namespace detail {
 
 inline bool IsAsciiAlphanumeric(unsigned char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
          (c >= '0' && c <= '9');
 }
+
+}  // namespace detail
 
 // Validates a BigQuery dataset ID: 1-1024 ASCII letters, digits, or
 // underscores.
@@ -60,12 +65,9 @@ inline bool IsValidDatasetId(std::string const& dataset_id) {
   if (dataset_id.empty() || dataset_id.size() > kMaxDatasetIdLength) {
     return false;
   }
-  for (unsigned char c : dataset_id) {
-    if (!IsAsciiAlphanumeric(c) && c != '_') {
-      return false;
-    }
-  }
-  return true;
+  return std::all_of(dataset_id.begin(), dataset_id.end(), [](unsigned char c) {
+    return detail::IsAsciiAlphanumeric(c) || c == '_';
+  });
 }
 
 // Validates a GCP project ID (standard lowercase/digits/hyphens, numeric
@@ -75,14 +77,16 @@ inline bool IsValidProjectId(std::string const& project_id) {
   if (project_id.empty() || project_id.size() > kMaxProjectIdLength) {
     return false;
   }
-  if (!IsAsciiAlphanumeric(static_cast<unsigned char>(project_id.front())) ||
-      !IsAsciiAlphanumeric(static_cast<unsigned char>(project_id.back()))) {
+  if (!detail::IsAsciiAlphanumeric(
+          static_cast<unsigned char>(project_id.front())) ||
+      !detail::IsAsciiAlphanumeric(
+          static_cast<unsigned char>(project_id.back()))) {
     return false;
   }
   int colon_count = 0;
   char prev = '\0';
   for (unsigned char c : project_id) {
-    if (IsAsciiAlphanumeric(c) || c == '-') {
+    if (detail::IsAsciiAlphanumeric(c) || c == '-') {
       prev = static_cast<char>(c);
       continue;
     }
@@ -136,8 +140,8 @@ inline std::string UrlEncodeSegment(std::string const& value) {
 template <typename Functor>
 auto RetryLoop(Functor&& functor, std::string const& operation_name,
                int max_retries, int initial_delay_ms = 500,
-               int max_delay_ms = 20000, double backoff_multiplier = 2.0)
-    -> decltype(functor()) {
+               int max_delay_ms = 20000,
+               double backoff_multiplier = 2.0) -> decltype(functor()) {
   int attempt = 0;
   using ReturnType = decltype(functor());
   ReturnType response;

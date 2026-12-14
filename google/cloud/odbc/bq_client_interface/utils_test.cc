@@ -332,6 +332,7 @@ TEST(IsValidProjectId, RejectsInvalidIds) {
 }
 
 TEST(QuoteGoogleSqlIdentifier, QuotesAndEscapesSafely) {
+  EXPECT_EQ(QuoteGoogleSqlIdentifier(""), "``");
   EXPECT_EQ(QuoteGoogleSqlIdentifier("my-project._bqodbc_temp_tables"),
             "`my-project._bqodbc_temp_tables`");
   EXPECT_EQ(QuoteGoogleSqlIdentifier("example.com:my-project.my_dataset"),
