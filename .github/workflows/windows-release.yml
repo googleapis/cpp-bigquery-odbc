@@ -31,6 +31,18 @@ jobs:
       BUILD_SHARD: ${{ matrix.shard }}
       VCPKG_TRIPLET: ${{ matrix.arch }}-windows
     steps:
+    # Fail fast before building or attesting if RELEASE_GCS_KEY is missing from
+    # the protected `release` environment, so staging can never fall back to
+    # BUILD_CACHE_KEY or publish an orphaned provenance attestation.
+    - name: Verify release staging credential is configured
+      shell: pwsh
+      env:
+        HAS_RELEASE_GCS_KEY: ${{ secrets.RELEASE_GCS_KEY != '' }}
+      run: |
+        if ($env:HAS_RELEASE_GCS_KEY -ne 'true') {
+          Write-Error "RELEASE_GCS_KEY is not configured in the protected 'release' GitHub environment."
+          exit 1
+        }
     - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       with:
         ref: ${{ inputs.checkout-ref }}
@@ -314,17 +326,14 @@ jobs:
       with:
         subject-path: ci/installer/ODBCDriverForBigQuery/bin/Release/en-us/ODBCDriverforBigQuery_windows_${{ matrix.arch }}_${{ steps.version.outputs.version }}.msi
 
-    # Fail closed before staging so release uploads can never fall back to
-    # BUILD_CACHE_KEY if RELEASE_GCS_KEY is missing from the `release`
-    # environment.
-    - name: Verify release staging credential is configured
+    # Remove the BUILD_CACHE_KEY credentials file before the second auth call
+    # overwrites GOOGLE_GHA_CREDS_PATH (post-step cleanup only deletes the
+    # latest path).
+    - name: Clean up build cache credential file
       shell: pwsh
-      env:
-        HAS_RELEASE_GCS_KEY: ${{ secrets.RELEASE_GCS_KEY != '' }}
       run: |
-        if ($env:HAS_RELEASE_GCS_KEY -ne 'true') {
-          Write-Error "RELEASE_GCS_KEY is not configured in the protected 'release' GitHub environment."
-          exit 1
+        if ($env:GOOGLE_GHA_CREDS_PATH -and (Test-Path -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -PathType Leaf)) {
+          Remove-Item -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -Force
         }
 
     # Switch from BUILD_CACHE_KEY to the release-only staging credential.
