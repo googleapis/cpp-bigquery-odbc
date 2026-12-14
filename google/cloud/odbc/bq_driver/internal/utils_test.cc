@@ -603,7 +603,7 @@ TEST(BqConvertSQLWCHARToString, HonorsExplicitLengthAndEmbeddedNul) {
   EXPECT_EQ(*preserved, std::string("ab\0cd", 5));
 
   auto nts = BqConvertSQLWCHARToString(with_nul.data(), SQL_NTS,
-                                      /*stop_at_nul=*/false);
+                                       /*stop_at_nul=*/false);
   ASSERT_STATUS_RECORD_OK(nts);
   EXPECT_EQ(*nts, "ab");
 }
