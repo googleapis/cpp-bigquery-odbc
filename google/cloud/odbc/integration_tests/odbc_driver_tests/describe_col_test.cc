@@ -169,7 +169,7 @@ TEST(SQLDescribeColumn, AsyncQueryDescribeAndFetch) {
   SQLSMALLINT num_columns = 0;
   status = SQLNumResultCols(conn->hstmt, &num_columns);
   CheckError(status, "SQLNumResultCols", conn);
-  EXPECT_EQ(num_columns, 2);
+  ASSERT_EQ(num_columns, 2);
 
   struct ExpectedCol {
     std::string name;
@@ -186,9 +186,9 @@ TEST(SQLDescribeColumn, AsyncQueryDescribeAndFetch) {
     SQLSMALLINT dec_digits = 0;
     SQLSMALLINT nullable = 0;
 
-    status = SQLDescribeCol(conn->hstmt, i, col_name, kBufferLength,
-                            &col_name_len, &data_type, &col_size, &dec_digits,
-                            &nullable);
+    status =
+        SQLDescribeCol(conn->hstmt, i, col_name, kBufferLength, &col_name_len,
+                       &data_type, &col_size, &dec_digits, &nullable);
     CheckError(status, "SQLDescribeCol[" + std::to_string(i) + "]", conn);
 
     EXPECT_EQ(std::string(reinterpret_cast<char*>(col_name)),
