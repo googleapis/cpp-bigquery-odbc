@@ -17,11 +17,14 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_env_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_commons.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/internal/getenv.h"
+#include <string_view>
+#include <utility>
 #ifdef _WIN32
 #include "google/cloud/odbc/bq_driver/internal/driver_form.h"
 #endif  // WIN32
@@ -54,6 +57,7 @@ using google::cloud::odbc_internal::StatusRecord;
 using google::cloud::odbc_internal::StatusRecordOr;
 
 #ifdef _WIN32
+using google::cloud::odbc_bq_driver_internal::BuildConnectionString;
 using google::cloud::odbc_bq_driver_internal::DriverForm;
 #endif  // _WIN32
 
@@ -240,8 +244,13 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
     return LogAndReturnCode(*handle_ref, status);
   }
 
+  std::string out_conn = BuildConnectionString(dsn_section);
+  if (out_conn.empty()) {
+    out_conn = conn_string;
+  }
   auto status_record = PopulateOutputConnectionString(
-      out_conn_str, out_conn_str_buflen, out_conn_str_len, conn_string);
+      out_conn_str, out_conn_str_buflen, out_conn_str_len, out_conn,
+      /*is_conn_str_empty=*/false);
   if (!status_record.ok()) {
     LOG(ERROR) << "HandleDriverPrompt::PopulateOutputConnectionString:: "
                << status_record.message;

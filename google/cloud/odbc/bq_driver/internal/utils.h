@@ -590,16 +590,15 @@ inline int GetWholeDigitCount(std::string& src_str) {
   return digit_count;
 }
 
-// Writes `length` to `*out_len` (when non-null), clamping to the maximum value
-// representable by signed ODBC length type `T`.
-template <typename T>
-inline void SetClampedOdbcLength(size_t length, T* out_len) {
-  static_assert(std::is_integral_v<T> && std::is_signed_v<T>,
+// Clamps `value` to the maximum value representable by signed ODBC length
+// type `TargetInt`.
+template <typename TargetInt>
+inline TargetInt SaturatingLength(size_t value) {
+  static_assert(std::is_integral_v<TargetInt> && std::is_signed_v<TargetInt>,
                 "ODBC length target must be a signed integral type");
-  if (out_len != nullptr) {
-    *out_len = static_cast<T>(std::min<size_t>(
-        length, static_cast<size_t>(std::numeric_limits<T>::max())));
-  }
+  constexpr auto kMax =
+      static_cast<size_t>(std::numeric_limits<TargetInt>::max());
+  return static_cast<TargetInt>(std::min<size_t>(value, kMax));
 }
 
 // Returns the number of `CharT` code units before the first NUL terminator,

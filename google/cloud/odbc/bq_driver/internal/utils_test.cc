@@ -18,6 +18,8 @@
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/internal/getenv.h"
 #include <gtest/gtest.h>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -1228,17 +1230,20 @@ TEST(PopulateOutputConnectionString, NullBufferReportsLengthWithoutCrash) {
   EXPECT_TRUE(null_both_result.ok());
 }
 
-TEST(SetClampedOdbcLengthTest, ClampsAndHandlesNullTarget) {
-  SQLSMALLINT small_len = -1;
-  SetClampedOdbcLength(42, &small_len);
-  EXPECT_EQ(small_len, 42);
+TEST(SaturatingLengthTest, ClampsToSignedTargetMax) {
+  EXPECT_EQ(SaturatingLength<SQLSMALLINT>(42), 42);
+  EXPECT_EQ(
+      SaturatingLength<SQLSMALLINT>(
+          static_cast<size_t>(std::numeric_limits<SQLSMALLINT>::max()) + 100),
+      std::numeric_limits<SQLSMALLINT>::max());
 
-  SetClampedOdbcLength(
-      static_cast<size_t>(std::numeric_limits<SQLSMALLINT>::max()) + 100,
-      &small_len);
-  EXPECT_EQ(small_len, std::numeric_limits<SQLSMALLINT>::max());
-
-  SetClampedOdbcLength<SQLSMALLINT>(42, nullptr);
+  EXPECT_EQ(SaturatingLength<SQLINTEGER>(42), 42);
+  if constexpr (sizeof(size_t) > sizeof(SQLINTEGER)) {
+    EXPECT_EQ(
+        SaturatingLength<SQLINTEGER>(
+            static_cast<size_t>(std::numeric_limits<SQLINTEGER>::max()) + 100),
+        std::numeric_limits<SQLINTEGER>::max());
+  }
 }
 
 TEST(BoundedCharLengthTest, StopsAtEmbeddedNulOrMaxUnits) {
@@ -1288,6 +1293,90 @@ TEST(PopulateOutputConnectionString, OneByteBufferWritesOnlyNulTerminator) {
   EXPECT_EQ(guard[3], 0xAA);
   EXPECT_EQ(guard[4], '\0');
   EXPECT_EQ(guard[5], 0xAA);
+}
+
+TEST(PopulateOutputConnectionString, ExactFitAndOffByOneBoundaries) {
+  std::string conn_string = "DSN=SampleDSN";
+  std::string const expected = "DSN=SampleDSN;";
+  size_t const len = expected.size();  // 14
+
+  // Exact fit: buflen == len + 1 succeeds and preserves surrounding guard
+  // bytes.
+  {
+    SQLCHAR guard[24];
+    std::memset(guard, 0xAA, sizeof(guard));
+    SQLSMALLINT out_conn_str_len = 0;
+    auto result = PopulateOutputConnectionString(
+        guard + 2, static_cast<SQLSMALLINT>(len + 1), &out_conn_str_len,
+        conn_string);
+    EXPECT_TRUE(result.ok());
+    EXPECT_EQ(out_conn_str_len, static_cast<SQLSMALLINT>(len));
+    EXPECT_EQ(std::string(reinterpret_cast<char const*>(guard + 2)), expected);
+    EXPECT_EQ(guard[1], 0xAA);
+    EXPECT_EQ(guard[2 + len + 1], 0xAA);
+  }
+
+  // Off by one: buflen == len truncates by 1 char and returns 01004.
+  {
+    SQLCHAR guard[24];
+    std::memset(guard, 0xAA, sizeof(guard));
+    SQLSMALLINT out_conn_str_len = 0;
+    auto result =
+        PopulateOutputConnectionString(guard + 2, static_cast<SQLSMALLINT>(len),
+                                       &out_conn_str_len, conn_string);
+    EXPECT_FALSE(result.ok());
+    EXPECT_EQ(result.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(out_conn_str_len, static_cast<SQLSMALLINT>(len));
+    EXPECT_EQ(std::string(reinterpret_cast<char const*>(guard + 2)),
+              expected.substr(0, len - 1));
+    EXPECT_EQ(guard[1], 0xAA);
+    EXPECT_EQ(guard[2 + len], 0xAA);
+  }
+}
+
+TEST(PopulateOutputConnectionString, EmptyStringWithIsConnStrEmptyFalse) {
+  std::string empty_conn;
+
+  // 1-byte buffer: fits NUL terminator and succeeds with length 0.
+  {
+    SQLCHAR guard[8];
+    std::memset(guard, 0xAA, sizeof(guard));
+    SQLSMALLINT out_conn_str_len = -1;
+    auto result = PopulateOutputConnectionString(guard + 2, 1,
+                                                 &out_conn_str_len, empty_conn,
+                                                 /*is_conn_str_empty=*/false);
+    EXPECT_TRUE(result.ok());
+    EXPECT_EQ(out_conn_str_len, 0);
+    EXPECT_EQ(guard[1], 0xAA);
+    EXPECT_EQ(guard[2], '\0');
+    EXPECT_EQ(guard[3], 0xAA);
+  }
+
+  // 0-byte non-null buffer: cannot fit NUL terminator -> 01004, writes nothing.
+  {
+    SQLCHAR guard[8];
+    std::memset(guard, 0xAA, sizeof(guard));
+    SQLSMALLINT out_conn_str_len = -1;
+    auto result = PopulateOutputConnectionString(guard + 2, 0,
+                                                 &out_conn_str_len, empty_conn,
+                                                 /*is_conn_str_empty=*/false);
+    EXPECT_FALSE(result.ok());
+    EXPECT_EQ(result.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(out_conn_str_len, 0);
+    for (unsigned char byte : guard) {
+      EXPECT_EQ(byte, 0xAA);
+    }
+  }
+
+  // nullptr output buffer with length pointer: succeeds with length 0.
+  {
+    SQLSMALLINT out_conn_str_len = -1;
+    auto result = PopulateOutputConnectionString(nullptr, 0, &out_conn_str_len,
+                                                 empty_conn,
+                                                 /*is_conn_str_empty=*/false);
+    EXPECT_TRUE(result.ok());
+    EXPECT_EQ(out_conn_str_len, 0);
+  }
 }
 
 TEST(Base64Encode, Success) {

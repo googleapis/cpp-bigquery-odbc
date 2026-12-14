@@ -18,6 +18,7 @@
 //////////////////////////////////////////////////////////////////
 
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_attr.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_internal_commons.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
@@ -35,8 +36,12 @@
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/status_or.h"
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string>
+#include <string_view>
+#include <vector>
 #ifdef _WIN32
 #include "google/cloud/odbc/bq_driver/odbc_windows.h"
 #endif  //_WIN32
@@ -67,7 +72,7 @@ using google::cloud::odbc_bq_driver_internal::IsDiagIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsFieldIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsInfoTypeString;
 using google::cloud::odbc_bq_driver_internal::OutputBuffer;
-using google::cloud::odbc_bq_driver_internal::SetClampedOdbcLength;
+using google::cloud::odbc_bq_driver_internal::SaturatingLength;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using ::google::cloud::odbc_bq_driver_internal::TraceOptions;
 using google::cloud::odbc_bq_driver_internal::Utf8ToUtf16;
@@ -131,13 +136,6 @@ StatusRecordOr<std::wstring> ConvertSQLPointerToSQLWChar(
   return utf16_in_val;
 }
 
-template <typename TargetInt>
-TargetInt SaturatingLength(size_t value) {
-  constexpr auto kMax =
-      static_cast<size_t>(std::numeric_limits<TargetInt>::max());
-  return static_cast<TargetInt>(std::min(value, kMax));
-}
-
 SQLRETURN RecordHandleDiagnostic(SQLHANDLE handle,
                                  StatusRecord const& status_record) {
   if (handle && !status_record.ok() &&
@@ -149,7 +147,7 @@ SQLRETURN RecordHandleDiagnostic(SQLHANDLE handle,
   return status_record.CalculateReturnCode();
 }
 
-SQLRETURN WriteUtf8AsWideOutput(SQLHANDLE handle, std::string const& utf8_value,
+SQLRETURN WriteUtf8AsWideOutput(SQLHANDLE handle, std::string_view utf8_value,
                                 OutputBuffer out_buf, size_t* out_wire_bytes,
                                 bool record_diagnostic = true) {
   StatusRecordOr<std::wstring> utf16_val = Utf8ToUtf16(utf8_value);
@@ -198,61 +196,6 @@ StatusRecordOr<std::string> ConvertWideInputToUtf8(SQLWCHAR const* in_str,
     bounded_len = static_cast<SQLINTEGER>(actual_units);
   }
   return BqConvertSQLWCHARToString(in_str, bounded_len);
-}
-
-StatusRecord WriteBoundedUtf8Output(std::string_view utf8_src, void* dest,
-                                    size_t dest_units, size_t* total_units) {
-  *total_units = utf8_src.size();
-  if (dest == nullptr) {
-    return StatusRecord::Ok();
-  }
-  auto* d = static_cast<char*>(dest);
-  if (utf8_src.size() >= dest_units) {
-    if (dest_units > 0) {
-      size_t const copy_len = dest_units - 1;
-      if (copy_len > 0) {
-        std::memcpy(d, utf8_src.data(), copy_len);
-      }
-      d[copy_len] = '\0';
-    }
-    return StatusRecord{SQLStates::k_01004(), "String data, right truncated"};
-  }
-  if (!utf8_src.empty()) {
-    std::memcpy(d, utf8_src.data(), utf8_src.size());
-  }
-  d[utf8_src.size()] = '\0';
-  return StatusRecord::Ok();
-}
-
-// Writes `utf8_src` into `dest` using the active wire encoding, writing at most
-// `dest_units - 1` wire code units plus a wire NUL terminator when `dest` is
-// non-null and `dest_units > 0`. Sets `*total_units` to the untruncated wire
-// code-unit length (excluding NUL). Returns StatusRecord::Ok() on success
-// (including when `dest == nullptr`), 01004 when `dest` is too small for the
-// full string plus NUL, or an error StatusRecord on conversion failure.
-StatusRecord WriteBoundedWideOutput(std::string_view utf8_src, void* dest,
-                                    size_t dest_units, size_t* total_units) {
-  if (GetEffectiveWireEncoding() == WireEncoding::kUtf8) {
-    return WriteBoundedUtf8Output(utf8_src, dest, dest_units, total_units);
-  }
-  StatusRecordOr<std::wstring> utf16_res = Utf8ToUtf16(utf8_src);
-  if (!utf16_res) {
-    return utf16_res.GetStatusRecord();
-  }
-  std::wstring const& wstr = *utf16_res;
-  *total_units = wstr.size();
-  if (dest == nullptr) {
-    return StatusRecord::Ok();
-  }
-  if (wstr.size() >= dest_units) {
-    if (dest_units > 0) {
-      WriteWideToWireBuffer(wstr, dest, dest_units - 1,
-                            /*null_terminate=*/true);
-    }
-    return StatusRecord{SQLStates::k_01004(), "String data, right truncated"};
-  }
-  WriteWideToWireBuffer(wstr, dest, wstr.size(), /*null_terminate=*/true);
-  return StatusRecord::Ok();
 }
 }  // namespace
 
@@ -432,34 +375,47 @@ SQLRETURN SQL_API SQLDriverConnectW(
       inConnectionString != nullptr ? ToSqlChar(utf8_in_connection_str->c_str())
                                     : nullptr;
 
+  bool const need_out_conn_str =
+      outConnectionString != nullptr || outConnectionStringLen != nullptr;
   constexpr SQLSMALLINT kMaxConnStrScratchLen =
       std::numeric_limits<SQLSMALLINT>::max();
-  std::vector<SQLCHAR> utf8_out_buf(static_cast<size_t>(kMaxConnStrScratchLen),
-                                    0);
+  std::vector<SQLCHAR> utf8_out_buf;
+  SQLCHAR* scratch_out_buf = nullptr;
+  SQLSMALLINT scratch_out_buflen = 0;
   SQLSMALLINT utf8_out_len = 0;
+  SQLSMALLINT* scratch_out_len = nullptr;
+  if (need_out_conn_str) {
+    utf8_out_buf.resize(static_cast<size_t>(kMaxConnStrScratchLen), 0);
+    scratch_out_buf = utf8_out_buf.data();
+    scratch_out_buflen = kMaxConnStrScratchLen;
+    scratch_out_len = &utf8_out_len;
+  }
 
   rc = google::cloud::odbc_bq_driver::SQLDriverConnectInternal(
       connectionHandle, windowHandle, sqlchar_in_connection_str, SQL_NTS,
-      utf8_out_buf.data(), kMaxConnStrScratchLen, &utf8_out_len,
-      driverCompletion);
+      scratch_out_buf, scratch_out_buflen, scratch_out_len, driverCompletion);
 
   // Handle Unicode conversion of output parameters.
-  if (SQL_SUCCEEDED(rc)) {
-    std::string_view utf8_out_view(
+  if (SQL_SUCCEEDED(rc) && need_out_conn_str) {
+    std::string_view const utf8_out_view(
         reinterpret_cast<char const*>(utf8_out_buf.data()));
-    size_t total_units = 0;
-    size_t const dest_units =
-        outConnectionString != nullptr
-            ? static_cast<size_t>(outConnectionStringBufferLen)
-            : 0;
-    StatusRecord wide_status = WriteBoundedWideOutput(
-        utf8_out_view, outConnectionString, dest_units, &total_units);
-    if (wide_status.ok() || wide_status.sql_state == SQLStates::k_01004()) {
-      SetClampedOdbcLength(total_units, outConnectionStringLen);
+    OutputBuffer const out_buf{outConnectionString,
+                               outConnectionString != nullptr
+                                   ? WireCharsToBytes(static_cast<size_t>(
+                                         outConnectionStringBufferLen))
+                                   : 0};
+    size_t wire_bytes = 0;
+    SQLRETURN const write_rc = WriteUtf8AsWideOutput(
+        connectionHandle, utf8_out_view, out_buf, &wire_bytes);
+    if (!SQL_SUCCEEDED(write_rc)) {
+      return write_rc;
     }
-    if (!wide_status.ok()) {
-      rc = google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
-          *conn_handle, wide_status);
+    if (outConnectionStringLen != nullptr) {
+      *outConnectionStringLen =
+          SaturatingLength<SQLSMALLINT>(wire_bytes / WireWcharSize());
+    }
+    if (write_rc == SQL_SUCCESS_WITH_INFO) {
+      rc = SQL_SUCCESS_WITH_INFO;
     }
   }
 
@@ -558,36 +514,47 @@ SQLRETURN SQL_API SQLBrowseConnectW(SQLHDBC connectionHandle,
       inConnectionString != nullptr ? ToSqlChar(utf8_in_connection_str->c_str())
                                     : nullptr;
 
+  bool const need_out_conn_str =
+      outConnectionString != nullptr || outConnectionStringLen != nullptr;
   constexpr SQLSMALLINT kMaxConnStrScratchLen =
       std::numeric_limits<SQLSMALLINT>::max();
-  std::vector<SQLCHAR> utf8_out_buf(static_cast<size_t>(kMaxConnStrScratchLen),
-                                    0);
+  std::vector<SQLCHAR> utf8_out_buf;
+  SQLCHAR* scratch_out_buf = nullptr;
+  SQLSMALLINT scratch_out_buflen = 0;
   SQLSMALLINT utf8_out_len = 0;
+  SQLSMALLINT* scratch_out_len = nullptr;
+  if (need_out_conn_str) {
+    utf8_out_buf.resize(static_cast<size_t>(kMaxConnStrScratchLen), 0);
+    scratch_out_buf = utf8_out_buf.data();
+    scratch_out_buflen = kMaxConnStrScratchLen;
+    scratch_out_len = &utf8_out_len;
+  }
 
   rc = google::cloud::odbc_bq_driver::SQLBrowseConnectInternal(
-      connectionHandle, sqlchar_in_connection_str, SQL_NTS, utf8_out_buf.data(),
-      kMaxConnStrScratchLen, &utf8_out_len);
+      connectionHandle, sqlchar_in_connection_str, SQL_NTS, scratch_out_buf,
+      scratch_out_buflen, scratch_out_len);
 
   // Handle Unicode conversion of output parameters.
-  if (SQL_SUCCEEDED(rc) || rc == SQL_NEED_DATA) {
-    std::string_view utf8_out_view(
+  if ((SQL_SUCCEEDED(rc) || rc == SQL_NEED_DATA) && need_out_conn_str) {
+    std::string_view const utf8_out_view(
         reinterpret_cast<char const*>(utf8_out_buf.data()));
-    size_t total_units = 0;
-    size_t const dest_units =
-        outConnectionString != nullptr
-            ? static_cast<size_t>(outConnectionStringBufferLen)
-            : 0;
-    StatusRecord wide_status = WriteBoundedWideOutput(
-        utf8_out_view, outConnectionString, dest_units, &total_units);
-    if (wide_status.ok() || wide_status.sql_state == SQLStates::k_01004()) {
-      SetClampedOdbcLength(total_units, outConnectionStringLen);
+    OutputBuffer const out_buf{outConnectionString,
+                               outConnectionString != nullptr
+                                   ? WireCharsToBytes(static_cast<size_t>(
+                                         outConnectionStringBufferLen))
+                                   : 0};
+    size_t wire_bytes = 0;
+    SQLRETURN const write_rc = WriteUtf8AsWideOutput(
+        connectionHandle, utf8_out_view, out_buf, &wire_bytes);
+    if (!SQL_SUCCEEDED(write_rc)) {
+      return write_rc;
     }
-    if (wide_status.sql_state == SQLStates::k_01004()) {
-      conn_handle->GetDiagnostics().AddStatusRecord(wide_status);
-      rc = SQL_NEED_DATA;
-    } else if (!wide_status.ok()) {
-      return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
-          *conn_handle, wide_status);
+    if (outConnectionStringLen != nullptr) {
+      *outConnectionStringLen =
+          SaturatingLength<SQLSMALLINT>(wire_bytes / WireWcharSize());
+    }
+    if (write_rc == SQL_SUCCESS_WITH_INFO && rc != SQL_NEED_DATA) {
+      rc = SQL_SUCCESS_WITH_INFO;
     }
   }
 
@@ -1054,19 +1021,20 @@ SQLRETURN SQL_API SQLGetConnectAttrW(SQLHDBC connectionHandle,
     return rc;
   }
 
-  std::string_view utf8_view(reinterpret_cast<char const*>(utf8_buf.data()),
-                             static_cast<size_t>(internal_str_len));
-  size_t const wire_sz = WireWcharSize();
-  size_t const dest_units =
-      value != nullptr ? static_cast<size_t>(valueBufferLen) / wire_sz : 0;
-  size_t total_units = 0;
-  StatusRecord wide_status =
-      WriteBoundedWideOutput(utf8_view, value, dest_units, &total_units);
-  if (wide_status.ok() || wide_status.sql_state == SQLStates::k_01004()) {
-    SetClampedOdbcLength(total_units * wire_sz, valueStringLen);
+  std::string_view const utf8_view(
+      reinterpret_cast<char const*>(utf8_buf.data()),
+      static_cast<size_t>(internal_str_len));
+  OutputBuffer const out_buf{
+      value, value != nullptr ? static_cast<size_t>(valueBufferLen) : 0};
+  size_t wire_bytes = 0;
+  rc = WriteUtf8AsWideOutput(connectionHandle, utf8_view, out_buf, &wire_bytes);
+  if (!SQL_SUCCEEDED(rc)) {
+    return rc;
   }
-  return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(*conn_handle,
-                                                                  wide_status);
+  if (valueStringLen != nullptr) {
+    *valueStringLen = SaturatingLength<SQLINTEGER>(wire_bytes);
+  }
+  return rc;
 } catch (...) {
   return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
                             "SQLGetConnectAttrW");

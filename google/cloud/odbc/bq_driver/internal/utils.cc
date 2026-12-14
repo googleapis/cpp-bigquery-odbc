@@ -1649,7 +1649,9 @@ StatusRecord PopulateOutputConnectionString(SQLCHAR* out_conn_str,
   }
 
   size_t const out_str_len = out_tmp_str.length();
-  SetClampedOdbcLength(out_str_len, out_conn_str_len);
+  if (out_conn_str_len != nullptr) {
+    *out_conn_str_len = SaturatingLength<SQLSMALLINT>(out_str_len);
+  }
 
   // Per ODBC spec, when OutConnectionString is NULL, still report the required
   // length in *out_conn_str_len and succeed without writing.

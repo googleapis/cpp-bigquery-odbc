@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#define SQL_NOUNICODEMAP
+
 #include "google/cloud/odbc/bq_driver/odbc_connection.h"
 #ifndef _WIN32
 #include "google/cloud/odbc/bq_client_interface/setenv.h"
@@ -24,7 +26,6 @@
 #include "google/cloud/odbc/bq_driver/odbc_environment.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/odbc_includes.h"
-#define SQL_NOUNICODEMAP
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/utils/scoped_log_capture.h"
 #ifndef _WIN32
@@ -33,6 +34,7 @@
 #include <fstream>
 #endif
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <sqlucode.h>
@@ -761,6 +763,19 @@ std::vector<uint8_t> MakeWireWideBuffer(std::wstring const& wstr,
   return buf;
 }
 
+#ifndef _WIN32
+class ScopedWireEncoding {
+ public:
+  explicit ScopedWireEncoding(std::string const& enc) {
+    google::cloud::odbc_bq_driver_internal::SetWcharEncodingFromConfig(enc);
+  }
+  ~ScopedWireEncoding() {
+    google::cloud::odbc_bq_driver_internal::SetWcharEncodingFromConfig("");
+  }
+  ScopedWireEncoding(ScopedWireEncoding const&) = delete;
+  ScopedWireEncoding& operator=(ScopedWireEncoding const&) = delete;
+};
+#endif
 }  // namespace
 
 TEST(SQLDriverConnectApi, MalformedNumericInputReturnsErrorAndHY000) {
@@ -891,6 +906,48 @@ TEST(SQLGetConnectAttrWTest, NullZeroNegativeAndTruncatedBuffers) {
     EXPECT_EQ(b, 0xAA);
   }
 
+  // Sub-wchar (1-byte) buffer returns 01004 without touching memory.
+  if (wire_sz > 1) {
+    std::fill(guard.begin(), guard.end(), 0xAA);
+    str_len = -1;
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+              ::SQLGetConnectAttrW(&conn_handle, SQL_ATTR_CURRENT_CATALOG,
+                                   guard.data(), 1, &str_len));
+    EXPECT_EQ(str_len, expected_bytes);
+    EXPECT_EQ(SQLStates::k_01004(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+    for (uint8_t b : guard) {
+      EXPECT_EQ(b, 0xAA);
+    }
+  }
+
+  // 1-code-unit (wire_sz) buffer writes only wire NUL and returns 01004 for a
+  // non-empty string, or SQL_SUCCESS for an empty string.
+  std::fill(guard.begin(), guard.end(), 0xAA);
+  str_len = -1;
+  EXPECT_EQ(
+      SQL_SUCCESS_WITH_INFO,
+      ::SQLGetConnectAttrW(&conn_handle, SQL_ATTR_CURRENT_CATALOG, guard.data(),
+                           static_cast<SQLINTEGER>(wire_sz), &str_len));
+  EXPECT_EQ(str_len, expected_bytes);
+  EXPECT_EQ(SQLStates::k_01004(),
+            conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  for (size_t i = 0; i < wire_sz; ++i) {
+    EXPECT_EQ(guard[i], 0);
+  }
+  EXPECT_EQ(guard[wire_sz], 0xAA);
+
+  std::fill(guard.begin(), guard.end(), 0xAA);
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS, ::SQLGetConnectAttrW(
+                             &conn_handle, SQL_ATTR_TRANSLATE_LIB, guard.data(),
+                             static_cast<SQLINTEGER>(wire_sz), &str_len));
+  EXPECT_EQ(str_len, 0);
+  for (size_t i = 0; i < wire_sz; ++i) {
+    EXPECT_EQ(guard[i], 0);
+  }
+  EXPECT_EQ(guard[wire_sz], 0xAA);
+
   // Truncated buffer (4 code units) copies 3 chars ("big") + wire NUL.
   std::fill(guard.begin(), guard.end(), 0xAA);
   str_len = -1;
@@ -983,6 +1040,90 @@ TEST(SQLDriverConnectBoundsTest, NegativeLengthsNullInputAndExplicitLength) {
                                 &out_len, SQL_DRIVER_COMPLETE_REQUIRED));
   EXPECT_EQ(SQLStates::k_IM008(),
             conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+
+  // Explicit positive length in SQLDriverConnectInternal ignores invalid
+  // suffix.
+  {
+    ConnectionHandle scoped_conn = CreateConnectionHandle(false);
+    std::string const non_terminated = "DSN=NON_EXISTENT_DSN;InvalidNoEquals";
+    SQLSMALLINT const prefix_len = 20;  // "DSN=NON_EXISTENT_DSN"
+    EXPECT_EQ(SQL_ERROR,
+              SQLDriverConnectInternal(&scoped_conn, nullptr,
+                                       ToSqlChar(non_terminated.data()),
+                                       prefix_len, out_buf, sizeof(out_buf),
+                                       &out_len, SQL_DRIVER_NOPROMPT));
+    EXPECT_EQ(scoped_conn.GetDsn().dsn_name, "NON_EXISTENT_DSN");
+    ASSERT_FALSE(scoped_conn.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_NE("Invalid Connection String",
+              scoped_conn.GetDiagnostics().GetStatusRecords()[0].message);
+  }
+
+  // Embedded NUL mid-string in SQLDriverConnectInternal stops before invalid
+  // suffix; leading NUL is treated as empty connection string.
+  {
+    ConnectionHandle scoped_conn = CreateConnectionHandle(false);
+    std::string const embedded_nul("DSN=NON_EXISTENT_DSN\0;InvalidNoEquals",
+                                   37);
+    EXPECT_EQ(SQL_ERROR,
+              SQLDriverConnectInternal(
+                  &scoped_conn, nullptr, ToSqlChar(embedded_nul.data()),
+                  static_cast<SQLSMALLINT>(embedded_nul.size()), out_buf,
+                  sizeof(out_buf), &out_len, SQL_DRIVER_NOPROMPT));
+    EXPECT_EQ(scoped_conn.GetDsn().dsn_name, "NON_EXISTENT_DSN");
+    ASSERT_FALSE(scoped_conn.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_NE("Invalid Connection String",
+              scoped_conn.GetDiagnostics().GetStatusRecords()[0].message);
+
+    scoped_conn.GetDiagnostics().ClearDiagnostics();
+    std::string const leading_nul("\0DSN=NON_EXISTENT_DSN", 21);
+    EXPECT_EQ(SQL_ERROR,
+              SQLDriverConnectInternal(
+                  &scoped_conn, nullptr, ToSqlChar(leading_nul.data()),
+                  static_cast<SQLSMALLINT>(leading_nul.size()), out_buf,
+                  sizeof(out_buf), &out_len, SQL_DRIVER_COMPLETE_REQUIRED));
+    EXPECT_EQ(SQLStates::k_IM008(),
+              scoped_conn.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+
+  // Unicode SQLDriverConnectW: explicit positive length, embedded wire NUL,
+  // leading wire NUL, and nullptr/nullptr output handling.
+  {
+    ConnectionHandle scoped_conn = CreateConnectionHandle(false);
+    auto explicit_wbuf = MakeWireWideBuffer(
+        L"DSN=NON_EXISTENT_DSN;InvalidNoEquals", /*null_terminate=*/false);
+    EXPECT_EQ(SQL_ERROR, ::SQLDriverConnectW(
+                             &scoped_conn, nullptr,
+                             reinterpret_cast<SQLWCHAR*>(explicit_wbuf.data()),
+                             20, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT));
+    EXPECT_EQ(scoped_conn.GetDsn().dsn_name, "NON_EXISTENT_DSN");
+    ASSERT_FALSE(scoped_conn.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_NE("Invalid Connection String",
+              scoped_conn.GetDiagnostics().GetStatusRecords()[0].message);
+  }
+
+  {
+    ConnectionHandle scoped_conn = CreateConnectionHandle(false);
+    std::wstring const embedded_wstr(L"DSN=NON_EXISTENT_DSN\0;InvalidNoEquals",
+                                     37);
+    auto embedded_wbuf =
+        MakeWireWideBuffer(embedded_wstr, /*null_terminate=*/false);
+    EXPECT_EQ(SQL_ERROR, ::SQLDriverConnectW(
+                             &scoped_conn, nullptr,
+                             reinterpret_cast<SQLWCHAR*>(embedded_wbuf.data()),
+                             37, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT));
+    EXPECT_EQ(scoped_conn.GetDsn().dsn_name, "NON_EXISTENT_DSN");
+
+    std::wstring const leading_wstr(L"\0DSN=NON_EXISTENT_DSN", 21);
+    auto leading_wbuf =
+        MakeWireWideBuffer(leading_wstr, /*null_terminate=*/false);
+    EXPECT_EQ(SQL_ERROR,
+              ::SQLDriverConnectW(
+                  &scoped_conn, nullptr,
+                  reinterpret_cast<SQLWCHAR*>(leading_wbuf.data()), 21, nullptr,
+                  0, nullptr, SQL_DRIVER_COMPLETE_REQUIRED));
+    EXPECT_EQ(SQLStates::k_IM008(),
+              scoped_conn.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
 }
 
 TEST(SQLBrowseConnectBoundsTest, UnicodeScratchNullZeroNegativeAndTruncation) {
@@ -1065,6 +1206,63 @@ TEST(SQLBrowseConnectBoundsTest, UnicodeScratchNullZeroNegativeAndTruncation) {
     EXPECT_EQ(SQLStates::k_HY090(),
               conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
   }
+
+  // 5. Final-connect 01004 truncation returns SQL_SUCCESS_WITH_INFO (not
+  // SQL_NEED_DATA) and leaves zero-length output buffer untouched.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::wstring const complete_wconn =
+        L"DRIVER=" +
+        std::wstring(kExistingDriver.begin(), kExistingDriver.end()) +
+        L";Catalog=bigquery-devtools-drivers;OAuthMechanism=0;"
+        L"KeyFilePath=/nonexistent/key.json;";
+    auto complete_wbuf =
+        MakeWireWideBuffer(complete_wconn, /*null_terminate=*/false);
+    std::vector<uint8_t> guard(32, 0xAA);
+    SQLSMALLINT out_len = -1;
+    EXPECT_EQ(
+        SQL_SUCCESS_WITH_INFO,
+        ::SQLBrowseConnectW(
+            &conn_handle, reinterpret_cast<SQLWCHAR*>(complete_wbuf.data()),
+            static_cast<SQLSMALLINT>(complete_wconn.size()),
+            reinterpret_cast<SQLWCHAR*>(guard.data()), 0, &out_len));
+    EXPECT_EQ(out_len, 0);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(SQLStates::k_01004(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+    for (uint8_t b : guard) {
+      EXPECT_EQ(b, 0xAA);
+    }
+  }
+
+  // 6. Both outConnectionString and outConnectionStringLen null succeeds
+  // cleanly.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    EXPECT_EQ(SQL_NEED_DATA,
+              ::SQLBrowseConnectW(&conn_handle,
+                                  reinterpret_cast<SQLWCHAR*>(in_wbuf.data()),
+                                  valid_prefix_len, nullptr, 0, nullptr));
+  }
+
+  // 7. Direct SQLBrowseConnectInternal negative lengths return HY090.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    SQLCHAR out_buf[32] = {0};
+    SQLSMALLINT out_len = 0;
+    EXPECT_EQ(SQL_ERROR,
+              SQLBrowseConnectInternal(&conn_handle, ToSqlChar("DRIVER=Foo"),
+                                       -2, out_buf, sizeof(out_buf), &out_len));
+    EXPECT_EQ(SQLStates::k_HY090(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+
+    conn_handle.GetDiagnostics().ClearDiagnostics();
+    EXPECT_EQ(SQL_ERROR,
+              SQLBrowseConnectInternal(&conn_handle, ToSqlChar("DRIVER=Foo"),
+                                       SQL_NTS, out_buf, -1, &out_len));
+    EXPECT_EQ(SQLStates::k_HY090(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
 }
 
 TEST(SQLConnectBoundsTest, ExplicitLengthsAndNoInputWriteBack) {
@@ -1105,16 +1303,184 @@ TEST(SQLConnectBoundsTest, ExplicitLengthsAndNoInputWriteBack) {
   // Verify 2-byte UTF-16LE SQLWCHAR buffer with odd length (5 chars + 2-byte
   // NUL = 12 bytes, no 4-byte wchar_t NUL alignment) does not OOB read or
   // mutate the caller's input buffer.
-  google::cloud::odbc_bq_driver_internal::SetWcharEncodingFromConfig(
-      "UTF-16LE");
-  std::vector<uint16_t> utf16_dsn = {'M', 'y', 'D', 'S', 'N', 0};
-  auto const utf16_orig = utf16_dsn;
-  EXPECT_EQ(
-      SQL_ERROR,
-      ::SQLConnectW(&conn_handle, reinterpret_cast<SQLWCHAR*>(utf16_dsn.data()),
-                    SQL_NTS, nullptr, 0, nullptr, 0));
-  EXPECT_EQ(utf16_dsn, utf16_orig);
-  google::cloud::odbc_bq_driver_internal::SetWcharEncodingFromConfig("");
+  {
+    ScopedWireEncoding utf16_enc("UTF-16LE");
+    std::vector<uint16_t> utf16_dsn = {'M', 'y', 'D', 'S', 'N', 0};
+    auto const utf16_orig = utf16_dsn;
+    EXPECT_EQ(SQL_ERROR,
+              ::SQLConnectW(&conn_handle,
+                            reinterpret_cast<SQLWCHAR*>(utf16_dsn.data()),
+                            SQL_NTS, nullptr, 0, nullptr, 0));
+    EXPECT_EQ(utf16_dsn, utf16_orig);
+  }
 #endif
+
+  // SQLConnectW negative lengths (< 0 and != SQL_NTS) return HY090.
+  {
+    auto wval = MakeWireWideBuffer(L"Test");
+    auto* wp = reinterpret_cast<SQLWCHAR*>(wval.data());
+    EXPECT_EQ(SQL_ERROR,
+              ::SQLConnectW(&conn_handle, wp, -1, nullptr, 0, nullptr, 0));
+    EXPECT_EQ(SQLStates::k_HY090(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+    EXPECT_EQ("Invalid server name length",
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
+
+    EXPECT_EQ(SQL_ERROR,
+              ::SQLConnectW(&conn_handle, nullptr, 0, wp, -2, nullptr, 0));
+    EXPECT_EQ(SQLStates::k_HY090(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+    EXPECT_EQ("Invalid user name length",
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
+
+    EXPECT_EQ(SQL_ERROR,
+              ::SQLConnectW(&conn_handle, nullptr, 0, nullptr, 0, wp, -5));
+    EXPECT_EQ(SQLStates::k_HY090(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+    EXPECT_EQ("Invalid auth string length",
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
+  }
+
+  // Embedded NULs (mid-string and leading) truncate before explicit length in
+  // both SQLConnectInternal and SQLConnectW.
+  {
+    std::string const mid_nul_user("ab\0@c.com", 9);
+    std::string const lead_nul_user("\0a@b.com", 8);
+    conn_handle.GetDiagnostics().ClearDiagnostics();
+    EXPECT_EQ(SQL_ERROR, SQLConnectInternal(&conn_handle, nullptr, 0,
+                                            ToSqlChar(mid_nul_user.data()), 9,
+                                            ToSqlChar("key.json"), 8));
+    EXPECT_EQ("Username needs to be an email address",
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
+
+    conn_handle.GetDiagnostics().ClearDiagnostics();
+    EXPECT_EQ(SQL_ERROR, SQLConnectInternal(&conn_handle, nullptr, 0,
+                                            ToSqlChar(lead_nul_user.data()), 8,
+                                            ToSqlChar("key.json"), 8));
+    EXPECT_EQ("Username cannot be empty for DSN-less usecase",
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
+
+    auto mid_nul_wuser = MakeWireWideBuffer(std::wstring(L"ab\0@c.com", 9),
+                                            /*null_terminate=*/false);
+    auto lead_nul_wuser = MakeWireWideBuffer(std::wstring(L"\0a@b.com", 8),
+                                             /*null_terminate=*/false);
+    EXPECT_EQ(
+        SQL_ERROR,
+        ::SQLConnectW(&conn_handle, nullptr, 0,
+                      reinterpret_cast<SQLWCHAR*>(mid_nul_wuser.data()), 9,
+                      reinterpret_cast<SQLWCHAR*>(auth_wbuf.data()), 8));
+    EXPECT_EQ("Username needs to be an email address",
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
+
+    EXPECT_EQ(
+        SQL_ERROR,
+        ::SQLConnectW(&conn_handle, nullptr, 0,
+                      reinterpret_cast<SQLWCHAR*>(lead_nul_wuser.data()), 8,
+                      reinterpret_cast<SQLWCHAR*>(auth_wbuf.data()), 8));
+    EXPECT_EQ("Username cannot be empty for DSN-less usecase",
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
+  }
 }
+
+#ifndef _WIN32
+TEST(WireUtf8BoundsTest, GetConnectAttrWUtf8AndMultibyteTruncation) {
+  ScopedWireEncoding utf8_enc("UTF-8");
+  ConnectionHandle conn_handle = CreateConnectionHandle(true);
+  // "abcé" in UTF-8: 'a', 'b', 'c', 0xC3, 0xA9 (5 bytes).
+  SQLCHAR catalog[] = {
+      'a', 'b', 'c', static_cast<SQLCHAR>(0xC3), static_cast<SQLCHAR>(0xA9),
+      '\0'};
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLSetConnectAttrInternal(&conn_handle, SQL_ATTR_CURRENT_CATALOG,
+                                      catalog, 5));
+
+  // Length probe with nullptr ValuePtr.
+  SQLINTEGER str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLGetConnectAttrW(&conn_handle, SQL_ATTR_CURRENT_CATALOG,
+                                 nullptr, 16, &str_len));
+  EXPECT_EQ(str_len, 5);
+
+  // Exact fit (6 bytes = 5 UTF-8 bytes + NUL).
+  std::vector<uint8_t> guard(16, 0xAA);
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLGetConnectAttrW(&conn_handle, SQL_ATTR_CURRENT_CATALOG,
+                                 guard.data(), 6, &str_len));
+  EXPECT_EQ(str_len, 5);
+  EXPECT_EQ(std::string(reinterpret_cast<char const*>(guard.data())),
+            "abc\xC3\xA9");
+  EXPECT_EQ(guard[6], 0xAA);
+
+  // Mid-codepoint truncation (5 bytes cuts between 0xC3 and 0xA9): must roll
+  // back to "abc\0" rather than emitting a partial UTF-8 sequence.
+  std::fill(guard.begin(), guard.end(), 0xAA);
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+            ::SQLGetConnectAttrW(&conn_handle, SQL_ATTR_CURRENT_CATALOG,
+                                 guard.data(), 5, &str_len));
+  EXPECT_EQ(str_len, 5);
+  EXPECT_EQ(SQLStates::k_01004(),
+            conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_EQ(std::string(reinterpret_cast<char const*>(guard.data())), "abc");
+  EXPECT_EQ(guard[5], 0xAA);
+
+  // Zero-byte buffer returns 01004 without touching memory.
+  std::fill(guard.begin(), guard.end(), 0xAA);
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+            ::SQLGetConnectAttrW(&conn_handle, SQL_ATTR_CURRENT_CATALOG,
+                                 guard.data(), 0, &str_len));
+  EXPECT_EQ(str_len, 5);
+  EXPECT_EQ(SQLStates::k_01004(),
+            conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  for (uint8_t b : guard) {
+    EXPECT_EQ(b, 0xAA);
+  }
+}
+
+TEST(WireUtf8BoundsTest, BrowseAndConnectWUtf8TruncationAndInput) {
+  ScopedWireEncoding utf8_enc("UTF-8");
+
+  // SQLBrowseConnectW with UTF-8 wire encoding and truncated output.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string const in_utf8 =
+        "DRIVER=" + kExistingDriver + ";Catalog=bigquery-devtools-drivers;";
+    std::vector<uint8_t> guard(32, 0xAA);
+    SQLSMALLINT out_len = -1;
+    EXPECT_EQ(
+        SQL_NEED_DATA,
+        ::SQLBrowseConnectW(
+            &conn_handle,
+            reinterpret_cast<SQLWCHAR*>(const_cast<char*>(in_utf8.data())),
+            static_cast<SQLSMALLINT>(in_utf8.size()),
+            reinterpret_cast<SQLWCHAR*>(guard.data()), 6, &out_len));
+    EXPECT_EQ(out_len, static_cast<SQLSMALLINT>(
+                           strlen("OAuthMechanism:OAuthMechanism=?;")));
+    EXPECT_EQ(SQLStates::k_01004(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+    EXPECT_EQ(std::string(reinterpret_cast<char const*>(guard.data())),
+              "OAuth");
+    EXPECT_EQ(guard[6], 0xAA);
+  }
+
+  // SQLConnectW with UTF-8 wire input containing an embedded NUL.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::vector<uint8_t> utf8_user = {'a', 'b', '\0', '@', 'c',
+                                      '.', 'c', 'o',  'm'};
+    std::vector<uint8_t> utf8_auth = {'k', 'e', 'y', '.', 'j', 's', 'o', 'n'};
+    EXPECT_EQ(SQL_ERROR,
+              ::SQLConnectW(&conn_handle, nullptr, 0,
+                            reinterpret_cast<SQLWCHAR*>(utf8_user.data()),
+                            static_cast<SQLSMALLINT>(utf8_user.size()),
+                            reinterpret_cast<SQLWCHAR*>(utf8_auth.data()),
+                            static_cast<SQLSMALLINT>(utf8_auth.size())));
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ("Username needs to be an email address",
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].message);
+  }
+}
+#endif
 }  // namespace google::cloud::odbc_bq_driver
