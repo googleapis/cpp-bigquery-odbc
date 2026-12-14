@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -33,6 +34,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -41,6 +43,8 @@ inline std::string const kLogPath = "LogPath";
 inline std::string const kLogFileCount = "LogFileCount";
 inline std::string const kLogFileSize = "LogFileSize";
 inline std::string const kMaxThreadsParam = "MaxThreads";
+inline std::string const kAllowConnectionStringTraceOptions =
+    "AllowConnectionStringTraceOptions";
 // Key controlling the wire encoding of SQLWCHAR buffers on Linux/macOS.
 // Accepted values: "UTF-16LE", "UCS-4LE", or empty (auto-detect).
 inline std::string const kWcharEncoding = "WcharEncoding";
@@ -51,6 +55,8 @@ inline std::string const kWcharEncoding = "WcharEncoding";
 // ceil(calls / kDefaultMaxThreads) * per_call_latency and the previous value of
 // 8 bounded throughput well below what the service will serve.
 inline std::uint32_t const kDefaultMaxThreads = 8;
+inline constexpr int kDefaultLogFileCount = 50;
+inline constexpr int kDefaultLogFileSizeKb = 2000;
 inline std::string const kDefaultMaxFiles = "50";
 inline std::string const kDefaultMaxSize = "2000";
 
@@ -113,9 +119,11 @@ struct TraceOptions {
   // Shared members.
   bool logging_enabled{false};
   bool is_file_closed{false};
+  bool allow_conn_str_trace_options{false};
   int log_level{0};
-  int max_file_count{50};   // max number of log files (50).
-  int max_file_size{2000};  // max file size of a single file(2000 KB)
+  int max_file_count{kDefaultLogFileCount};  // max number of log files (50).
+  int max_file_size{
+      kDefaultLogFileSizeKb};  // max file size of a single file (2000 KB).
   std::uint32_t max_threads = kDefaultMaxThreads;
   int current_file_index{0};
   std::string log_path;
@@ -146,7 +154,7 @@ class FileLogSink : public absl::LogSink {
   ~FileLogSink() override;
 
   void Send(absl::LogEntry const& entry) override;
-  [[nodiscard]] int GetLogLevel() const { return opts_->log_level; }
+  [[nodiscard]] int GetLogLevel() const { return log_level_; }
   [[nodiscard]] bool IsOpen() const { return fp_ != nullptr; }
 
   static void InitializeFileLog(
@@ -154,10 +162,16 @@ class FileLogSink : public absl::LogSink {
 
  private:
   static std::unique_ptr<FileLogSink> file_sink_;
+  static std::mutex file_sink_mu_;
 
   std::shared_ptr<TraceOptions> opts_;
+  int log_level_{0};
+  std::string log_path_;
+  int max_file_count_{kDefaultLogFileCount};
+  int max_file_size_{kDefaultLogFileSizeKb};
+  int current_file_index_{0};
   std::string current_file_;
-  std::size_t current_file_size_;
+  std::uintmax_t current_file_size_{0};
   std::mutex log_mutex_;
   FILE* fp_ = nullptr;
   bool is_registered_ = false;
@@ -169,6 +183,26 @@ absl::LogSeverity GetAbslSeverity(LogLevel level);
 ///////////////////////////////////////////
 // Convenience Helper Methods.
 ////////////////////////////////////////////
+
+// Returns whether connection strings are permitted to override process-global
+// trace options (opt-in via driver config AllowConnectionStringTraceOptions=1).
+bool ConnStrTraceOptionsAllowed();
+
+// Removes trace-option keys (LogLevel, LogPath, LogFileSize, LogFileCount,
+// MaxThreads; case-insensitive exact match) from `section` and returns the
+// removed key names.
+std::vector<std::string> RemoveTraceOptionKeys(Section& section);
+
+// Computes the rotation size limit in bytes from `max_file_size_kb` without
+// signed 32-bit overflow. Non-positive values fall back to
+// `kDefaultLogFileSizeKb`.
+std::uintmax_t LogFileSizeLimitBytes(int max_file_size_kb);
+
+// Securely opens `path` for append without following symlinks/reparse points
+// or hard links, creating new files with owner-only permissions. On success,
+// writes the initial file size to `out_initial_size` (if non-null).
+FILE* OpenLogFileForAppend(std::string const& path,
+                           std::uintmax_t* out_initial_size = nullptr);
 
 void ClearOldLogFiles(std::string const& base_dir, int next_index,
                       int max_file_count);
