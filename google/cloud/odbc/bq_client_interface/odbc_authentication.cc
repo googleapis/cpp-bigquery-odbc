@@ -13,27 +13,23 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_client_interface/odbc_authentication.h"
-#include "google/cloud/odbc/bq_client_interface/setenv.h"
 #include "google/cloud/odbc/internal/sql_state_constants.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/credentials.h"
 #include "google/cloud/internal/credentials_impl.h"
-#include "google/cloud/internal/getenv.h"
+#include "google/cloud/internal/oauth2_service_account_credentials.h"
 #include "google/cloud/oauth2/access_token_generator.h"
+#include "google/cloud/options.h"
 #include "google/cloud/status_or.h"
+#include "google/cloud/universe_domain_options.h"
 #include "absl/log/log.h"
 #include <fstream>
 #include <iterator>
 namespace google::cloud::odbc_bigquery_client_interface {
 
-using ::google::cloud::internal::GetEnv;
-using ::google::cloud::odbc_bigquery_client_interface::SetEnv;
 using google::cloud::odbc_internal::SQLStates;
 using google::cloud::odbc_internal::StatusRecord;
 using google::cloud::odbc_internal::StatusRecordOr;
-
-auto const kSelfSignedJwtEnvVar =
-    "GOOGLE_CLOUD_CPP_EXPERIMENTAL_DISABLE_SELF_SIGNED_JWT";
 
 StatusRecordOr<std::shared_ptr<Credentials>> CreateServiceCredentials(
     std::string const& credentials_file_path, Options const& options) {
@@ -227,17 +223,23 @@ StatusRecordOr<std::shared_ptr<Credentials>> CreateCredentials(
   return StatusRecord{SQLStates::k_HY000(), "OauthMechanism enum is invalid"};
 }
 
+Options MakeTokenValidationOptions(Options options) {
+  auto const& universe_domain =
+      options.get<::google::cloud::internal::UniverseDomainOption>();
+  if (universe_domain.empty() || universe_domain == "googleapis.com") {
+    options.set<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>(
+        {});
+  } else {
+    options
+        .unset<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>();
+  }
+  return options;
+}
+
 StatusRecordOr<AccessToken> GetOAuth2Token(
     std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator> const&
         generator) {
-  // We need to set env var for service account to force it to make a request
-  // to Google Cloud. Then we return the value of this env var to the previous
-  // state. If the env var is unset, token will be created locally, without
-  // any request to Google Cloud.
-  auto self_signed_jwt_disabled = GetEnv(kSelfSignedJwtEnvVar);
-  SetEnv(kSelfSignedJwtEnvVar, "true");
   StatusOr<AccessToken> access_token = generator->GetToken();
-  SetEnv(kSelfSignedJwtEnvVar, self_signed_jwt_disabled);
   return StatusRecordOr<AccessToken>::ConvertFromStatusOr(access_token);
 }
 

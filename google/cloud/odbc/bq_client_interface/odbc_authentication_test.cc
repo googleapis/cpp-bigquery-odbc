@@ -16,12 +16,134 @@
 #include "google/cloud/odbc/bq_client_interface/setenv.h"
 #include "google/cloud/odbc/internal/sql_state_constants.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
+#include "google/cloud/common_options.h"
+#include "google/cloud/internal/credentials_impl.h"
 #include "google/cloud/internal/getenv.h"
+#include "google/cloud/internal/oauth2_service_account_credentials.h"
 #include "google/cloud/oauth2/access_token_generator.h"
+#include "google/cloud/options.h"
+#include "google/cloud/universe_domain_options.h"
+#include "absl/types/optional.h"
 #include <gmock/gmock.h>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
 #include <fstream>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace google::cloud::odbc_bigquery_client_interface {
+
+namespace {
+
+constexpr char const* kSelfSignedJwtEnvVar =
+    "GOOGLE_CLOUD_CPP_EXPERIMENTAL_DISABLE_SELF_SIGNED_JWT";
+
+class ScopedEnvVar {
+ public:
+  ScopedEnvVar(std::string name, absl::optional<std::string> const& value)
+      : name_(std::move(name)),
+        original_(::google::cloud::internal::GetEnv(name_.c_str())) {
+    ::google::cloud::odbc_bigquery_client_interface::SetEnv(name_.c_str(),
+                                                            value);
+  }
+
+  ~ScopedEnvVar() {
+    ::google::cloud::odbc_bigquery_client_interface::SetEnv(name_.c_str(),
+                                                            original_);
+  }
+
+  ScopedEnvVar(ScopedEnvVar const&) = delete;
+  ScopedEnvVar& operator=(ScopedEnvVar const&) = delete;
+
+ private:
+  std::string name_;
+  absl::optional<std::string> original_;
+};
+
+class ScopedTempFile {
+ public:
+  ScopedTempFile(std::string const& filename, std::string const& contents)
+      : path_(std::filesystem::temp_directory_path() / filename) {
+    std::ofstream out(path_);
+    out << contents;
+  }
+
+  ~ScopedTempFile() {
+    std::error_code ec;
+    std::filesystem::remove(path_, ec);
+  }
+
+  ScopedTempFile(ScopedTempFile const&) = delete;
+  ScopedTempFile& operator=(ScopedTempFile const&) = delete;
+
+  [[nodiscard]] std::string path() const { return path_.string(); }
+
+ private:
+  std::filesystem::path path_;
+};
+
+class OptionsExtractorVisitor
+    : public ::google::cloud::internal::CredentialsVisitor {
+ public:
+  void visit(
+      ::google::cloud::internal::ErrorCredentialsConfig const&) override {}
+  void visit(::google::cloud::internal::InsecureCredentialsConfig const& cfg)
+      override {
+    options_ = cfg.options();
+  }
+  void visit(::google::cloud::internal::GoogleDefaultCredentialsConfig const&
+                 cfg) override {
+    options_ = cfg.options();
+  }
+  void visit(::google::cloud::internal::AccessTokenConfig const& cfg) override {
+    options_ = cfg.options();
+  }
+  void visit(::google::cloud::internal::ImpersonateServiceAccountConfig const&
+                 cfg) override {
+    options_ = cfg.options();
+  }
+  void visit(
+      ::google::cloud::internal::ServiceAccountConfig const& cfg) override {
+    options_ = cfg.options();
+  }
+  void visit(
+      ::google::cloud::internal::ExternalAccountConfig const& cfg) override {
+    options_ = cfg.options();
+  }
+  void visit(::google::cloud::internal::ApiKeyConfig const& cfg) override {
+    options_ = cfg.options();
+  }
+  void visit(::google::cloud::internal::ComputeEngineCredentialsConfig const&
+                 cfg) override {
+    options_ = cfg.options();
+  }
+  void visit(
+      ::google::cloud::internal::AuthorizedUserConfig const& cfg) override {
+    options_ = cfg.options();
+  }
+  void visit(
+      ::google::cloud::internal::GDCHServiceAccountConfig const& cfg) override {
+    options_ = cfg.options();
+  }
+
+  [[nodiscard]] Options const& options() const { return options_; }
+
+ private:
+  Options options_;
+};
+
+Options ExtractCredentialsOptions(Credentials const& credentials) {
+  OptionsExtractorVisitor visitor;
+  ::google::cloud::internal::CredentialsVisitor::dispatch(credentials, visitor);
+  return visitor.options();
+}
+
+}  // namespace
 
 using google::cloud::odbc_internal::StatusRecordOr;
 
@@ -32,10 +154,8 @@ class MockAccessTokenGenerator
 };
 
 using google::cloud::internal::GetEnv;
-using ::google::cloud::odbc_bigquery_client_interface::SetEnv;
 using google::cloud::odbc_testing_utils::StatusRecordIs;
 using ::testing::HasSubstr;
-using ::testing::Return;
 
 TEST(ServiceAuthentication, InvalidPathFileDoesNotExist) {
   std::string invalid_path = "non_existing_key.json";
@@ -88,38 +208,238 @@ TEST(GetOAuth2Token, GetToken) {
   auto const expiration =
       std::chrono::system_clock::now() + std::chrono::minutes(15);
   auto access_token = AccessToken{"test-token", expiration};
+  std::string const env_var = "something";
+  ScopedEnvVar env_guard(kSelfSignedJwtEnvVar, env_var);
+
   auto mock_generator = std::make_shared<MockAccessTokenGenerator>();
   EXPECT_CALL(*mock_generator, GetToken())
       .Times(1)
-      .WillOnce(Return(StatusOr(access_token)));
-  std::string env_var = "something";
-  SetEnv("GOOGLE_CLOUD_CPP_EXPERIMENTAL_DISABLE_SELF_SIGNED_JWT", env_var);
+      .WillOnce([&access_token, &env_var]() {
+        EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
+        return StatusOr<AccessToken>(access_token);
+      });
 
   odbc_internal::StatusRecordOr<AccessToken> token =
       GetOAuth2Token(mock_generator);
 
   ASSERT_STATUS_RECORD_OK(token);
-  EXPECT_EQ(GetEnv("GOOGLE_CLOUD_CPP_EXPERIMENTAL_DISABLE_SELF_SIGNED_JWT")
-                .value_or(""),
-            env_var);
+  EXPECT_EQ(token->token, "test-token");
+  EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
 }
 
 TEST(GetOAuth2Token, Unauthenticated) {
+  std::string const env_var = "something";
+  ScopedEnvVar env_guard(kSelfSignedJwtEnvVar, env_var);
+
   auto mock_generator = std::make_shared<MockAccessTokenGenerator>();
-  EXPECT_CALL(*mock_generator, GetToken())
-      .Times(1)
-      .WillOnce(Return(Status(StatusCode::kUnauthenticated, "no access")));
-  std::string env_var = "something";
-  SetEnv("GOOGLE_CLOUD_CPP_EXPERIMENTAL_DISABLE_SELF_SIGNED_JWT", env_var);
+  EXPECT_CALL(*mock_generator, GetToken()).Times(1).WillOnce([&env_var]() {
+    EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
+    return Status(StatusCode::kUnauthenticated, "no access");
+  });
 
   odbc_internal::StatusRecordOr<AccessToken> token =
       GetOAuth2Token(mock_generator);
 
   EXPECT_THAT(token, StatusRecordIs(odbc_internal::SQLStates::k_28000(),
                                     HasSubstr("no access")));
-  EXPECT_EQ(GetEnv("GOOGLE_CLOUD_CPP_EXPERIMENTAL_DISABLE_SELF_SIGNED_JWT")
-                .value_or(""),
-            env_var);
+  EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
+}
+
+TEST(GetOAuth2Token, DoesNotModifyUnsetEnvironment) {
+  ScopedEnvVar env_guard(kSelfSignedJwtEnvVar, absl::nullopt);
+  auto const expiration =
+      std::chrono::system_clock::now() + std::chrono::minutes(15);
+  auto const access_token = AccessToken{"test-token", expiration};
+
+  auto mock_generator = std::make_shared<MockAccessTokenGenerator>();
+  EXPECT_CALL(*mock_generator, GetToken()).Times(1).WillOnce([&access_token]() {
+    EXPECT_FALSE(GetEnv(kSelfSignedJwtEnvVar).has_value());
+    return StatusOr<AccessToken>(access_token);
+  });
+
+  odbc_internal::StatusRecordOr<AccessToken> token =
+      GetOAuth2Token(mock_generator);
+
+  ASSERT_STATUS_RECORD_OK(token);
+  EXPECT_EQ(token->token, "test-token");
+  EXPECT_FALSE(GetEnv(kSelfSignedJwtEnvVar).has_value());
+}
+
+TEST(GetOAuth2Token, ConcurrentCallsAndGetEnvAreRaceFree) {
+  ScopedEnvVar env_guard(kSelfSignedJwtEnvVar, absl::nullopt);
+  auto const expiration =
+      std::chrono::system_clock::now() + std::chrono::minutes(15);
+
+  class StubAccessTokenGenerator
+      : public ::google::cloud::oauth2::AccessTokenGenerator {
+   public:
+    explicit StubAccessTokenGenerator(AccessToken token)
+        : token_(std::move(token)) {}
+    StatusOr<AccessToken> GetToken() override { return token_; }
+
+   private:
+    AccessToken token_;
+  };
+
+  auto generator = std::make_shared<StubAccessTokenGenerator>(
+      AccessToken{"concurrent-token", expiration});
+
+  constexpr int kNumTokenThreads = 4;
+  constexpr int kNumReaderThreads = 4;
+  constexpr int kIterations = 200;
+
+  std::atomic<bool> start{false};
+  std::atomic<int> failures{0};
+  std::vector<std::thread> threads;
+  threads.reserve(kNumTokenThreads + kNumReaderThreads);
+
+  for (int i = 0; i < kNumTokenThreads; ++i) {
+    threads.emplace_back([&]() {
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      for (int iter = 0; iter < kIterations; ++iter) {
+        auto token = GetOAuth2Token(generator);
+        if (!token.Ok() || token->token != "concurrent-token") {
+          failures.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+
+  for (int i = 0; i < kNumReaderThreads; ++i) {
+    threads.emplace_back([&]() {
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      for (int iter = 0; iter < kIterations; ++iter) {
+        if (GetEnv(kSelfSignedJwtEnvVar).has_value()) {
+          failures.fetch_add(1, std::memory_order_relaxed);
+        }
+        (void)GetEnv("PATH");
+      }
+    });
+  }
+
+  start.store(true, std::memory_order_release);
+  for (auto& thread : threads) {
+    thread.join();
+  }
+
+  EXPECT_EQ(failures.load(), 0);
+  EXPECT_FALSE(GetEnv(kSelfSignedJwtEnvVar).has_value());
+}
+
+TEST(MakeTokenValidationOptions, DefaultUniverseDisablesSelfSignedJwt) {
+  Options const api_options =
+      Options{}.set<google::cloud::UserAgentProductsOption>({"test-agent"});
+
+  Options const validation_options = MakeTokenValidationOptions(api_options);
+
+  EXPECT_FALSE(
+      api_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+  EXPECT_TRUE(
+      validation_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+  EXPECT_EQ(validation_options.get<google::cloud::UserAgentProductsOption>(),
+            (std::vector<std::string>{"test-agent"}));
+}
+
+TEST(MakeTokenValidationOptions, ExplicitDefaultUniverseDisablesSelfSignedJwt) {
+  Options const googleapis_options = MakeTokenValidationOptions(
+      Options{}.set<::google::cloud::internal::UniverseDomainOption>(
+          "googleapis.com"));
+  EXPECT_TRUE(
+      googleapis_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+
+  Options const empty_universe_options = MakeTokenValidationOptions(
+      Options{}.set<::google::cloud::internal::UniverseDomainOption>(""));
+  EXPECT_TRUE(
+      empty_universe_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+}
+
+TEST(MakeTokenValidationOptions, CustomUniversePreservesSelfSignedJwt) {
+  Options const custom_options =
+      Options{}
+          .set<::google::cloud::internal::UniverseDomainOption>(
+              "my-custom-universe.example")
+          .set<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>(
+              {});
+
+  Options const validation_options = MakeTokenValidationOptions(custom_options);
+
+  EXPECT_FALSE(
+      validation_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+  EXPECT_EQ(
+      validation_options.get<::google::cloud::internal::UniverseDomainOption>(),
+      "my-custom-universe.example");
+}
+
+TEST(ValidationCredentials,
+     DefaultUniverseSetsOptionWhileApiCredentialsUnchanged) {
+  ScopedTempFile key_file("odbc_auth_test_default_universe_sa.json",
+                          R"({"type":"service_account"})");
+  ConnProps conn_props{};
+  conn_props.auth_mechanism = OauthMechanism::kServiceAccount;
+  conn_props.credentials_file_path = key_file.path();
+
+  Options const api_options =
+      Options{}.set<google::cloud::UserAgentProductsOption>({"test-agent"});
+  auto api_credentials = CreateCredentials(conn_props, api_options);
+  ASSERT_STATUS_RECORD_OK(api_credentials);
+
+  auto validation_credentials =
+      CreateCredentials(conn_props, MakeTokenValidationOptions(api_options));
+  ASSERT_STATUS_RECORD_OK(validation_credentials);
+
+  Options const extracted_api_options =
+      ExtractCredentialsOptions(*(*api_credentials));
+  Options const extracted_validation_options =
+      ExtractCredentialsOptions(*(*validation_credentials));
+
+  EXPECT_FALSE(
+      extracted_api_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+  EXPECT_TRUE(
+      extracted_validation_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+}
+
+TEST(ValidationCredentials, CustomUniverseDoesNotSetOption) {
+  ScopedTempFile key_file("odbc_auth_test_custom_universe_sa.json",
+                          R"({"type":"service_account"})");
+  ConnProps conn_props{};
+  conn_props.auth_mechanism = OauthMechanism::kServiceAccount;
+  conn_props.credentials_file_path = key_file.path();
+
+  Options const api_options =
+      Options{}.set<::google::cloud::internal::UniverseDomainOption>(
+          "my-custom-universe.example");
+  auto api_credentials = CreateCredentials(conn_props, api_options);
+  ASSERT_STATUS_RECORD_OK(api_credentials);
+
+  auto validation_credentials =
+      CreateCredentials(conn_props, MakeTokenValidationOptions(api_options));
+  ASSERT_STATUS_RECORD_OK(validation_credentials);
+
+  Options const extracted_api_options =
+      ExtractCredentialsOptions(*(*api_credentials));
+  Options const extracted_validation_options =
+      ExtractCredentialsOptions(*(*validation_credentials));
+
+  EXPECT_FALSE(
+      extracted_api_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+  EXPECT_FALSE(
+      extracted_validation_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+  EXPECT_EQ(extracted_validation_options
+                .get<::google::cloud::internal::UniverseDomainOption>(),
+            "my-custom-universe.example");
 }
 
 TEST(ExternalAuthentication, InvalidPathFileDoesNotExist) {
