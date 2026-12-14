@@ -154,9 +154,9 @@ TEST(LogRedaction, RedactJsonForLoggingRedactsSqlTextAndPreservesQueryObj) {
             "<redacted>");
   EXPECT_EQ(payload["statistics"]["scriptStatistics"]["stackFrames"][1]["text"],
             "<redacted>");
-  EXPECT_EQ(payload["statistics"]["scriptStatistics"]["stackFrames"][0]
-                   ["startLine"],
-            1);
+  EXPECT_EQ(
+      payload["statistics"]["scriptStatistics"]["stackFrames"][0]["startLine"],
+      1);
 }
 
 TEST(LogRedaction, RedactJsonForLoggingRedactsUnicodeSql) {

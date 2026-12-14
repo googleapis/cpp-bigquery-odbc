@@ -24,14 +24,20 @@ if (NOT COMMAND create_bazel_config)
     include(CreateOdbcBazelConfig)
 endif ()
 
-add_library(google_cloud_odbc_testing_utils # cmake-format: sort
-            STATIC env_vars.cc env_vars.h scoped_log_capture.h
-                   status_matchers.cc status_matchers.h)
+add_library(
+    google_cloud_odbc_testing_utils # cmake-format: sort
+    STATIC env_vars.cc env_vars.h scoped_log_capture.h status_matchers.cc
+           status_matchers.h)
 
 target_link_libraries(
     google_cloud_odbc_testing_utils
-    google-cloud-cpp::experimental-bigquery_rest GTest::gtest_main GTest::gtest
-    GTest::gmock absl::log_globals absl::log_entry absl::log_sink
+    google-cloud-cpp::experimental-bigquery_rest
+    GTest::gtest_main
+    GTest::gtest
+    GTest::gmock
+    absl::log_globals
+    absl::log_entry
+    absl::log_sink
     absl::log_sink_registry)
 
 create_bazel_config(google_cloud_odbc_testing_utils YEAR 2024)

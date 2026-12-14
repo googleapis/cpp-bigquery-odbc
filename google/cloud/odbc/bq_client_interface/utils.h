@@ -144,7 +144,7 @@ inline void RedactJsonForLogging(nlohmann::json& json_obj) {
     nlohmann::json* current = stack.back();
     stack.pop_back();
     if (current->is_object()) {
-      for (auto& [key, val] : current->items()) {
+      for (auto const& [key, val] : current->items()) {
         if (key == "rows") {
           if (val.is_array()) {
             val = "<redacted (" + std::to_string(val.size()) + " rows)>";
@@ -152,9 +152,8 @@ inline void RedactJsonForLogging(nlohmann::json& json_obj) {
             val = "<redacted>";
           }
         } else if (key == "arrowRecordBatch" ||
-                   key == "serializedRecordBatch" || key == "parameterValue") {
-          val = "<redacted>";
-        } else if (key == "query" && val.is_string()) {
+                   key == "serializedRecordBatch" || key == "parameterValue" ||
+                   (key == "query" && val.is_string())) {
           val = "<redacted>";
         } else if (key == "stackFrames" && val.is_array()) {
           for (auto& frame : val) {

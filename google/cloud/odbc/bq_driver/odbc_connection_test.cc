@@ -478,13 +478,14 @@ TEST(ConnectionRedaction, BrowseConnectRedactsCredentialsInLogs) {
   SQLSMALLINT out_conn_str_len = 0;
   ConnectionHandle conn_handle = CreateConnectionHandle(false);
   google::cloud::odbc_testing_utils::ScopedLogCapture capture;
-  auto const status = SQLBrowseConnectInternal(
-      &conn_handle, in_conn_str, SQL_NTS, out_conn_str, sizeof(out_conn_str),
-      &out_conn_str_len);
+  auto const status =
+      SQLBrowseConnectInternal(&conn_handle, in_conn_str, SQL_NTS, out_conn_str,
+                               sizeof(out_conn_str), &out_conn_str_len);
   EXPECT_TRUE(status == SQL_NEED_DATA || status == SQL_ERROR);
   auto const logs = capture.JoinedMessages();
   EXPECT_NE(logs.find("SQLBrowseConnect:: Connection string params:: "
-                      "PROXYPWD : ****"), std::string::npos);
+                      "PROXYPWD : ****"),
+            std::string::npos);
   EXPECT_EQ(logs.find("BROWSE_PROXY_SECRET"), std::string::npos);
 }
 
