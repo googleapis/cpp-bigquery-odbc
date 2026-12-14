@@ -1283,7 +1283,7 @@ TEST(SQLPrepareInternal, AsyncMultiPollLifecycleAndCompletion) {
 
   std::string query_str = "SELECT 1";
   auto* query = ToSqlChar(query_str.c_str());
-  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+  auto len = static_cast<SQLINTEGER>(query_str.length());
 
   EXPECT_EQ(SQL_STILL_EXECUTING, SQLPrepareInternal(&handle, query, len));
   EXPECT_EQ(SQL_STILL_EXECUTING, SQLPrepareInternal(&handle, query, len));
@@ -1307,7 +1307,7 @@ TEST(SQLPrepareInternal, AsyncErrorPropagationAndStateReset) {
 
   std::string query_str = "SELECT 1";
   auto* query = ToSqlChar(query_str.c_str());
-  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+  auto len = static_cast<SQLINTEGER>(query_str.length());
 
   EXPECT_EQ(SQL_ERROR, SQLPrepareInternal(&handle, query, len));
   EXPECT_FALSE(handle.GetPossibleFuturePrepareQuery().has_value());
@@ -1328,7 +1328,7 @@ TEST(SQLPrepareInternal, AsyncCancelWaitsForWorkerBeforeReturningHY008) {
 
   std::string query_str = "SELECT 1";
   auto* query = ToSqlChar(query_str.c_str());
-  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+  auto len = static_cast<SQLINTEGER>(query_str.length());
 
   // While the worker is still running, report SQL_STILL_EXECUTING.
   EXPECT_EQ(SQL_STILL_EXECUTING, SQLPrepareInternal(&handle, query, len));
@@ -1417,7 +1417,7 @@ TEST(SQLExecDirectInternal, AsyncMultiPollDoesNotRewriteQueryOrDropError) {
 
   std::string poll_query = "SELECT 2";
   auto* query = ToSqlChar(poll_query.c_str());
-  SQLINTEGER len = static_cast<SQLINTEGER>(poll_query.length());
+  auto len = static_cast<SQLINTEGER>(poll_query.length());
 
   EXPECT_EQ(SQL_STILL_EXECUTING, SQLExecDirectInternal(&handle, query, len));
   EXPECT_EQ(initial_query, handle.GetQueryString());
@@ -1446,7 +1446,7 @@ TEST(SQLExecDirectInternal, AsyncCancelWaitsForWorkerBeforeReturningHY008) {
 
   std::string query_str = "SELECT 1";
   auto* query = ToSqlChar(query_str.c_str());
-  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+  auto len = static_cast<SQLINTEGER>(query_str.length());
 
   EXPECT_EQ(SQL_STILL_EXECUTING, SQLExecDirectInternal(&handle, query, len));
   EXPECT_TRUE(handle.IsOperationCanceled());
@@ -1503,7 +1503,7 @@ TEST(SQLMoreResultsInternal, AsyncErrorAndCancelWaitsForWorker) {
 TEST(AsyncFutures, EngagedInvalidFutureReturnsHY000AndClearsState) {
   std::string query_str = "SELECT 1";
   auto* query = ToSqlChar(query_str.c_str());
-  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+  auto len = static_cast<SQLINTEGER>(query_str.length());
 
   {
     StatementHandle handle =
