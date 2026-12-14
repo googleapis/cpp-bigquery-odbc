@@ -43,6 +43,82 @@ struct MaxRetriesOption {
 // returns small pages (50), which multiplies sequential HTTP round trips
 constexpr std::int32_t kMetadataPageSize = 1000;
 
+// Maximum length of a BigQuery dataset ID (per BigQuery documentation).
+constexpr std::size_t kMaxDatasetIdLength = 1024;
+
+// Maximum length of a GCP project ID (including domain-scoped IDs).
+constexpr std::size_t kMaxProjectIdLength = 1024;
+
+inline bool IsAsciiAlphanumeric(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9');
+}
+
+// Validates a BigQuery dataset ID: 1-1024 ASCII letters, digits, or
+// underscores.
+inline bool IsValidDatasetId(std::string const& dataset_id) {
+  if (dataset_id.empty() || dataset_id.size() > kMaxDatasetIdLength) {
+    return false;
+  }
+  for (unsigned char c : dataset_id) {
+    if (!IsAsciiAlphanumeric(c) && c != '_') {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Validates a GCP project ID (standard lowercase/digits/hyphens, numeric
+// project numbers, or domain-scoped `example.com:project-id`). Rejects empty
+// strings, path traversal (`..`, `/`), SQL metacharacters, and whitespace.
+inline bool IsValidProjectId(std::string const& project_id) {
+  if (project_id.empty() || project_id.size() > kMaxProjectIdLength) {
+    return false;
+  }
+  if (!IsAsciiAlphanumeric(static_cast<unsigned char>(project_id.front())) ||
+      !IsAsciiAlphanumeric(static_cast<unsigned char>(project_id.back()))) {
+    return false;
+  }
+  int colon_count = 0;
+  char prev = '\0';
+  for (unsigned char c : project_id) {
+    if (IsAsciiAlphanumeric(c) || c == '-') {
+      prev = static_cast<char>(c);
+      continue;
+    }
+    if (c == '.') {
+      if (prev == '.' || prev == ':') {
+        return false;
+      }
+    } else if (c == ':') {
+      ++colon_count;
+      if (colon_count > 1 || prev == '.' || prev == '-') {
+        return false;
+      }
+    } else {
+      return false;
+    }
+    prev = static_cast<char>(c);
+  }
+  return true;
+}
+
+// Wraps an identifier in GoogleSQL backticks, escaping embedded backslashes
+// and backticks so the value cannot break out of identifier quoting.
+inline std::string QuoteGoogleSqlIdentifier(std::string const& identifier) {
+  std::string quoted;
+  quoted.reserve(identifier.size() + 2);
+  quoted.push_back('`');
+  for (char c : identifier) {
+    if (c == '\\' || c == '`') {
+      quoted.push_back('\\');
+    }
+    quoted.push_back(c);
+  }
+  quoted.push_back('`');
+  return quoted;
+}
+
 // URL-encodes a value for safe use as a single path segment.
 inline std::string UrlEncodeSegment(std::string const& value) {
   std::ostringstream os;
@@ -60,8 +136,8 @@ inline std::string UrlEncodeSegment(std::string const& value) {
 template <typename Functor>
 auto RetryLoop(Functor&& functor, std::string const& operation_name,
                int max_retries, int initial_delay_ms = 500,
-               int max_delay_ms = 20000,
-               double backoff_multiplier = 2.0) -> decltype(functor()) {
+               int max_delay_ms = 20000, double backoff_multiplier = 2.0)
+    -> decltype(functor()) {
   int attempt = 0;
   using ReturnType = decltype(functor());
   ReturnType response;

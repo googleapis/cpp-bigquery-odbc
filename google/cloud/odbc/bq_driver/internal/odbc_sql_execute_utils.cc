@@ -50,6 +50,9 @@ using ::google::cloud::bigquery::storage::v1::DataFormat::ARROW;
 using ::google::cloud::bigquery_v2_minimal_internal::JobReference;
 using ::google::cloud::bigquery_v2_minimal_internal::QueryRequest;
 using ::google::cloud::bigquery_v2_minimal_internal::TableFieldSchema;
+using google::cloud::odbc_bigquery_client_interface::IsValidDatasetId;
+using google::cloud::odbc_bigquery_client_interface::IsValidProjectId;
+using google::cloud::odbc_bigquery_client_interface::QuoteGoogleSqlIdentifier;
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 using ::google::cloud::bigquery_v2_minimal_internal::GetQueryResults;
 using ::google::cloud::bigquery_v2_minimal_internal::GetQueryResultsRequest;
@@ -1027,8 +1030,24 @@ StatusRecord CreateLargeDatasetIfNeeded(std::shared_ptr<ODBCBQClient> bq_client,
                                         std::string location,
                                         std::string large_table_expiration_time,
                                         Options opt) {
+  if (!IsValidProjectId(project_id)) {
+    std::string err_msg =
+        "CreateLargeDatasetIfNeeded:: Invalid Catalog (project ID): " +
+        project_id;
+    LOG(ERROR) << err_msg;
+    return StatusRecord{SQLStates::k_HY000(), err_msg};
+  }
+  if (!IsValidDatasetId(dataset_id)) {
+    std::string err_msg =
+        "CreateLargeDatasetIfNeeded:: Invalid LargeResultsDataSetId: " +
+        dataset_id;
+    LOG(ERROR) << err_msg;
+    return StatusRecord{SQLStates::k_HY000(), err_msg};
+  }
+
   // 1. Construct the CREATE SCHEMA DDL.
-  std::string full_dataset_name = "`" + project_id + "." + dataset_id + "`";
+  std::string full_dataset_name =
+      QuoteGoogleSqlIdentifier(project_id + "." + dataset_id);
   std::string query = "CREATE SCHEMA IF NOT EXISTS " + full_dataset_name;
 
   // 2. Handle Expiration Time Conversion.
@@ -1135,15 +1154,28 @@ StatusRecord FetchBQDataRead(StatementHandle& stmt_handle,
   ConnectionHandle& conn_handle = *(stmt_handle.GetConnectionHandle());
   auto dsn = conn_handle.GetDsn();
   std::string catalog_name = dsn.catalog;
+  std::string dest_dataset_id = dsn.use_default_large_results_dataset
+                                    ? kDefaultDestDatasetId
+                                    : dsn.large_results_dataset_id;
+  if (!IsValidProjectId(catalog_name)) {
+    std::string err_msg =
+        "FetchBQDataRead:: Invalid Catalog (project ID): " + catalog_name;
+    LOG(ERROR) << err_msg;
+    return StatusRecord{SQLStates::k_HY000(), err_msg};
+  }
+  if (!IsValidDatasetId(dest_dataset_id)) {
+    std::string err_msg =
+        "FetchBQDataRead:: Invalid LargeResultsDataSetId: " + dest_dataset_id;
+    LOG(ERROR) << err_msg;
+    return StatusRecord{SQLStates::k_HY000(), err_msg};
+  }
   std::string default_dataset = dsn.default_dataset;
   if (!default_dataset.empty()) {
     job.configuration.query.default_dataset.project_id = catalog_name;
     job.configuration.query.default_dataset.dataset_id = default_dataset;
   }
   job.configuration.query.destination_table.project_id = catalog_name;
-  job.configuration.query.destination_table.dataset_id =
-      dsn.use_default_large_results_dataset ? kDefaultDestDatasetId
-                                            : dsn.large_results_dataset_id;
+  job.configuration.query.destination_table.dataset_id = dest_dataset_id;
   std::string table_id = GenerateTableId();
   job.configuration.query.destination_table.table_id = table_id;
 
