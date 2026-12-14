@@ -24,6 +24,7 @@ options:
     'BRANCH_NAME=${BRANCH_NAME}',
     'COMMIT_SHA=${COMMIT_SHA}',
     'PR_NUMBER=${_PR_NUMBER}',
+    'TRIGGER_SOURCE=${_TRIGGER_SOURCE}',
     'TRIGGER_TYPE=${_TRIGGER_TYPE}',
     'CONSOLE_LOG_URL=https://console.cloud.google.com/cloud-build/builds;region=us-east1/${BUILD_ID};tab=detail?project=${PROJECT_ID}',
     'RAW_LOG_URL=https://storage.googleapis.com/${_LOGS_BUCKET}/logs/cpp-bigquery-odbc/${_TRIGGER_SOURCE}/${COMMIT_SHA}/${_SANITIZED_BRANCH_NAME}-${_DISTRO}-${_BUILD_NAME}/log-${BUILD_ID}.txt'
@@ -54,11 +55,6 @@ tags: [
   '${_TAG1}'
 ]
 
-availableSecrets:
-  secretManager:
-  - versionName: 'projects/${PROJECT_ID}/secrets/CODECOV_TOKEN/versions/latest'
-    env: 'CODECOV_TOKEN'
-
 logsBucket: 'gs://${_LOGS_BUCKET}/logs/cpp-bigquery-odbc/${_TRIGGER_SOURCE}/${COMMIT_SHA}/${_DISTRO}-${_DEPENDENCIES}-${_BUILD_NAME}'
 
 steps:
@@ -86,18 +82,16 @@ steps:
   entrypoint: 'bash'
   dir: '/h'
   args:
-    - '-c'
-    - >
-      /workspace/ci/cloudbuild/cache.sh restore
-      --bucket_url=gs://${_CACHE_BUCKET}/build-cache/cpp-bigquery-odbc
-      --key=${_TRIGGER_SOURCE}/${_SANITIZED_BRANCH_NAME}-${_DISTRO}-${_BUILD_NAME}/h
-      --fallback_key=main/main-${_DISTRO}-${_BUILD_NAME}/h
+    - '/workspace/ci/cloudbuild/cache.sh'
+    - 'restore'
+    - '--bucket_url=gs://${_CACHE_BUCKET}/build-cache/cpp-bigquery-odbc'
+    - '--key=${_TRIGGER_SOURCE}/${_TRIGGER_SOURCE}-${_DISTRO}-${_BUILD_NAME}/h'
+    - '--fallback_key=main/main-${_DISTRO}-${_BUILD_NAME}/h'
 
   # Runs the specified build in the image that was created in the first step.
 - name: 'gcr.io/${PROJECT_ID}/${_IMAGE}:${BUILD_ID}'
   entrypoint: 'ci/cloudbuild/build.sh'
   args: [ '--local', '--build', '${_BUILD_NAME}' ]
-  secretEnv: ['CODECOV_TOKEN']
   env: [
     'BRANCH_NAME=${BRANCH_NAME}',
     'CACHE_BUCKET=${_CACHE_BUCKET}',
@@ -114,16 +108,15 @@ steps:
   entrypoint: 'bash'
   dir: '/h'
   args:
-    - '-c'
-    - >
-      /workspace/ci/cloudbuild/cache.sh save
-      --bucket_url=gs://${_CACHE_BUCKET}/build-cache/cpp-bigquery-odbc
-      --key=${_TRIGGER_SOURCE}/${_SANITIZED_BRANCH_NAME}-${_DISTRO}-${_BUILD_NAME}/h
-      --path=.cache/bazelisk
-      --path=.cache/ctcache
-      --path=.cache/vcpkg
-      --path=.cache/cpp-bigquery-odbc
-      --path=.local
+    - '/workspace/ci/cloudbuild/cache.sh'
+    - 'save'
+    - '--bucket_url=gs://${_CACHE_BUCKET}/build-cache/cpp-bigquery-odbc'
+    - '--key=${_TRIGGER_SOURCE}/${_TRIGGER_SOURCE}-${_DISTRO}-${_BUILD_NAME}/h'
+    - '--path=.cache/bazelisk'
+    - '--path=.cache/ctcache'
+    - '--path=.cache/vcpkg'
+    - '--path=.cache/cpp-bigquery-odbc'
+    - '--path=.local'
 
   # Remove the images created by this build.
 - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
