@@ -251,7 +251,7 @@ FILE* OpenLogFileForAppend(std::string const& path,
     return nullptr;
   }
 
-  struct stat st{};
+  struct stat st {};
   if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink > 1) {
     ::close(fd);
     return nullptr;

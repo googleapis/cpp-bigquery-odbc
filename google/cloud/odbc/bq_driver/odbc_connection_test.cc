@@ -488,6 +488,9 @@ struct ScopedTraceState {
     std::filesystem::create_directories(dir, ec);
   }
   ~ScopedTraceState() {
+    // Destroy the active sink before resetting TraceOptions so ~FileLogSink()
+    // cannot write its rotated current_file_index_ back after we zero it.
+    FileLogSink::InitializeFileLog(nullptr);
     if (auto opts = TraceOptions::GetTraceOption()) {
       {
         std::lock_guard<std::mutex> lock(opts->m);
@@ -504,7 +507,6 @@ struct ScopedTraceState {
       }
       absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
     }
-    FileLogSink::InitializeFileLog(nullptr);
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
   }

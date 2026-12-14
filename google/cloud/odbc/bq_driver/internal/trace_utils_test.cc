@@ -237,6 +237,9 @@ class TraceOptionsResetGuard {
     (void)GetTraceOptsFile();
   }
   ~TraceOptionsResetGuard() {
+    // Destroy the active sink before resetting TraceOptions so ~FileLogSink()
+    // cannot write its rotated current_file_index_ back after we zero it.
+    FileLogSink::InitializeFileLog(nullptr);
     if (auto opts = TraceOptions::GetTraceOption()) {
       {
         std::lock_guard<std::mutex> lock(opts->m);
@@ -253,7 +256,6 @@ class TraceOptionsResetGuard {
       }
       absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
     }
-    FileLogSink::InitializeFileLog(nullptr);
   }
 };
 
@@ -378,7 +380,7 @@ TEST(OpenLogFileForAppend, CreatesOwnerOnlyFileAndAppendsWithInitialSize) {
   std::fclose(fp);
 
 #ifndef _WIN32
-  struct stat st{};
+  struct stat st {};
   ASSERT_EQ(::stat(log_file.c_str(), &st), 0);
   EXPECT_EQ(st.st_mode & 0777, 0600);
 #endif  // !_WIN32
