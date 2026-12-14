@@ -145,4 +145,62 @@ TEST(SQLDescribeColumnW, DescribeAllColumns) {
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
+TEST(SQLDescribeColumn, AsyncQueryDescribeAndFetch) {
+  auto conn = std::make_shared<ODBCHandles>();
+  std::string conn_str =
+      kDefaultConnectionString + ";AllowHtapiForLargeResults=0;";
+  EXPECT_EQ(Connect(conn_str, conn, true), SQL_SUCCESS);
+
+  // Exceed BigQuery's 10s PostQuery timeout so job_complete is false and
+  // FetchBQData -> FetchNextPageOfQueryResults populates the IRD.
+  std::string script =
+      "DECLARE now_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP(); "
+      "DECLARE wait_until TIMESTAMP DEFAULT "
+      "TIMESTAMP_ADD(now_ts, INTERVAL 12 SECOND); "
+      "WHILE now_ts < wait_until DO "
+      "SET now_ts = CURRENT_TIMESTAMP(); "
+      "END WHILE; "
+      "SELECT 1 AS id, 'async_ok' AS label;";
+
+  SQLRETURN status =
+      SQLExecDirect(conn->hstmt, (SQLCHAR*)script.c_str(), SQL_NTS);
+  CheckError(status, "SQLExecDirect", conn);
+
+  SQLSMALLINT num_columns = 0;
+  status = SQLNumResultCols(conn->hstmt, &num_columns);
+  CheckError(status, "SQLNumResultCols", conn);
+  ASSERT_EQ(num_columns, 2);
+
+  struct ExpectedCol {
+    std::string name;
+    std::string bq_type;
+  };
+  std::vector<ExpectedCol> const expected_cols = {{"id", "INT64"},
+                                                  {"label", "STRING"}};
+
+  for (int i = 1; i <= num_columns; ++i) {
+    SQLCHAR col_name[kBufferLength] = {0};
+    SQLSMALLINT col_name_len = 0;
+    SQLSMALLINT data_type = 0;
+    SQLULEN col_size = 0;
+    SQLSMALLINT dec_digits = 0;
+    SQLSMALLINT nullable = 0;
+
+    status =
+        SQLDescribeCol(conn->hstmt, i, col_name, kBufferLength, &col_name_len,
+                       &data_type, &col_size, &dec_digits, &nullable);
+    CheckError(status, "SQLDescribeCol[" + std::to_string(i) + "]", conn);
+
+    EXPECT_EQ(std::string(reinterpret_cast<char*>(col_name)),
+              expected_cols[i - 1].name);
+    EXPECT_EQ(col_name_len, expected_cols[i - 1].name.size());
+    EXPECT_TRUE(AreSqlAndBqTypesSame(data_type, expected_cols[i - 1].bq_type));
+  }
+
+  EXPECT_EQ(SQLFetch(conn->hstmt), SQL_SUCCESS);
+  EXPECT_EQ(SQLFetch(conn->hstmt), SQL_NO_DATA);
+
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
 }  // namespace google::cloud::odbc_tests
