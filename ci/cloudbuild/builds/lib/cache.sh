@@ -30,6 +30,11 @@ source module ci/lib/io.sh
 # build name when CACHE_BUCKET is set, and prepares VCPKG_DOWNLOADS. Existing
 # cache environment variables are preserved so callers can override individual
 # caches.
+#
+# Cache scope precedence: PR_NUMBER -> TRIGGER_TYPE=pr -> TRIGGER_SOURCE ->
+# BRANCH_NAME -> main. PR builds intentionally ignore BRANCH_NAME (and fall
+# back to pr-unknown if PR_NUMBER is unset) so PRs can never write to main
+# caches.
 function cache::configure() {
   local distro="${1:-${DISTRO:-}}"
   local build_name="${2:-}"

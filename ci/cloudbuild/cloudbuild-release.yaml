@@ -78,8 +78,7 @@ steps:
   env: [
     'DEPENDENCIES=${_DEPENDENCIES}',
     'DISTRO=${_DISTRO}',
-    'TRIGGER_NAME=${TRIGGER_NAME}',
-    'TAG_NAME=${TAG_NAME}'
+    'TRIGGER_NAME=${TRIGGER_NAME}'
   ]
 
 # Remove the ephemeral image created by this release build.
@@ -103,8 +102,10 @@ steps:
     - '-c'
     - |
       set +e
-      gcloud container images list-tags "gcr.io/${PROJECT_ID}/${_IMAGE}" \
+      gcloud container images list-tags "$1" \
         --format='get(digest)' --filter='timestamp.datetime < -P4W' | \
-        xargs -r printf "gcr.io/${PROJECT_ID}/${_IMAGE}@%s\n" | \
+        xargs -r printf "$1@%s\n" | \
         xargs -r -P 4 -L 32 gcloud container images delete -q --force-delete-tags
       exit 0
+    - '_'
+    - 'gcr.io/${PROJECT_ID}/${_IMAGE}'
