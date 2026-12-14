@@ -522,18 +522,13 @@ inline odbc_internal::StatusRecord WStrToOutputBufferResponse(
     if (res_len) {
       *res_len = src_len * static_cast<SQLLEN>(wire_sz);
     }
-    if (dest_buf) {
-      WriteWideToWireBuffer(wstr, dest_buf, src_len, /*null_terminate=*/true);
-    }
-  } else if (supp_max_len <= buffer_length && buffer_length <= src_len &&
-             buffer_length > 0) {
+    WriteWideToWireBuffer(wstr, dest_buf, src_len, /*null_terminate=*/true);
+  } else if (supp_max_len <= buffer_length && buffer_length <= src_len) {
     if (res_len) {
       *res_len = buffer_length * static_cast<SQLLEN>(wire_sz);
     }
-    if (dest_buf) {
-      WriteWideToWireBuffer(wstr, dest_buf, buffer_length - 1,
-                            /*null_terminate=*/true);
-    }
+    WriteWideToWireBuffer(wstr, dest_buf, buffer_length - 1,
+                          /*null_terminate=*/true);
     status_record = odbc_internal::StatusRecord{
         google::cloud::odbc_internal::SQLStates::k_01004(), "Data truncated"};
   } else {

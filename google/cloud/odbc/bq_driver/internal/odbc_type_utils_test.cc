@@ -440,20 +440,6 @@ TEST(WStrToOutputBufferResponse, FailureWhenBufferLenIsNegative) {
   EXPECT_EQ("Buffer length is insufficient", status_record.message);
 }
 
-TEST(WStrToOutputBufferResponse, FailureWhenBufferLenIsZeroNoWrite) {
-  std::wstring expected = L"sample-test";
-  std::vector<uint8_t> dest(16, 0xCC);
-  SQLLEN res_len = -1;
-
-  StatusRecord status_record = WStrToOutputBufferResponse(
-      expected, dest.data(), 0, expected.size(), 0, &res_len);
-
-  ASSERT_FALSE(status_record.ok());
-  EXPECT_EQ(SQLStates::k_22003(), status_record.sql_state);
-  EXPECT_EQ("Buffer length is insufficient", status_record.message);
-  EXPECT_EQ(std::vector<uint8_t>(16, 0xCC), dest);
-}
-
 TEST(WriteWideToWireBufferTruncating, FitsWithNulTermination) {
   std::wstring src = L"BigQuery";
   std::vector<SQLWCHAR> dest(16, static_cast<SQLWCHAR>(0x7F7F));

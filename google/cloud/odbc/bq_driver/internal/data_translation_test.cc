@@ -19,6 +19,8 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
@@ -253,6 +255,7 @@ namespace {
 
 template <typename SrcType>
 void VerifyArithmeticToWCharBounds(SrcType src_val) {
+  SCOPED_TRACE(src_val);
   DSValue ds_value;
   ArithmeticToDSValue<SrcType>(src_val, ds_value);
 
@@ -265,6 +268,7 @@ void VerifyArithmeticToWCharBounds(SrcType src_val) {
   auto check_buffer = [&](SQLLEN buflen, bool expect_ok,
                           std::string const& expected_state,
                           std::string const& expected_prefix) {
+    SCOPED_TRACE(buflen);
     size_t const alloc_bytes = buflen > 0 ? static_cast<size_t>(buflen) : 0;
     std::vector<uint8_t> storage(kGuard + alloc_bytes + kGuard, kSentinel);
     SQLLEN res_len = -999;
@@ -324,23 +328,12 @@ void VerifyArithmeticToWCharBounds(SrcType src_val) {
   check_buffer(static_cast<SQLLEN>((expected.size() + 1) * wire_sz), true, "",
                expected);
 
-  // Undersized even-byte buffers: exact char count without NUL, 10 bytes,
-  // 12 bytes (exercises src_len < buflen < (src_len + 1) * wire_sz when
-  // src_len == 10), and single wire unit (NUL only).
+  // Undersized even-byte and odd-byte buffers: exact char count without NUL,
+  // 10 bytes, 12 bytes (exercises src_len < buflen < (src_len + 1) * wire_sz
+  // when src_len == 10), single wire unit (NUL only), and 1/3/5 odd bytes.
   for (SQLLEN buflen :
        {expected_bytes, static_cast<SQLLEN>(10), static_cast<SQLLEN>(12),
-        static_cast<SQLLEN>(wire_sz)}) {
-    if (buflen >= static_cast<SQLLEN>((expected.size() + 1) * wire_sz)) {
-      continue;
-    }
-    size_t const unit_cap = static_cast<size_t>(buflen) / wire_sz;
-    std::string const prefix =
-        unit_cap > 0 ? expected.substr(0, unit_cap - 1) : "";
-    check_buffer(buflen, false, SQLStates::k_22003(), prefix);
-  }
-
-  // Undersized odd-byte buffers (1, 3, 5 bytes).
-  for (SQLLEN buflen : {SQLLEN{1}, SQLLEN{3}, SQLLEN{5}}) {
+        static_cast<SQLLEN>(wire_sz), SQLLEN{1}, SQLLEN{3}, SQLLEN{5}}) {
     if (buflen >= static_cast<SQLLEN>((expected.size() + 1) * wire_sz)) {
       continue;
     }
