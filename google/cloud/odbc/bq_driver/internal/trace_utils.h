@@ -24,6 +24,7 @@
 #include "absl/log/log.h"
 #include "absl/log/log_sink.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -120,6 +121,8 @@ struct TraceOptions {
   bool logging_enabled{false};
   bool is_file_closed{false};
   bool allow_conn_str_trace_options{false};
+  std::atomic<bool> needs_init{true};
+  std::atomic<bool> cached_logging_enabled{false};
   int log_level{0};
   int max_file_count{kDefaultLogFileCount};  // max number of log files (50).
   int max_file_size{

@@ -374,9 +374,8 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
   }
   // Tracing specified via connection string takes priority only when
   // explicitly enabled in driver configuration.
-  StatusRecord config_res = StatusRecord::Ok();
   if (allow_conn_str_trace) {
-    config_res = ConfigTraceFromSection(dsn_section);
+    ConfigTraceFromSection(dsn_section);
   }
 
   // Any parameters defined in the env should
@@ -398,7 +397,7 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
         logging_enabled = trace_options->logging_enabled;
       }
       if (!logging_enabled) {
-        config_res = ConfigTraceFromSection(dsn_section);
+        ConfigTraceFromSection(dsn_section);
       }
     }
   }

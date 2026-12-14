@@ -17,6 +17,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_internal_commons.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include "absl/strings/numbers.h"
 #include <string_view>
 
 namespace google::cloud::odbc_bq_driver_internal {
@@ -166,9 +167,15 @@ void ConnectionHandle::SetUp(Section& dsn_section,
   if (parse_result) {
     dsn_.connection_properties = *parse_result;
   }
+  std::uint32_t parsed_max_threads = kDefaultMaxThreads;
   std::string max_threads = dsn_section["MAXTHREADS"];
-  dsn_.max_threads =
-      !max_threads.empty() ? std::stoull(max_threads) : kDefaultMaxThreads;
+  if (!max_threads.empty() &&
+      absl::SimpleAtoi(max_threads, &parsed_max_threads) &&
+      parsed_max_threads > 0) {
+    dsn_.max_threads = parsed_max_threads;
+  } else {
+    dsn_.max_threads = kDefaultMaxThreads;
+  }
 
   std::string max_retries = dsn_section["MAXRETRIES"];
   dsn_.max_retries =

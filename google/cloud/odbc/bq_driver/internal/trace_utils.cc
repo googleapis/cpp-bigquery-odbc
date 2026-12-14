@@ -39,6 +39,7 @@ using ::google::cloud::odbc_internal::StatusRecordOr;
 
 namespace fs = std::filesystem;
 constexpr std::uintmax_t kKB = 1024;
+constexpr int kCharBufSize2 = 256;
 
 static std::once_flag absl_log_init_flag;
 // Initialize the Singleton instance.
@@ -87,42 +88,52 @@ struct LocalFreeDeleter {
   }
 };
 
+struct HandleCloser {
+  void operator()(HANDLE handle) const {
+    if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+      ::CloseHandle(handle);
+    }
+  }
+};
+
 using UniqueLocalMem = std::unique_ptr<void, LocalFreeDeleter>;
+using UniqueHandle = std::unique_ptr<void, HandleCloser>;
 
 UniqueLocalMem BuildOwnerOnlySecurityDescriptor() {
-  HANDLE token = nullptr;
-  if (!::OpenThreadToken(::GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
+  HANDLE raw_token = nullptr;
+  if (!::OpenThreadToken(::GetCurrentThread(), TOKEN_QUERY, TRUE, &raw_token)) {
     if (::GetLastError() != ERROR_NO_TOKEN ||
-        !::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        !::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &raw_token)) {
       return nullptr;
     }
   }
+  UniqueHandle token(raw_token);
 
   DWORD token_info_size = 0;
-  ::GetTokenInformation(token, TokenUser, nullptr, 0, &token_info_size);
+  ::GetTokenInformation(token.get(), TokenUser, nullptr, 0, &token_info_size);
   if (token_info_size == 0) {
-    ::CloseHandle(token);
     return nullptr;
   }
 
   std::vector<BYTE> token_info_buf(token_info_size);
-  if (!::GetTokenInformation(token, TokenUser, token_info_buf.data(),
+  if (!::GetTokenInformation(token.get(), TokenUser, token_info_buf.data(),
                              token_info_size, &token_info_size)) {
-    ::CloseHandle(token);
     return nullptr;
   }
-  ::CloseHandle(token);
 
   auto const* token_user =
       reinterpret_cast<TOKEN_USER const*>(token_info_buf.data());
-  LPSTR sid_str = nullptr;
-  if (!::ConvertSidToStringSidA(token_user->User.Sid, &sid_str) ||
-      sid_str == nullptr) {
+  LPSTR raw_sid_str = nullptr;
+  if (!::ConvertSidToStringSidA(token_user->User.Sid, &raw_sid_str) ||
+      raw_sid_str == nullptr) {
     return nullptr;
   }
+  UniqueLocalMem sid_str(raw_sid_str);
+
+  // S-1-5-32-544 is the well-known SID for Built-in Administrators.
   std::string sddl =
-      "D:P(A;;FA;;;" + std::string(sid_str) + ")(A;;FA;;;SY)(A;;FA;;;BA)";
-  ::LocalFree(sid_str);
+      absl::StrFormat("D:P(A;;FA;;;%s)(A;;FA;;;SY)(A;;FA;;;S-1-5-32-544)",
+                      static_cast<char const*>(sid_str.get()));
 
   PSECURITY_DESCRIPTOR sd = nullptr;
   if (!::ConvertStringSecurityDescriptorToSecurityDescriptorA(
@@ -192,63 +203,33 @@ FILE* OpenLogFileForAppend(std::string const& path,
   sa.lpSecurityDescriptor = sd.get();
   sa.bInheritHandle = FALSE;
 
-  HANDLE handle = ::CreateFileA(
+  HANDLE raw_handle = ::CreateFileA(
       path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
       FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (handle == INVALID_HANDLE_VALUE) {
+  if (raw_handle == INVALID_HANDLE_VALUE) {
     return nullptr;
   }
+  UniqueHandle handle(raw_handle);
 
-  if (::GetFileType(handle) != FILE_TYPE_DISK) {
-    ::CloseHandle(handle);
+  if (::GetFileType(handle.get()) != FILE_TYPE_DISK) {
     return nullptr;
   }
 
   BY_HANDLE_FILE_INFORMATION info{};
-  if (!::GetFileInformationByHandle(handle, &info) ||
-      (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+  if (!::GetFileInformationByHandle(handle.get(), &info) ||
+      (info.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
       info.nNumberOfLinks > 1) {
-    ::CloseHandle(handle);
     return nullptr;
   }
 
-  if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-    FILE_ATTRIBUTE_TAG_INFO tag_info{};
-    if (!::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag_info,
-                                        sizeof(tag_info)) ||
-        IsReparseTagNameSurrogate(tag_info.ReparseTag)) {
-      ::CloseHandle(handle);
-      return nullptr;
-    }
-    DWORD orig_vol = info.dwVolumeSerialNumber;
-    DWORD orig_hi = info.nFileIndexHigh;
-    DWORD orig_lo = info.nFileIndexLow;
-    ::CloseHandle(handle);
-
-    handle = ::CreateFileA(
-        path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-      return nullptr;
-    }
-    if (::GetFileType(handle) != FILE_TYPE_DISK ||
-        !::GetFileInformationByHandle(handle, &info) ||
-        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
-        info.nNumberOfLinks > 1 || info.dwVolumeSerialNumber != orig_vol ||
-        info.nFileIndexHigh != orig_hi || info.nFileIndexLow != orig_lo) {
-      ::CloseHandle(handle);
-      return nullptr;
-    }
-  }
-
-  int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(handle),
-                             _O_WRONLY | _O_APPEND);
+  int fd =
+      ::_open_osfhandle(reinterpret_cast<intptr_t>(handle.get()), _O_APPEND);
   if (fd == -1) {
-    ::CloseHandle(handle);
     return nullptr;
   }
+  handle.release();
 
   FILE* fp = ::_fdopen(fd, "a");
   if (fp == nullptr) {
@@ -452,6 +433,7 @@ void UpdateTraceOption(std::optional<int> log_level,
         trace_options->max_threads = *max_threads;
       }
     }
+    trace_options->needs_init.store(true, std::memory_order_release);
   }
 
   TraceOptions::InitializeLogging(true);
@@ -482,19 +464,30 @@ void FileLogSink::InitializeFileLog(
 }
 
 bool TraceOptions::InitializeLogging(bool is_trace_override) {
-  // suppress all stderr output
-  std::call_once(absl_log_init_flag, []() { absl::InitializeLog(); });
-  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfinity);
+  // Suppress all stderr output.
+  std::call_once(absl_log_init_flag, []() {
+    absl::InitializeLog();
+    absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfinity);
+  });
 
   if (!GetTraceOptsFile().Ok()) return false;
   auto const& trace_opts = GetTraceOptsFile().GetValue();
 
-  std::unique_lock<std::mutex> lock(trace_opts->m);
+  // Lock-free fast path for steady-state calls on hot ODBC API entry points.
+  if (!is_trace_override &&
+      !trace_opts->needs_init.load(std::memory_order_acquire)) {
+    return trace_opts->cached_logging_enabled.load(std::memory_order_relaxed);
+  }
 
-  // If logging is disabled, return false
+  std::unique_lock<std::mutex> lock(trace_opts->m);
+  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfinity);
+
+  // If logging is disabled, return false.
   if (trace_opts->log_level <= 0) {
     bool const was_enabled = trace_opts->logging_enabled;
     trace_opts->logging_enabled = false;
+    trace_opts->cached_logging_enabled.store(false, std::memory_order_relaxed);
+    trace_opts->needs_init.store(false, std::memory_order_release);
     absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
     lock.unlock();
     if (was_enabled || is_trace_override) {
@@ -503,8 +496,10 @@ bool TraceOptions::InitializeLogging(bool is_trace_override) {
     return false;
   }
 
-  // Logging already initialized and no override requested
+  // Logging already initialized and no override requested.
   if (trace_opts->logging_enabled && !is_trace_override) {
+    trace_opts->cached_logging_enabled.store(true, std::memory_order_relaxed);
+    trace_opts->needs_init.store(false, std::memory_order_release);
     return true;
   }
 
@@ -512,6 +507,8 @@ bool TraceOptions::InitializeLogging(bool is_trace_override) {
       GetAbslSeverity(static_cast<LogLevel>(trace_opts->log_level));
   absl::SetMinLogLevel(static_cast<absl::LogSeverityAtLeast>(log_severity));
   trace_opts->logging_enabled = true;
+  trace_opts->cached_logging_enabled.store(true, std::memory_order_relaxed);
+  trace_opts->needs_init.store(false, std::memory_order_release);
   lock.unlock();
 
   FileLogSink::InitializeFileLog(trace_opts);
@@ -596,6 +593,7 @@ TraceOptions::CreateTraceOptionsFile(
       options_file_->max_file_count = log_file_count;
       options_file_->max_file_size = log_file_size;
       options_file_->max_threads = max_threads;
+      options_file_->needs_init.store(true, std::memory_order_release);
     }
   }
   return options_file_;

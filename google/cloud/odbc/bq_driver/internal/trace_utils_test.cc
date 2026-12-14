@@ -223,7 +223,7 @@ class ScopedTempDir {
     std::error_code ec;
     std::filesystem::remove_all(path_, ec);
   }
-  std::filesystem::path const& path() const { return path_; }
+  [[nodiscard]] std::filesystem::path const& path() const { return path_; }
 
  private:
   std::filesystem::path path_;
@@ -237,16 +237,22 @@ class TraceOptionsResetGuard {
     (void)GetTraceOptsFile();
   }
   ~TraceOptionsResetGuard() {
-    auto reset_sections = std::make_shared<Sections>(
-        Sections{{"Driver",
-                  {{kLogLevel, "0"},
-                   {kLogPath, ""},
-                   {kLogFileCount, kDefaultMaxFiles},
-                   {kLogFileSize, kDefaultMaxSize},
-                   {kAllowConnectionStringTraceOptions, "0"}}}});
-    (void)TraceOptions::CreateTraceOptionsFile(reset_sections);
-    UpdateTraceOption(0, std::string(""), kDefaultLogFileSizeKb,
-                      kDefaultLogFileCount, kDefaultMaxThreads);
+    if (auto opts = TraceOptions::GetTraceOption()) {
+      {
+        std::lock_guard<std::mutex> lock(opts->m);
+        opts->log_level = 0;
+        opts->logging_enabled = false;
+        opts->allow_conn_str_trace_options = false;
+        opts->log_path.clear();
+        opts->max_file_size = kDefaultLogFileSizeKb;
+        opts->max_file_count = kDefaultLogFileCount;
+        opts->max_threads = kDefaultMaxThreads;
+        opts->current_file_index = 0;
+        opts->cached_logging_enabled.store(false, std::memory_order_relaxed);
+        opts->needs_init.store(true, std::memory_order_release);
+      }
+      absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
+    }
     FileLogSink::InitializeFileLog(nullptr);
   }
 };
@@ -456,6 +462,87 @@ TEST(ClearOldLogFiles, DoesNotRemoveSymlinkOrDirectory) {
 }
 #endif  // !_WIN32
 
+TEST(FileLogSink, RotatesLogFileWhenSizeLimitReached) {
+  TraceOptionsResetGuard guard;
+  ScopedTempDir tmp("bq_odbc_rotate");
+  UpdateTraceOption(3, tmp.path().string(), /*log_file_size=*/1,
+                    /*log_file_count=*/2, kDefaultMaxThreads);
+
+  std::string const payload(256, 'x');
+  // 4 entries (~1.2 KB total) trigger a single rotation from _0.log to _1.log.
+  for (int i = 0; i < 4; ++i) {
+    LOG(INFO) << "rotate_entry_" << i << "_" << payload;
+  }
+
+  std::error_code ec;
+  auto const file0 = tmp.path() / (kLogTraceFileName + "_0.log");
+  auto const file1 = tmp.path() / (kLogTraceFileName + "_1.log");
+  auto const file2 = tmp.path() / (kLogTraceFileName + "_2.log");
+  EXPECT_TRUE(std::filesystem::exists(file0, ec));
+  EXPECT_TRUE(std::filesystem::exists(file1, ec));
+
+  // 4 more entries rotate to _2.log and prune _0.log under max_file_count=2.
+  for (int i = 4; i < 8; ++i) {
+    LOG(INFO) << "rotate_entry_" << i << "_" << payload;
+  }
+  EXPECT_FALSE(std::filesystem::exists(file0, ec));
+  EXPECT_TRUE(std::filesystem::exists(file1, ec));
+  EXPECT_TRUE(std::filesystem::exists(file2, ec));
+}
+
+#ifndef _WIN32
+TEST(FileLogSink, RotationRefusesSymlinkTarget) {
+  TraceOptionsResetGuard guard;
+  ScopedTempDir tmp("bq_odbc_rotate_symlink");
+
+  auto const victim = tmp.path() / "victim.txt";
+  CreateDummyFile(victim.string());
+  auto const rotated_symlink = tmp.path() / (kLogTraceFileName + "_1.log");
+  std::error_code ec;
+  std::filesystem::create_symlink(victim, rotated_symlink, ec);
+  ASSERT_FALSE(ec);
+
+  UpdateTraceOption(3, tmp.path().string(), /*log_file_size=*/1,
+                    /*log_file_count=*/2, kDefaultMaxThreads);
+
+  std::string const payload(256, 'y');
+  for (int i = 0; i < 8; ++i) {
+    LOG(INFO) << "symlink_rotate_" << i << "_" << payload;
+  }
+
+  // Victim file must not have received rotated log output.
+  std::ifstream ifs(victim);
+  std::string contents((std::istreambuf_iterator<char>(ifs)),
+                       std::istreambuf_iterator<char>());
+  EXPECT_EQ(contents, "test");
+}
+#endif  // !_WIN32
+
+TEST(TraceLoggingFile, DisableActiveSinkStopsFileLogging) {
+  TraceOptionsResetGuard guard;
+  ScopedTempDir tmp("bq_odbc_disable_sink");
+
+  UpdateTraceOption(3, tmp.path().string(), kDefaultLogFileSizeKb,
+                    kDefaultLogFileCount, kDefaultMaxThreads);
+  EXPECT_TRUE(TraceOptions::InitializeLogging(false));
+  LOG(INFO) << "before_disable_marker";
+
+  UpdateTraceOption(0, std::nullopt, std::nullopt, std::nullopt, std::nullopt);
+  EXPECT_FALSE(TraceOptions::InitializeLogging(false));
+  // Repeated call exercises the lock-free fast path.
+  EXPECT_FALSE(TraceOptions::InitializeLogging(false));
+  LOG(INFO) << "after_disable_marker";
+
+  auto const log_file = tmp.path() / (kLogTraceFileName + "_0.log");
+  std::ifstream ifs(log_file);
+  ASSERT_TRUE(ifs.is_open());
+  std::string contents((std::istreambuf_iterator<char>(ifs)),
+                       std::istreambuf_iterator<char>());
+  EXPECT_THAT(contents, ::testing::HasSubstr("before_disable_marker"));
+  EXPECT_THAT(contents,
+              ::testing::Not(::testing::HasSubstr("after_disable_marker")));
+}
+
 TEST(FileLogSinkConcurrency, ConcurrentInitializeFileLogIsSafe) {
   TraceOptionsResetGuard guard;
   ScopedTempDir tmp("bq_odbc_concurrent_sink");
@@ -470,10 +557,13 @@ TEST(FileLogSinkConcurrency, ConcurrentInitializeFileLogIsSafe) {
   for (int t = 0; t < kThreads; ++t) {
     threads.emplace_back([&, t]() {
       for (int i = 0; i < kIterations; ++i) {
-        if (i % 3 == 0) {
+        if (i % 4 == 0) {
           FileLogSink::InitializeFileLog(opts);
-        } else if (i % 3 == 1) {
+        } else if (i % 4 == 1) {
           TraceOptions::InitializeLogging(false);
+        } else if (i % 4 == 2) {
+          UpdateTraceOption(3, tmp.path().string(), 2000, 50,
+                            kDefaultMaxThreads);
         } else {
           LOG(INFO) << "concurrent log thread=" << t << " iter=" << i;
         }
