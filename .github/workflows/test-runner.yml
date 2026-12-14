@@ -43,11 +43,15 @@ permissions:
 
 jobs:
   pre-flight:
-    # Manual runs (workflow_dispatch) are treated as internal/trusted
+    # Only runs on `refs/heads/main` (merged, reviewed code) use the
+    # unprotected `internal` environment. Pushes to `ci-gha**` branches and
+    # `workflow_dispatch` runs on any other ref use the approval-gated
+    # `external` environment so downstream jobs only receive secrets after
+    # approval.
     environment: >-
       ${{
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'internal' ||
-          (contains(fromJSON(vars.TRUSTED_FORKS), github.actor) && 'internal') ||
+          ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+           github.ref == 'refs/heads/main') && 'internal' ||
           'external'
       }}
     name: Require Approval for External PRs
