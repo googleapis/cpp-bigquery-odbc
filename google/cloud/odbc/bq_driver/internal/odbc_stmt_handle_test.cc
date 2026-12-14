@@ -584,16 +584,19 @@ TEST(AsyncFutures, DestructorJoinsInFlightTaskBeforeDestroyingOtherMembers) {
     handle->GetPagingInfo().page_token = "page-token-1";
 
     StatementHandle* raw_handle = handle.get();
-    handle->SetFutureExecDirectQuery(std::async(std::launch::async, [&]() {
-      worker_started.set_value();
-      finish_gate.wait();
-      auto job_data = raw_handle->GetNextJobData();
-      bool intact = job_data.Ok() && job_data.GetValue().first == "job-123" &&
-                    raw_handle->GetPagingInfo().job_id == "job-123" &&
-                    raw_handle->GetPagingInfo().page_token == "page-token-1";
-      worker_observed_intact_members.store(intact);
-      return StatusRecord::Ok();
-    }));
+    handle->SetFutureExecDirectQuery(std::async(
+        std::launch::async, [&worker_started, &finish_gate,
+                             &worker_observed_intact_members, raw_handle]() {
+          worker_started.set_value();
+          finish_gate.wait();
+          auto job_data = raw_handle->GetNextJobData();
+          bool intact =
+              job_data.Ok() && job_data.GetValue().first == "job-123" &&
+              raw_handle->GetPagingInfo().job_id == "job-123" &&
+              raw_handle->GetPagingInfo().page_token == "page-token-1";
+          worker_observed_intact_members.store(intact);
+          return StatusRecord::Ok();
+        }));
 
     worker_started.get_future().wait();
     // Unblock the worker shortly after ~StatementHandle() begins destroying

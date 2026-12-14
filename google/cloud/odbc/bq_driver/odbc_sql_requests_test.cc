@@ -1499,4 +1499,64 @@ TEST(SQLMoreResultsInternal, AsyncErrorAndCancelWaitsForWorker) {
               handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
   }
 }
+
+TEST(AsyncFutures, EngagedInvalidFutureReturnsHY000AndClearsState) {
+  std::string query_str = "SELECT 1";
+  auto* query = ToSqlChar(query_str.c_str());
+  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementAsyncPrepare);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    handle.SetFuturePrepareQuery(std::future<StatusRecord>{});
+
+    EXPECT_EQ(SQL_ERROR, SQLPrepareInternal(&handle, query, len));
+    EXPECT_FALSE(handle.GetPossibleFuturePrepareQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_HY000(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementAsyncExecute);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    handle.SetFutureExecuteQuery(std::future<StatusRecord>{});
+
+    EXPECT_EQ(SQL_ERROR, SQLExecuteInternal(&handle));
+    EXPECT_FALSE(handle.GetPossibleFutureExecuteQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementPrepared);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_HY000(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    handle.SetFutureExecDirectQuery(std::future<StatusRecord>{});
+
+    EXPECT_EQ(SQL_ERROR, SQLExecDirectInternal(&handle, query, len));
+    EXPECT_FALSE(handle.GetPossibleFutureExecDirectQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_HY000(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    handle.SetFutureMoreResultsQuery(std::future<StatusRecord>{});
+
+    EXPECT_EQ(SQL_ERROR, SQLMoreResultsInternal(&handle));
+    EXPECT_FALSE(handle.GetPossibleFutureMoreResults().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_HY000(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+}
+
 }  // namespace google::cloud::odbc_bq_driver

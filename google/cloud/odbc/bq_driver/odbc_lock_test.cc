@@ -160,6 +160,12 @@ TEST(OdbcHandleLock, SQLAllocHandleUsesCorrectParentHandleType) {
   EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_ENV, env_out));
 }
 
+TEST(OdbcHandleLock, SQLFreeHandleEnvWithMismatchedHandleReturnsInvalidHandle) {
+  ConnectionHandle conn_handle;
+  EXPECT_EQ(SQL_INVALID_HANDLE, SQLFreeHandle(SQL_HANDLE_ENV, &conn_handle));
+  EXPECT_TRUE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+}
+
 #ifdef BQ_DRIVER_INTEGRATION_TESTS
 TEST(OdbcHandleLock, HandleLockRaii) {
   SQLHENV env_handle = SQL_NULL_HANDLE;

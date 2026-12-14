@@ -127,13 +127,6 @@ SQLRETURN GetParentHandles(SQLHANDLE& handle, SQLSMALLINT& handle_type,
   is_global = false;
 
   if (handle_type == SQL_HANDLE_ENV) {
-    if (handle) {
-      auto* env_handle_ptr = reinterpret_cast<EnvironmentHandle*>(handle);
-      if (env_handle_ptr->kType != HandleType::kEnvHandle) {
-        LOG(ERROR) << "GetParentHandles::Invalid Environment Handle Acquire";
-        return SQL_INVALID_HANDLE;
-      }
-    }
     is_global = true;
     return SQL_SUCCESS;
   }
