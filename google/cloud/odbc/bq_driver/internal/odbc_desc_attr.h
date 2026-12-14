@@ -105,6 +105,7 @@ struct DescriptorRecord {
   SQLSMALLINT sql_desc_unsigned = SQL_TRUE;
   SQLSMALLINT updatable = SQL_ATTR_READONLY;
   DSValue data_buffer;
+  bool is_data_null = false;
 
  private:
   void SetIntervalType(Interval const& entry, DescriptorType desc_type);

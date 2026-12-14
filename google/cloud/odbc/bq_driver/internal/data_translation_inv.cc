@@ -78,6 +78,10 @@ StatusRecordOr<std::string> ConvertFromCharBuffer(DataBuffer& src_data,
                             "Invalid string or buffer length"};
       }
       auto* wchar_buf = static_cast<SQLWCHAR*>(src_buf);
+      if (result_len == 0) {
+        src_str = "";
+        break;
+      }
       if ((result_len > 0) || (result_len == SQL_NTS)) {
         SQLLEN wchar_len =
             (result_len > 0)
@@ -303,7 +307,8 @@ StatusRecordOr<std::string> ConvertFromBinaryBuffer(DataBuffer& src_data,
   SQLLEN* src_result_len = src_data.result_len;
 
   auto* src_val = static_cast<uint8_t*>(src_buf);
-  if (!src_val || !src_result_len || *src_result_len < 0) {
+  if (!src_result_len || *src_result_len < 0 ||
+      (!src_val && *src_result_len > 0)) {
     LOG(ERROR)
         << "ConvertFromBinaryBuffer:: Invalid source buffer or result length";
     return StatusRecord{SQLStates::k_HY000(), "Invalid binary data"};

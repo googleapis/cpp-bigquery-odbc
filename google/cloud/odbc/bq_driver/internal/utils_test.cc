@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <thread>
 
@@ -508,6 +509,19 @@ TEST(BqConvertSQLWCHARToString, SqllenLength) {
   auto nts_res = BqConvertSQLWCHARToString(sql_w_str.data(), nts_len);
   ASSERT_STATUS_RECORD_OK(nts_res);
   EXPECT_EQ(*nts_res, "SELECT 123");
+}
+
+TEST(BqConvertSQLWCHARToString, RejectsNegativeLengthOtherThanSqlNts) {
+  std::wstring query(L"SELECT 1");
+  std::vector<SQLWCHAR> sql_w_str(query.begin(), query.end());
+  sql_w_str.emplace_back(L'\0');
+
+  for (SQLLEN bad_len :
+       {SQLLEN{-1}, SQLLEN{-5}, std::numeric_limits<SQLLEN>::min()}) {
+    auto res = BqConvertSQLWCHARToString(sql_w_str.data(), bad_len);
+    EXPECT_THAT(res, StatusRecordIs(SQLStates::k_HY090(),
+                                    "Invalid string or buffer length"));
+  }
 }
 
 TEST(UnicodeConversion, SuccessUtf16ToUtf8) {

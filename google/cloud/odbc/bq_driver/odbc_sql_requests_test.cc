@@ -14,6 +14,7 @@
 
 #include "google/cloud/odbc/bq_driver/odbc_sql_requests.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_desc_handle.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_sql_execute_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
@@ -1096,6 +1097,136 @@ TEST(SQLPutDataInternal, NullApdIndicatorPtrHandledSafely) {
                         .GetDescriptorRecord(1)
                         .data_buffer;
   EXPECT_EQ(std::string(buf.begin(), buf.end()), "abc");
+}
+
+StatementHandle CreateDaeStatementHandle(SQLSMALLINT c_type,
+                                         SQLSMALLINT sql_type,
+                                         std::string const& bq_type,
+                                         SQLLEN& indicator) {
+  StatementHandle stmt_handle =
+      CreateStmtHandleWithState(StmtStates::kNeedsPutData);
+  EXPECT_EQ(SQLBindParameterInternal(
+                &stmt_handle, 1, SQL_PARAM_INPUT, c_type, sql_type, 0, 0,
+                reinterpret_cast<SQLPOINTER>(1), 0, &indicator),
+            SQL_SUCCESS);
+  google::cloud::bigquery_v2_minimal_internal::QueryParameter param;
+  param.parameter_type.type = bq_type;
+  stmt_handle.SetQueryParameters({param});
+  stmt_handle.SetCurrentParamIndex(1);
+  return stmt_handle;
+}
+
+std::string ResolveDaeParamValue(StatementHandle& stmt_handle) {
+  DescriptorHandle& apd = stmt_handle.GetDescriptorHandle(DescriptorType::kAPD);
+  DescriptorHandle& ipd = stmt_handle.GetDescriptorHandle(DescriptorType::kIPD);
+  auto params = stmt_handle.GetQueryParameters();
+  StatusRecord status =
+      google::cloud::odbc_bq_driver_internal::ConstructPositionalQueryParams(
+          apd, ipd, params, /*is_data_buff_req=*/true);
+  EXPECT_TRUE(status.ok()) << status.message;
+  return params[0].parameter_value.value;
+}
+
+TEST(SQLPutDataInternal, NullDataForWideFixedSizeTypes) {
+  struct TypePair {
+    SQLSMALLINT c_type;
+    SQLSMALLINT sql_type;
+    std::string bq_type;
+  };
+  std::vector<TypePair> const types = {
+      {SQL_C_SBIGINT, SQL_BIGINT, "INT64"},
+      {SQL_C_DOUBLE, SQL_DOUBLE, "FLOAT64"},
+      {SQL_C_NUMERIC, SQL_NUMERIC, "NUMERIC"},
+      {SQL_C_TYPE_DATE, SQL_TYPE_DATE, "DATE"},
+      {SQL_C_TYPE_TIME, SQL_TYPE_TIME, "TIME"},
+      {SQL_C_TYPE_TIMESTAMP, SQL_TYPE_TIMESTAMP, "TIMESTAMP"},
+      {SQL_C_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_DAY_TO_SECOND, "INTERVAL"},
+      {SQL_C_GUID, SQL_GUID, "STRING"},
+  };
+
+  for (auto const& type_info : types) {
+    SCOPED_TRACE(type_info.c_type);
+    SQLLEN ind = SQL_DATA_AT_EXEC;
+    StatementHandle stmt_handle = CreateDaeStatementHandle(
+        type_info.c_type, type_info.sql_type, type_info.bq_type, ind);
+    ASSERT_EQ(SQLPutDataInternal(&stmt_handle, nullptr, SQL_NULL_DATA),
+              SQL_SUCCESS);
+    EXPECT_EQ(ResolveDaeParamValue(stmt_handle), "");
+  }
+}
+
+TEST(SQLPutDataInternal, NonNullDataAfterNullClearsNullState) {
+  SQLLEN ind = SQL_DATA_AT_EXEC;
+  StatementHandle stmt_handle =
+      CreateDaeStatementHandle(SQL_C_SBIGINT, SQL_BIGINT, "INT64", ind);
+
+  ASSERT_EQ(SQLPutDataInternal(&stmt_handle, nullptr, SQL_NULL_DATA),
+            SQL_SUCCESS);
+  SQLBIGINT val = 42;
+  ASSERT_EQ(SQLPutDataInternal(&stmt_handle, &val, sizeof(val)), SQL_SUCCESS);
+  EXPECT_EQ(ResolveDaeParamValue(stmt_handle), "42");
+}
+
+TEST(SQLPutDataInternal, ZeroLengthDataProducesEmptyWithoutPadding) {
+  struct Case {
+    SQLSMALLINT c_type;
+    SQLSMALLINT sql_type;
+    std::string bq_type;
+  };
+  std::vector<Case> const cases = {
+      {SQL_C_BINARY, SQL_VARBINARY, "BYTES"},
+      {SQL_C_CHAR, SQL_VARCHAR, "STRING"},
+      {SQL_C_WCHAR, SQL_WCHAR, "STRING"},
+  };
+
+  for (auto const& c : cases) {
+    SQLLEN ind = SQL_DATA_AT_EXEC;
+    StatementHandle stmt_handle =
+        CreateDaeStatementHandle(c.c_type, c.sql_type, c.bq_type, ind);
+
+    char dummy = '\0';
+    ASSERT_EQ(SQLPutDataInternal(&stmt_handle, &dummy, 0), SQL_SUCCESS);
+
+    DescriptorHandle& apd =
+        stmt_handle.GetDescriptorHandle(DescriptorType::kAPD);
+    EXPECT_TRUE(apd.GetDescriptorRecord(1).data_buffer.empty());
+    EXPECT_EQ(ResolveDaeParamValue(stmt_handle), "");
+
+    // Passing (nullptr, 0) after SQL_NULL_DATA also clears is_data_null.
+    ASSERT_EQ(SQLPutDataInternal(&stmt_handle, nullptr, SQL_NULL_DATA),
+              SQL_SUCCESS);
+    EXPECT_TRUE(apd.GetDescriptorRecord(1).is_data_null);
+    ASSERT_EQ(SQLPutDataInternal(&stmt_handle, nullptr, 0), SQL_SUCCESS);
+    EXPECT_FALSE(apd.GetDescriptorRecord(1).is_data_null);
+  }
+}
+
+TEST(SQLPutDataInternal, ParamDataAndRebindClearNullState) {
+  SQLLEN ind = SQL_DATA_AT_EXEC;
+  StatementHandle stmt_handle =
+      CreateDaeStatementHandle(SQL_C_SBIGINT, SQL_BIGINT, "INT64", ind);
+  ASSERT_EQ(SQLPutDataInternal(&stmt_handle, nullptr, SQL_NULL_DATA),
+            SQL_SUCCESS);
+
+  DescriptorHandle& apd = stmt_handle.GetDescriptorHandle(DescriptorType::kAPD);
+  ASSERT_TRUE(apd.GetDescriptorRecord(1).is_data_null);
+
+  // Re-entering SQLParamDataInternal for parameter 1 clears stale is_data_null.
+  stmt_handle.SetCurrentParamIndex(0);
+  stmt_handle.SetStmtState(StmtStates::kNeedsParams);
+  SQLPOINTER target = nullptr;
+  ASSERT_EQ(SQLParamDataInternal(&stmt_handle, &target), SQL_NEED_DATA);
+  EXPECT_FALSE(apd.GetDescriptorRecord(1).is_data_null);
+
+  // Re-binding via SQLBindParameterInternal also clears is_data_null.
+  ASSERT_EQ(SQLPutDataInternal(&stmt_handle, nullptr, SQL_NULL_DATA),
+            SQL_SUCCESS);
+  ASSERT_TRUE(apd.GetDescriptorRecord(1).is_data_null);
+  ASSERT_EQ(SQLBindParameterInternal(&stmt_handle, 1, SQL_PARAM_INPUT,
+                                     SQL_C_SBIGINT, SQL_BIGINT, 0, 0,
+                                     reinterpret_cast<SQLPOINTER>(1), 0, &ind),
+            SQL_SUCCESS);
+  EXPECT_FALSE(apd.GetDescriptorRecord(1).is_data_null);
 }
 
 }  // namespace google::cloud::odbc_bq_driver

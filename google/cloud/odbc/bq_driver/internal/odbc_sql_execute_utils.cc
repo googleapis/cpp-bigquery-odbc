@@ -142,6 +142,10 @@ StatusRecord ConstructPositionalQueryParams(
 
     DataBuffer data;
     if (is_data_buff_req && is_data_at_exec) {
+      if (apd_rec.is_data_null) {
+        basic_query_params[param_ind].parameter_value.value = "";
+        continue;
+      }
       SQLLEN const min_required_bytes = GetElemSize(apd_rec.concise_type, 0);
       if (static_cast<SQLLEN>(apd_rec.data_buffer.size()) <
           min_required_bytes) {

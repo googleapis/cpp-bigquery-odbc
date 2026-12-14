@@ -315,6 +315,43 @@ TEST(ConstructPositionalQueryParams, DataAtExecWcharShorterThanOneCharacter) {
   EXPECT_EQ(query_params[0].parameter_value.value, "A");
 }
 
+TEST(ConstructPositionalQueryParams, DataAtExecEmptyBinaryBuffer) {
+  DescriptorHandle apd(DescriptorType::kAPD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ipd(DescriptorType::kIPD, SQL_DESC_ALLOC_AUTO);
+
+  SQLLEN ind = SQL_DATA_AT_EXEC;
+  PopulateDescriptors(apd, ipd, 1, SQL_C_BINARY, SQL_VARBINARY,
+                      reinterpret_cast<SQLPOINTER>(1), 0, &ind);
+
+  QueryParameter bytes_param;
+  bytes_param.parameter_type.type = "BYTES";
+  std::vector<QueryParameter> query_params = {bytes_param};
+
+  StatusRecord status_record = ConstructPositionalQueryParams(
+      apd, ipd, query_params, /*is_data_buff_req=*/true);
+  EXPECT_TRUE(status_record.ok());
+  EXPECT_EQ(query_params[0].parameter_value.value, "");
+}
+
+TEST(ConstructPositionalQueryParams, DataAtExecNullData) {
+  DescriptorHandle apd(DescriptorType::kAPD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ipd(DescriptorType::kIPD, SQL_DESC_ALLOC_AUTO);
+
+  SQLLEN ind = SQL_DATA_AT_EXEC;
+  PopulateDescriptors(apd, ipd, 1, SQL_C_SBIGINT, SQL_BIGINT,
+                      reinterpret_cast<SQLPOINTER>(1), 0, &ind);
+  apd.GetDescriptorRecord(1).is_data_null = true;
+
+  QueryParameter int_param;
+  int_param.parameter_type.type = "INT64";
+  std::vector<QueryParameter> query_params = {int_param};
+
+  StatusRecord status_record = ConstructPositionalQueryParams(
+      apd, ipd, query_params, /*is_data_buff_req=*/true);
+  EXPECT_TRUE(status_record.ok());
+  EXPECT_EQ(query_params[0].parameter_value.value, "");
+}
+
 TEST(ExecuteScript, InvalidStatementHandle) {
   PostQueryRequest req;
   StatementHandle stmt_handle;

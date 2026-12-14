@@ -405,6 +405,20 @@ TEST(ConvertFromBuffer, FromSqlCWcharInvalidBufferLength) {
   EXPECT_EQ(conv_status.GetStatusRecord().message, "Invalid buffer length");
 }
 
+TEST(ConvertFromBuffer, FromSqlCWcharZeroLength) {
+  SQLLEN zero_len = 0;
+  DataBuffer empty_wchar = {SQL_C_WCHAR, nullptr, 0, &zero_len};
+  StatusRecordOr<std::string> res = ConvertFromBuffer(empty_wchar, SQL_WCHAR);
+  ASSERT_STATUS_RECORD_OK(res);
+  EXPECT_EQ(*res, "");
+
+  StatusRecordOr<std::string> unsupported =
+      ConvertFromBuffer(empty_wchar, SQL_INTEGER);
+  EXPECT_FALSE(unsupported);
+  EXPECT_EQ(unsupported.GetStatusRecord().sql_state, SQLStates::k_HY000());
+  EXPECT_EQ(unsupported.GetStatusRecord().message, "Conversion is unsupported");
+}
+
 TEST(ConvertFromBuffer, FromSqlCWcharOctetLengthTooLarge) {
   if constexpr (sizeof(SQLLEN) > sizeof(SQLINTEGER)) {
     SQLWCHAR wstr[2] = {L'A', 0};
@@ -542,6 +556,29 @@ TEST(ConvertFromBuffer, FromSqlCBinary) {
             SQLStates::k_HY000());
   EXPECT_EQ(conversion_result.GetStatusRecord().message,
             "Conversion is unsupported");
+}
+
+TEST(ConvertFromBuffer, FromSqlCBinaryEmptyBuffer) {
+  SQLLEN zero_len = 0;
+  DataBuffer empty_varbinary = {SQL_C_BINARY, nullptr, 0, &zero_len};
+  StatusRecordOr<std::string> res =
+      ConvertFromBuffer(empty_varbinary, SQL_VARBINARY);
+  ASSERT_STATUS_RECORD_OK(res);
+  EXPECT_EQ(*res, "");
+
+  StatusRecordOr<std::string> unsupported =
+      ConvertFromBuffer(empty_varbinary, SQL_INTEGER);
+  EXPECT_FALSE(unsupported);
+  EXPECT_EQ(unsupported.GetStatusRecord().sql_state, SQLStates::k_HY000());
+  EXPECT_EQ(unsupported.GetStatusRecord().message, "Conversion is unsupported");
+
+  SQLLEN non_zero_len = 4;
+  DataBuffer null_buf_nonzero_len = {SQL_C_BINARY, nullptr, 0, &non_zero_len};
+  StatusRecordOr<std::string> invalid =
+      ConvertFromBuffer(null_buf_nonzero_len, SQL_VARBINARY);
+  EXPECT_FALSE(invalid);
+  EXPECT_EQ(invalid.GetStatusRecord().sql_state, SQLStates::k_HY000());
+  EXPECT_EQ(invalid.GetStatusRecord().message, "Invalid binary data");
 }
 
 TEST(ConvertFromBuffer, FromSqlCBinaryOctetLengthTooLarge) {
