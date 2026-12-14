@@ -116,7 +116,10 @@ odbc_internal::StatusRecordOr<std::shared_ptr<Credentials>> CreateCredentials(
 ::google::cloud::Options MakeTokenValidationOptions(
     ::google::cloud::Options options);
 
-/// Creates OAuth2 access_token
+/// Creates an OAuth2 access token using @p generator without mutating process
+/// environment variables. Callers expecting server-side validation of service
+/// account keys should construct @p generator from credentials created with
+/// MakeTokenValidationOptions().
 odbc_internal::StatusRecordOr<AccessToken> GetOAuth2Token(
     std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator> const&
         generator);

@@ -17,16 +17,51 @@
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/credentials.h"
 #include "google/cloud/internal/credentials_impl.h"
+#include "google/cloud/internal/getenv.h"
 #include "google/cloud/internal/oauth2_service_account_credentials.h"
 #include "google/cloud/oauth2/access_token_generator.h"
 #include "google/cloud/options.h"
 #include "google/cloud/status_or.h"
 #include "google/cloud/universe_domain_options.h"
 #include "absl/log/log.h"
+#include <nlohmann/json.hpp>
 #include <fstream>
 #include <iterator>
 namespace google::cloud::odbc_bigquery_client_interface {
 
+namespace {
+
+constexpr char const* kDefaultUniverseDomain = "googleapis.com";
+constexpr char const* kUniverseDomainEnvVar = "GOOGLE_CLOUD_UNIVERSE_DOMAIN";
+constexpr char const* kGoogleApplicationCredentialsEnvVar =
+    "GOOGLE_APPLICATION_CREDENTIALS";
+
+bool HasCustomUniverseDomain(std::string const& json_contents) {
+  auto parsed = nlohmann::json::parse(json_contents, nullptr, false);
+  if (!parsed.is_object()) {
+    return false;
+  }
+  auto it = parsed.find("universe_domain");
+  if (it == parsed.end() || !it->is_string()) {
+    return false;
+  }
+  auto const& universe_domain = it->get_ref<std::string const&>();
+  return !universe_domain.empty() && universe_domain != kDefaultUniverseDomain;
+}
+
+bool FileHasCustomUniverseDomain(std::string const& path) {
+  std::ifstream creds_stream(path);
+  if (!creds_stream) {
+    return false;
+  }
+  std::string contents((std::istreambuf_iterator<char>(creds_stream)),
+                       std::istreambuf_iterator<char>());
+  return !contents.empty() && HasCustomUniverseDomain(contents);
+}
+
+}  // namespace
+
+using ::google::cloud::internal::GetEnv;
 using google::cloud::odbc_internal::SQLStates;
 using google::cloud::odbc_internal::StatusRecord;
 using google::cloud::odbc_internal::StatusRecordOr;
@@ -62,7 +97,16 @@ StatusRecordOr<std::shared_ptr<Credentials>> CreateServiceCredentials(
             credentials_file_path};
   }
 
-  return ::google::cloud::MakeServiceAccountCredentials(contents, options);
+  Options effective_options = options;
+  if (effective_options.has<
+          ::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>() &&
+      HasCustomUniverseDomain(contents)) {
+    effective_options
+        .unset<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>();
+  }
+
+  return ::google::cloud::MakeServiceAccountCredentials(contents,
+                                                        effective_options);
 }
 
 StatusRecordOr<std::shared_ptr<Credentials>> CreateUserCredentials(
@@ -105,7 +149,17 @@ CreateApplicationDefaultCredentials(Options const& options) {
   // C++ client library in google-cloud-cpp first checks
   // GOOGLE_APPLICATION_CREDENTIALS env var and use it if it's present. Then it
   // looks for a 'default' location of the file with credentials.
-  return ::google::cloud::MakeGoogleDefaultCredentials(options);
+  Options effective_options = options;
+  if (effective_options.has<
+          ::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>()) {
+    auto adc_path = GetEnv(kGoogleApplicationCredentialsEnvVar);
+    if (adc_path.has_value() && !adc_path->empty() &&
+        FileHasCustomUniverseDomain(*adc_path)) {
+      effective_options.unset<
+          ::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>();
+    }
+  }
+  return ::google::cloud::MakeGoogleDefaultCredentials(effective_options);
 }
 
 StatusRecordOr<std::shared_ptr<Credentials>> CreateExternalAuthCredentialsJSON(
@@ -224,9 +278,15 @@ StatusRecordOr<std::shared_ptr<Credentials>> CreateCredentials(
 }
 
 Options MakeTokenValidationOptions(Options options) {
-  auto const& universe_domain =
+  std::string universe_domain =
       options.get<::google::cloud::internal::UniverseDomainOption>();
-  if (universe_domain.empty() || universe_domain == "googleapis.com") {
+  if (universe_domain.empty()) {
+    auto env_universe_domain = GetEnv(kUniverseDomainEnvVar);
+    if (env_universe_domain.has_value()) {
+      universe_domain = *env_universe_domain;
+    }
+  }
+  if (universe_domain.empty() || universe_domain == kDefaultUniverseDomain) {
     options.set<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>(
         {});
   } else {

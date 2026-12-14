@@ -25,6 +25,7 @@
 #include "google/cloud/universe_domain_options.h"
 #include "absl/types/optional.h"
 #include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -42,6 +43,9 @@ namespace {
 
 constexpr char const* kSelfSignedJwtEnvVar =
     "GOOGLE_CLOUD_CPP_EXPERIMENTAL_DISABLE_SELF_SIGNED_JWT";
+constexpr char const* kUniverseDomainEnvVar = "GOOGLE_CLOUD_UNIVERSE_DOMAIN";
+constexpr char const* kGoogleApplicationCredentialsEnvVar =
+    "GOOGLE_APPLICATION_CREDENTIALS";
 
 class ScopedEnvVar {
  public:
@@ -68,9 +72,11 @@ class ScopedEnvVar {
 class ScopedTempFile {
  public:
   ScopedTempFile(std::string const& filename, std::string const& contents)
-      : path_(std::filesystem::temp_directory_path() / filename) {
+      : path_(std::filesystem::path(::testing::TempDir()) / filename) {
     std::ofstream out(path_);
     out << contents;
+    out.flush();
+    EXPECT_TRUE(out.good()) << "Failed to write temp file: " << path_;
   }
 
   ~ScopedTempFile() {
@@ -331,6 +337,7 @@ TEST(GetOAuth2Token, ConcurrentCallsAndGetEnvAreRaceFree) {
 }
 
 TEST(MakeTokenValidationOptions, DefaultUniverseDisablesSelfSignedJwt) {
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
   Options const api_options =
       Options{}.set<google::cloud::UserAgentProductsOption>({"test-agent"});
 
@@ -347,6 +354,7 @@ TEST(MakeTokenValidationOptions, DefaultUniverseDisablesSelfSignedJwt) {
 }
 
 TEST(MakeTokenValidationOptions, ExplicitDefaultUniverseDisablesSelfSignedJwt) {
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
   Options const googleapis_options = MakeTokenValidationOptions(
       Options{}.set<::google::cloud::internal::UniverseDomainOption>(
           "googleapis.com"));
@@ -379,8 +387,27 @@ TEST(MakeTokenValidationOptions, CustomUniversePreservesSelfSignedJwt) {
       "my-custom-universe.example");
 }
 
+TEST(MakeTokenValidationOptions, CustomUniverseEnvVarPreservesSelfSignedJwt) {
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar,
+                              "my-custom-universe.example");
+
+  Options const validation_options = MakeTokenValidationOptions(Options{});
+  EXPECT_FALSE(
+      validation_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+
+  // Explicit default UniverseDomainOption takes precedence over the env var.
+  Options const explicit_default = MakeTokenValidationOptions(
+      Options{}.set<::google::cloud::internal::UniverseDomainOption>(
+          "googleapis.com"));
+  EXPECT_TRUE(
+      explicit_default
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+}
+
 TEST(ValidationCredentials,
      DefaultUniverseSetsOptionWhileApiCredentialsUnchanged) {
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
   ScopedTempFile key_file("odbc_auth_test_default_universe_sa.json",
                           R"({"type":"service_account"})");
   ConnProps conn_props{};
@@ -440,6 +467,47 @@ TEST(ValidationCredentials, CustomUniverseDoesNotSetOption) {
   EXPECT_EQ(extracted_validation_options
                 .get<::google::cloud::internal::UniverseDomainOption>(),
             "my-custom-universe.example");
+}
+
+TEST(ValidationCredentials, ServiceAccountJsonCustomUniverseDoesNotSetOption) {
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
+  ScopedTempFile key_file(
+      "odbc_auth_test_sa_json_custom_universe.json",
+      R"({"type":"service_account","universe_domain":"my-custom-universe.example"})");
+  ConnProps conn_props{};
+  conn_props.auth_mechanism = OauthMechanism::kServiceAccount;
+  conn_props.credentials_file_path = key_file.path();
+
+  auto validation_credentials =
+      CreateCredentials(conn_props, MakeTokenValidationOptions(Options{}));
+  ASSERT_STATUS_RECORD_OK(validation_credentials);
+
+  Options const extracted_validation_options =
+      ExtractCredentialsOptions(*(*validation_credentials));
+  EXPECT_FALSE(
+      extracted_validation_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
+}
+
+TEST(ValidationCredentials,
+     AdcServiceAccountJsonCustomUniverseDoesNotSetOption) {
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
+  ScopedTempFile key_file(
+      "odbc_auth_test_adc_json_custom_universe.json",
+      R"({"type":"service_account","universe_domain":"my-custom-universe.example"})");
+  ScopedEnvVar adc_guard(kGoogleApplicationCredentialsEnvVar, key_file.path());
+  ConnProps conn_props{};
+  conn_props.auth_mechanism = OauthMechanism::kApplicationDefault;
+
+  auto validation_credentials =
+      CreateCredentials(conn_props, MakeTokenValidationOptions(Options{}));
+  ASSERT_STATUS_RECORD_OK(validation_credentials);
+
+  Options const extracted_validation_options =
+      ExtractCredentialsOptions(*(*validation_credentials));
+  EXPECT_FALSE(
+      extracted_validation_options
+          .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
 }
 
 TEST(ExternalAuthentication, InvalidPathFileDoesNotExist) {
