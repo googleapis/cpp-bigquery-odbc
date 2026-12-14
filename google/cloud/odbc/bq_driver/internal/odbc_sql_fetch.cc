@@ -34,9 +34,10 @@ StatusRecord WriteToApplicationBuffer(DSValue const& ds_val,
   SQLLEN* indicator_ptr = app_desc_rec.indicator_ptr;
   SQLLEN* octet_length_ptr = app_desc_rec.octet_length_ptr;
 
-  if (app_buffer != nullptr) {
-    app_buffer = reinterpret_cast<char*>(app_buffer) + bind_offset;
+  if (app_buffer == nullptr) {
+    return StatusRecord::Ok();
   }
+  app_buffer = reinterpret_cast<char*>(app_buffer) + bind_offset;
   if (indicator_ptr) {
     indicator_ptr = reinterpret_cast<SQLLEN*>(
         reinterpret_cast<char*>(indicator_ptr) + bind_offset_ind);
@@ -60,13 +61,6 @@ StatusRecord WriteToApplicationBuffer(DSValue const& ds_val,
   // for DSNullValues.
   if (indicator_ptr) {
     *indicator_ptr = ds_val.size();
-  }
-
-  if (app_buffer == nullptr) {
-    if (octet_length_ptr != nullptr && octet_length_ptr != indicator_ptr) {
-      *octet_length_ptr = static_cast<SQLLEN>(ds_val.size());
-    }
-    return StatusRecord::Ok();
   }
 
   DataBuffer data = {target_c_type, app_buffer, app_buffer_len,
@@ -128,8 +122,8 @@ StatusRecord WriteDSRow(DSRow const& ds_row, RowSchema const& schema,
       continue;
     }
     DescriptorRecord& col_desc = ard.GetDescriptorRecord(col_index + 1);
-    if (col_desc.data_ptr == nullptr && col_desc.indicator_ptr == nullptr &&
-        col_desc.octet_length_ptr == nullptr) {
+    // A null data pointer indicates an unbound column.
+    if (col_desc.data_ptr == nullptr) {
       continue;
     }
 

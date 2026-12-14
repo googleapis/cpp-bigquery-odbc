@@ -463,13 +463,13 @@ TEST(WriteRowset, SkipsAllNullArdRecordInMultiRowFetch) {
   EXPECT_EQ(col2_buf[1], 20);
 }
 
-TEST(WriteRowset, IndicatorOnlyArdRecordWithBindOffsetAndRowNum) {
+TEST(WriteRowset, SkipsUnboundArdRecordWithBindOffsetAndRowNum) {
   StatementHandle stmt_handle = CreateStatementHandle();
   DescriptorHandle& ard = stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
   DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
 
-  // Non-zero bind_offset (1 SQLLEN) and rowset_size = 2 -> row_num 0 writes at
-  // index 1, row_num 1 writes at index 2.
+  // Even with a non-zero bind offset and multiple rows, unbound column
+  // indicator and length buffers must remain unchanged.
   SQLLEN bind_offset = sizeof(SQLLEN);
   ard.GetHeaderRecord().bind_offset_ptr = &bind_offset;
   ard.GetHeaderRecord().bind_type = SQL_BIND_BY_COLUMN;
@@ -482,7 +482,7 @@ TEST(WriteRowset, IndicatorOnlyArdRecordWithBindOffsetAndRowNum) {
   std::vector<SQLLEN> int_ind(4, -999);
   std::vector<SQLLEN> int_octet(4, -999);
   DescriptorRecord int_rec;
-  int_rec.concise_type = SQL_C_SBIGINT;
+  int_rec.concise_type = SQL_C_CHAR;
   int_rec.data_ptr = nullptr;
   int_rec.indicator_ptr = int_ind.data();
   int_rec.octet_length_ptr = int_octet.data();
@@ -491,7 +491,7 @@ TEST(WriteRowset, IndicatorOnlyArdRecordWithBindOffsetAndRowNum) {
   std::vector<SQLLEN> str_ind(4, -999);
   std::vector<SQLLEN> str_octet(4, -999);
   DescriptorRecord str_rec;
-  str_rec.concise_type = SQL_C_CHAR;
+  str_rec.concise_type = SQL_C_WCHAR;
   str_rec.data_ptr = nullptr;
   str_rec.indicator_ptr = str_ind.data();
   str_rec.octet_length_ptr = str_octet.data();
@@ -505,7 +505,7 @@ TEST(WriteRowset, IndicatorOnlyArdRecordWithBindOffsetAndRowNum) {
   DSValue int_val;
   DSValue str_val;
   ArithmeticToDSValue<SQLBIGINT>(12345, int_val);
-  StringToDSValue("hello", str_val);
+  StringToDSValue("\xE4\xBD\xA0\xE5\xA5\xBD", str_val);
   // Batch 1: row 0 is NULL, row 1 (row_num >= 1) is non-NULL.
   stmt_handle.GetResultSet().rows.emplace_back(DSRow{kNullValue, kNullValue});
   stmt_handle.GetResultSet().rows.emplace_back(DSRow{int_val, str_val});
@@ -513,27 +513,25 @@ TEST(WriteRowset, IndicatorOnlyArdRecordWithBindOffsetAndRowNum) {
   stmt_handle.GetResultSet().rows.emplace_back(DSRow{int_val, str_val});
   stmt_handle.GetResultSet().rows.emplace_back(DSRow{kNullValue, kNullValue});
 
+  std::vector<SQLLEN> const expected(4, -999);
+
   stmt_handle.GetResultSet().cursor++;
   StatusRecord status = WriteRowset(stmt_handle, kRowArraySize, ard, ird);
   EXPECT_TRUE(status.ok());
   EXPECT_EQ(rows_processed, 2);
-  EXPECT_EQ(int_ind[1], SQL_NULL_DATA);
-  EXPECT_EQ(str_ind[1], SQL_NULL_DATA);
-  EXPECT_EQ(int_ind[2], static_cast<SQLLEN>(sizeof(SQLBIGINT)));
-  EXPECT_EQ(int_octet[2], static_cast<SQLLEN>(sizeof(SQLBIGINT)));
-  EXPECT_EQ(str_ind[2], 5);
-  EXPECT_EQ(str_octet[2], 5);
+  EXPECT_EQ(int_ind, expected);
+  EXPECT_EQ(int_octet, expected);
+  EXPECT_EQ(str_ind, expected);
+  EXPECT_EQ(str_octet, expected);
 
   stmt_handle.GetResultSet().cursor++;
   status = WriteRowset(stmt_handle, kRowArraySize, ard, ird);
   EXPECT_TRUE(status.ok());
   EXPECT_EQ(rows_processed, 2);
-  EXPECT_EQ(int_ind[1], static_cast<SQLLEN>(sizeof(SQLBIGINT)));
-  EXPECT_EQ(int_octet[1], static_cast<SQLLEN>(sizeof(SQLBIGINT)));
-  EXPECT_EQ(str_ind[1], 5);
-  EXPECT_EQ(str_octet[1], 5);
-  EXPECT_EQ(int_ind[2], SQL_NULL_DATA);
-  EXPECT_EQ(str_ind[2], SQL_NULL_DATA);
+  EXPECT_EQ(int_ind, expected);
+  EXPECT_EQ(int_octet, expected);
+  EXPECT_EQ(str_ind, expected);
+  EXPECT_EQ(str_octet, expected);
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal
