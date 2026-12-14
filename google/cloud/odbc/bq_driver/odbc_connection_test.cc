@@ -21,6 +21,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_env_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_commons.h"
 #include "google/cloud/odbc/bq_driver/odbc_environment.h"
@@ -767,6 +768,10 @@ std::vector<uint8_t> MakeWireWideBuffer(std::wstring const& wstr,
 class ScopedWireEncoding {
  public:
   explicit ScopedWireEncoding(std::string const& enc) {
+    // Ensure one-time driver config loading from $GOOGLEBIGQUERYODBCINI
+    // (which may contain `WcharEncoding=`) runs before overriding the wire
+    // encoding.
+    google::cloud::odbc_bq_driver_internal::TraceOptions::InitializeLogging();
     google::cloud::odbc_bq_driver_internal::SetWcharEncodingFromConfig(enc);
   }
   ~ScopedWireEncoding() {
