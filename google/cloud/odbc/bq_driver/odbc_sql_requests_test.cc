@@ -22,6 +22,7 @@
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <future>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -862,9 +863,20 @@ TEST(SQLMoreResultsInternal, AsyncSuccess) {
   std::future<StatusRecord> future = promise.get_future();
   stmt_handle.SetFutureMoreResultsQuery(std::move(future));
 
-  SQLRETURN status = SQLMoreResultsInternal(&stmt_handle);
+  // Unfulfilled future must report SQL_STILL_EXECUTING across repeated polls
+  // without moving/invalidating the stored future.
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLMoreResultsInternal(&stmt_handle));
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLMoreResultsInternal(&stmt_handle));
+  ASSERT_TRUE(stmt_handle.GetPossibleFutureMoreResults().has_value());
+  EXPECT_TRUE(stmt_handle.GetPossibleFutureMoreResults()->valid());
 
-  EXPECT_EQ(SQL_SUCCESS, status);
+  promise.set_value(StatusRecord::Ok());
+  EXPECT_EQ(SQL_SUCCESS, SQLMoreResultsInternal(&stmt_handle));
+  EXPECT_FALSE(stmt_handle.GetPossibleFutureMoreResults().has_value());
+
+  // Subsequent call with no remaining job data must return SQL_NO_DATA rather
+  // than looping on SQL_SUCCESS.
+  EXPECT_EQ(SQL_NO_DATA, SQLMoreResultsInternal(&stmt_handle));
 }
 
 TEST(SQLMoreResultsInternal, NoMoreJobData) {
@@ -1262,4 +1274,229 @@ TEST(SQLPutDataInternal, ParamDataAndRebindClearNullState) {
   EXPECT_FALSE(apd.GetDescriptorRecord(1).is_data_null);
 }
 
+TEST(SQLPrepareInternal, AsyncMultiPollLifecycleAndCompletion) {
+  StatementHandle handle =
+      CreateStmtHandleWithState(StmtStates::kStatementAsyncPrepare);
+  handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+  std::promise<StatusRecord> promise;
+  handle.SetFuturePrepareQuery(promise.get_future());
+
+  std::string query_str = "SELECT 1";
+  auto* query = ToSqlChar(query_str.c_str());
+  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLPrepareInternal(&handle, query, len));
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLPrepareInternal(&handle, query, len));
+  ASSERT_TRUE(handle.GetPossibleFuturePrepareQuery().has_value());
+  EXPECT_TRUE(handle.GetPossibleFuturePrepareQuery()->valid());
+
+  promise.set_value(StatusRecord::Ok());
+  EXPECT_EQ(SQL_SUCCESS, SQLPrepareInternal(&handle, query, len));
+  EXPECT_FALSE(handle.GetPossibleFuturePrepareQuery().has_value());
+  EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementPrepared);
+  EXPECT_TRUE(handle.StatementPrepared());
+}
+
+TEST(SQLPrepareInternal, AsyncErrorPropagationAndStateReset) {
+  StatementHandle handle =
+      CreateStmtHandleWithState(StmtStates::kStatementAsyncPrepare);
+  handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+  std::promise<StatusRecord> promise;
+  handle.SetFuturePrepareQuery(promise.get_future());
+  promise.set_value(StatusRecord{SQLStates::k_42000(), "Syntax error"});
+
+  std::string query_str = "SELECT 1";
+  auto* query = ToSqlChar(query_str.c_str());
+  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+
+  EXPECT_EQ(SQL_ERROR, SQLPrepareInternal(&handle, query, len));
+  EXPECT_FALSE(handle.GetPossibleFuturePrepareQuery().has_value());
+  EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+  EXPECT_FALSE(handle.StatementPrepared());
+  ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+  EXPECT_EQ(SQLStates::k_42000(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
+TEST(SQLPrepareInternal, AsyncCancelWaitsForWorkerBeforeReturningHY008) {
+  StatementHandle handle =
+      CreateStmtHandleWithState(StmtStates::kStatementAsyncPrepare);
+  handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+  std::promise<StatusRecord> promise;
+  handle.SetFuturePrepareQuery(promise.get_future());
+  handle.EnableCancellation();
+
+  std::string query_str = "SELECT 1";
+  auto* query = ToSqlChar(query_str.c_str());
+  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+
+  // While the worker is still running, report SQL_STILL_EXECUTING.
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLPrepareInternal(&handle, query, len));
+  EXPECT_TRUE(handle.IsOperationCanceled());
+  EXPECT_TRUE(handle.GetPossibleFuturePrepareQuery().has_value());
+
+  promise.set_value(StatusRecord::Ok());
+  EXPECT_EQ(SQL_ERROR, SQLPrepareInternal(&handle, query, len));
+  EXPECT_FALSE(handle.IsOperationCanceled());
+  EXPECT_FALSE(handle.GetPossibleFuturePrepareQuery().has_value());
+  EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+  ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+  EXPECT_EQ(SQLStates::k_HY008(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
+TEST(SQLExecuteInternal, AsyncMultiPollDispatchesByStoredFuture) {
+  // Simulate the worker transitioning stmt_state_ away from
+  // kStatementAsyncExecute while the future is still owned by StatementHandle.
+  StatementHandle handle =
+      CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+  handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+  std::promise<StatusRecord> promise;
+  handle.SetFutureExecuteQuery(promise.get_future());
+
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLExecuteInternal(&handle));
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLExecuteInternal(&handle));
+  ASSERT_TRUE(handle.GetPossibleFutureExecuteQuery().has_value());
+  EXPECT_TRUE(handle.GetPossibleFutureExecuteQuery()->valid());
+
+  handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
+  promise.set_value(StatusRecord::Ok());
+  EXPECT_EQ(SQL_SUCCESS, SQLExecuteInternal(&handle));
+  EXPECT_FALSE(handle.GetPossibleFutureExecuteQuery().has_value());
+  EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementExecutedWithRs);
+}
+
+TEST(SQLExecuteInternal, AsyncErrorPropagationAndCancelLifecycle) {
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureExecuteQuery(promise.get_future());
+    promise.set_value(StatusRecord{SQLStates::k_42000(), "Execution failed"});
+
+    EXPECT_EQ(SQL_ERROR, SQLExecuteInternal(&handle));
+    EXPECT_FALSE(handle.GetPossibleFutureExecuteQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementPrepared);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_42000(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementAsyncExecute);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureExecuteQuery(promise.get_future());
+    handle.EnableCancellation();
+
+    EXPECT_EQ(SQL_STILL_EXECUTING, SQLExecuteInternal(&handle));
+    EXPECT_TRUE(handle.IsOperationCanceled());
+    EXPECT_TRUE(handle.GetPossibleFutureExecuteQuery().has_value());
+
+    promise.set_value(StatusRecord::Ok());
+    EXPECT_EQ(SQL_ERROR, SQLExecuteInternal(&handle));
+    EXPECT_FALSE(handle.IsOperationCanceled());
+    EXPECT_FALSE(handle.GetPossibleFutureExecuteQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementPrepared);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_HY008(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+}
+
+TEST(SQLExecDirectInternal, AsyncMultiPollDoesNotRewriteQueryOrDropError) {
+  StatementHandle handle =
+      CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+  handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+  std::string initial_query = "SELECT 1";
+  handle.SetQueryString(initial_query);
+
+  std::promise<StatusRecord> promise;
+  handle.SetFutureExecDirectQuery(promise.get_future());
+
+  std::string poll_query = "SELECT 2";
+  auto* query = ToSqlChar(poll_query.c_str());
+  SQLINTEGER len = static_cast<SQLINTEGER>(poll_query.length());
+
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLExecDirectInternal(&handle, query, len));
+  EXPECT_EQ(initial_query, handle.GetQueryString());
+
+  // Even if the worker transitions stmt_state_ to kStatementExecutedWithRs,
+  // polling must collect the stored future rather than failing with 24000.
+  handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLExecDirectInternal(&handle, query, len));
+
+  promise.set_value(StatusRecord{SQLStates::k_42000(), "ExecDirect failed"});
+  EXPECT_EQ(SQL_ERROR, SQLExecDirectInternal(&handle, query, len));
+  EXPECT_FALSE(handle.GetPossibleFutureExecDirectQuery().has_value());
+  EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+  ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+  EXPECT_EQ(SQLStates::k_42000(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
+TEST(SQLExecDirectInternal, AsyncCancelWaitsForWorkerBeforeReturningHY008) {
+  StatementHandle handle =
+      CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+  handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+  std::promise<StatusRecord> promise;
+  handle.SetFutureExecDirectQuery(promise.get_future());
+  handle.EnableCancellation();
+
+  std::string query_str = "SELECT 1";
+  auto* query = ToSqlChar(query_str.c_str());
+  SQLINTEGER len = static_cast<SQLINTEGER>(query_str.length());
+
+  EXPECT_EQ(SQL_STILL_EXECUTING, SQLExecDirectInternal(&handle, query, len));
+  EXPECT_TRUE(handle.IsOperationCanceled());
+  EXPECT_TRUE(handle.GetPossibleFutureExecDirectQuery().has_value());
+
+  promise.set_value(StatusRecord::Ok());
+  EXPECT_EQ(SQL_ERROR, SQLExecDirectInternal(&handle, query, len));
+  EXPECT_FALSE(handle.IsOperationCanceled());
+  EXPECT_FALSE(handle.GetPossibleFutureExecDirectQuery().has_value());
+  EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+  ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+  EXPECT_EQ(SQLStates::k_HY008(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
+TEST(SQLMoreResultsInternal, AsyncErrorAndCancelWaitsForWorker) {
+  {
+    StatementHandle handle = CreateStatementHandle();
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureMoreResultsQuery(promise.get_future());
+    promise.set_value(StatusRecord{SQLStates::k_HY000(), "Fetch failed"});
+
+    EXPECT_EQ(SQL_ERROR, SQLMoreResultsInternal(&handle));
+    EXPECT_FALSE(handle.GetPossibleFutureMoreResults().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_HY000(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureMoreResultsQuery(promise.get_future());
+    handle.EnableCancellation();
+
+    EXPECT_EQ(SQL_STILL_EXECUTING, SQLMoreResultsInternal(&handle));
+    EXPECT_TRUE(handle.IsOperationCanceled());
+    EXPECT_TRUE(handle.GetPossibleFutureMoreResults().has_value());
+
+    promise.set_value(StatusRecord::Ok());
+    EXPECT_EQ(SQL_ERROR, SQLMoreResultsInternal(&handle));
+    EXPECT_FALSE(handle.IsOperationCanceled());
+    EXPECT_FALSE(handle.GetPossibleFutureMoreResults().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_HY008(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+}
 }  // namespace google::cloud::odbc_bq_driver

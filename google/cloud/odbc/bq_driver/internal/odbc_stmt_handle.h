@@ -23,8 +23,10 @@
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/bigquery/v2/minimal/internal/common_v2_resources.h"
+#include <future>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
@@ -242,20 +244,20 @@ class StatementHandle : public Handle {
 
   std::mutex& GetMutex() const { return statement_handle_mutex_; }
 
-  std::optional<std::future<StatusRecord>> GetPossibleFuturePrepareQuery() {
-    return std::move(future_prepare_query_);
+  std::optional<std::future<StatusRecord>>& GetPossibleFuturePrepareQuery() {
+    return future_prepare_query_;
   }
 
-  std::optional<std::future<StatusRecord>> GetPossibleFutureExecuteQuery() {
-    return std::move(future_execute_query_);
+  std::optional<std::future<StatusRecord>>& GetPossibleFutureExecuteQuery() {
+    return future_execute_query_;
   }
 
-  std::optional<std::future<StatusRecord>> GetPossibleFutureExecDirectQuery() {
-    return std::move(future_exec_direct_query_);
+  std::optional<std::future<StatusRecord>>& GetPossibleFutureExecDirectQuery() {
+    return future_exec_direct_query_;
   }
 
-  std::optional<std::future<StatusRecord>> GetPossibleFutureMoreResults() {
-    return std::move(future_more_results_query_);
+  std::optional<std::future<StatusRecord>>& GetPossibleFutureMoreResults() {
+    return future_more_results_query_;
   }
 
   void SetFuturePrepareQuery(std::future<StatusRecord> fut_prepare_query) {
@@ -368,6 +370,13 @@ class StatementHandle : public Handle {
   odbc_internal::StatusRecord PopulateResultSet(
       google::cloud::bigquery_v2_minimal_internal::TableSchema const& schema);
   bool operation_canceled_{false};
+  // vector of pair of jobs Ids and respective statement types.
+  std::vector<std::pair<std::string, std::string>> job_data_;
+  bool is_statement_prepared_ = false;
+  PagingInfo paging_info_;
+  // Keep async futures as the last data members so ~StatementHandle() destroys
+  // them first, joining any running std::async worker before other members
+  // (job_data_, paging_info_, descriptors_, conn_handle_, etc.) are destroyed.
   // Needed for cancellation and re-execution of asynchronous prepare requests.
   std::optional<std::future<StatusRecord>> future_prepare_query_;
   // Needed for cancellation and re-execution of asynchronous execute requests.
@@ -379,10 +388,6 @@ class StatementHandle : public Handle {
   // Needed for cancellation and re-execution of asynchronous more results
   // requests.
   std::optional<std::future<StatusRecord>> future_more_results_query_;
-  // vector of pair of jobs Ids and respective statement types.
-  std::vector<std::pair<std::string, std::string>> job_data_;
-  bool is_statement_prepared_ = false;
-  PagingInfo paging_info_;
 };
 
 }  // namespace google::cloud::odbc_bq_driver_internal

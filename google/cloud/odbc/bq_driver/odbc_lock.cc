@@ -32,14 +32,13 @@ using google::cloud::odbc_internal::StatusRecord;
 
 SQLRETURN AcquireHandleMutex(SQLHANDLE handle, SQLSMALLINT handle_type,
                              bool is_global) {
-  if (!handle) {
-    LOG(ERROR) << "AcquireHandleMutex::NULL SQL Handle";
-    return SQL_NULL_HANDLE;
-  }
-
   if (is_global) {
     g_driver_mutex.lock();
     return SQL_SUCCESS;
+  }
+  if (!handle) {
+    LOG(ERROR) << "AcquireHandleMutex::NULL SQL Handle";
+    return SQL_NULL_HANDLE;
   }
   switch (handle_type) {
     case SQL_HANDLE_ENV: {
@@ -88,14 +87,13 @@ SQLRETURN AcquireHandleMutex(SQLHANDLE handle, SQLSMALLINT handle_type,
 
 SQLRETURN ReleaseHandleMutex(SQLHANDLE handle, SQLSMALLINT handle_type,
                              bool is_global) {
-  if (!handle) {
-    LOG(ERROR) << "ReleaseHandleMutex::NULL SQL Handle";
-    return SQL_NULL_HANDLE;
-  }
-
   if (is_global) {
     g_driver_mutex.unlock();
     return SQL_SUCCESS;
+  }
+  if (!handle) {
+    LOG(ERROR) << "ReleaseHandleMutex::NULL SQL Handle";
+    return SQL_NULL_HANDLE;
   }
   switch (handle_type) {
     case SQL_HANDLE_ENV: {
@@ -126,18 +124,26 @@ SQLRETURN ReleaseHandleMutex(SQLHANDLE handle, SQLSMALLINT handle_type,
 
 SQLRETURN GetParentHandles(SQLHANDLE& handle, SQLSMALLINT& handle_type,
                            bool& is_global) {
+  is_global = false;
+
+  if (handle_type == SQL_HANDLE_ENV) {
+    if (handle) {
+      auto* env_handle_ptr = reinterpret_cast<EnvironmentHandle*>(handle);
+      if (env_handle_ptr->kType != HandleType::kEnvHandle) {
+        LOG(ERROR) << "GetParentHandles::Invalid Environment Handle Acquire";
+        return SQL_INVALID_HANDLE;
+      }
+    }
+    is_global = true;
+    return SQL_SUCCESS;
+  }
+
   if (!handle) {
     LOG(ERROR) << "GetParentHandles::NULL SQL Handle";
     return SQL_NULL_HANDLE;
   }
 
-  is_global = false;
-
   switch (handle_type) {
-    case SQL_HANDLE_ENV:
-      is_global = true;
-      return SQL_SUCCESS;
-
     case SQL_HANDLE_DBC: {
       auto* conn_handle_ptr = reinterpret_cast<ConnectionHandle*>(handle);
       if (!conn_handle_ptr ||
@@ -235,29 +241,36 @@ void HandleLockError(SQLSMALLINT handleType, SQLHANDLE inputHandle,
   if (!inputHandle) return;
 
   switch (handleType) {
+    case SQL_HANDLE_ENV: {
+      auto* env_handle = reinterpret_cast<EnvironmentHandle*>(inputHandle);
+      if (env_handle->kType == HandleType::kEnvHandle) {
+        env_handle->GetDiagnostics().AddStatusRecord(record);
+      }
+      break;
+    }
     case SQL_HANDLE_DBC: {
       auto* dbc_handle = reinterpret_cast<ConnectionHandle*>(inputHandle);
-      if (dbc_handle) {
+      if (dbc_handle->kType == HandleType::kConnHandle) {
         dbc_handle->GetDiagnostics().AddStatusRecord(record);
       }
       break;
     }
     case SQL_HANDLE_STMT: {
       auto* stmt_handle = reinterpret_cast<StatementHandle*>(inputHandle);
-      if (stmt_handle) {
+      if (stmt_handle->kType == HandleType::kStmtHandle) {
         stmt_handle->GetDiagnostics().AddStatusRecord(record);
       }
       break;
     }
     case SQL_HANDLE_DESC: {
       auto* desc_handle = reinterpret_cast<DescriptorHandle*>(inputHandle);
-      if (desc_handle) {
+      if (desc_handle->kType == HandleType::kDescHandle) {
         desc_handle->GetDiagnostics().AddStatusRecord(record);
       }
       break;
     }
     default:
-      // For SQL_HANDLE_ENV or invalid handle, nothing to attach.
+      // For invalid handle type, nothing to attach.
       break;
   }
 }

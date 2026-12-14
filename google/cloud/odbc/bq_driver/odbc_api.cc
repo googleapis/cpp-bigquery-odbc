@@ -192,7 +192,7 @@ SQLRETURN SQL_API SQLAllocHandle(SQLSMALLINT handleType, SQLHANDLE inputHandle,
       // Call to Acquire mutex for connection handle in odbc_lock.h.
       HandleLock lock(inputHandle, SQL_HANDLE_ENV);
       if (!lock.isLocked()) {
-        HandleLockError(SQL_HANDLE_DBC, inputHandle, "SQLAllocHandle");
+        HandleLockError(SQL_HANDLE_ENV, inputHandle, "SQLAllocHandle");
         return SQL_ERROR;
       }
       rc = google::cloud::odbc_bq_driver::SQLAllocConnHandle(inputHandle,
@@ -204,7 +204,7 @@ SQLRETURN SQL_API SQLAllocHandle(SQLSMALLINT handleType, SQLHANDLE inputHandle,
       // Call to Acquire mutex for connection handle in odbc_lock.h.
       HandleLock lock(inputHandle, SQL_HANDLE_DBC);
       if (!lock.isLocked()) {
-        HandleLockError(SQL_HANDLE_STMT, inputHandle, "SQLAllocHandle");
+        HandleLockError(SQL_HANDLE_DBC, inputHandle, "SQLAllocHandle");
         return SQL_ERROR;
       }
       rc = google::cloud::odbc_bq_driver::SQLAllocStmtHandle(inputHandle,
@@ -217,7 +217,7 @@ SQLRETURN SQL_API SQLAllocHandle(SQLSMALLINT handleType, SQLHANDLE inputHandle,
       // Call to Acquire mutex for descriptor handle in odbc_lock.h.
       HandleLock lock(inputHandle, SQL_HANDLE_DBC);
       if (!lock.isLocked()) {
-        HandleLockError(SQL_HANDLE_DESC, inputHandle, "SQLAllocHandle");
+        HandleLockError(SQL_HANDLE_DBC, inputHandle, "SQLAllocHandle");
         return SQL_ERROR;
       }
       rc = google::cloud::odbc_bq_driver::SQLAllocDescHandle(inputHandle,

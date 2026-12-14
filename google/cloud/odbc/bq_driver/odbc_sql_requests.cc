@@ -74,30 +74,35 @@ SQLRETURN HandleAsyncPrepare(StatementHandle& handle_ref) {
     // Nothing to do.
     return SQL_SUCCESS;
   }
+  auto& future_query = handle_ref.GetPossibleFuturePrepareQuery();
   if (!handle_ref.IsOperationCanceled()) {
-    std::optional<std::future<StatusRecord>> future_query =
-        handle_ref.GetPossibleFuturePrepareQuery();
-    if (future_query.has_value()) {
+    if (future_query.has_value() && future_query->valid()) {
       std::future_status fut_status =
-          future_query.value().wait_for(std::chrono::seconds(0));
+          future_query->wait_for(std::chrono::seconds(0));
       if (fut_status == std::future_status::ready) {
-        // Will block till prepare future is executed.
-        auto status = future_query.value().get();
-        if (!status.ok()) {
-          // Reset the state to not prepared so it can be executed again.
-          handle_ref.SetStmtState(StmtStates::kStatementNotPrepared);
-        }
+        auto status = future_query->get();
         // Once the prepare future is executed, reset it regardless of status so
         // we don't try to run it again.
         handle_ref.SetNullFuturePrepareQuery();
+        if (status.ok()) {
+          handle_ref.SetStmtState(StmtStates::kStatementPrepared);
+          // The states set through `SetStmtState` can be updated.
+          // SetStatementPrepared() persists the info that the stmt was
+          // prepared.
+          handle_ref.SetStatementPrepared();
+        } else {
+          // Reset the state to not prepared so it can be executed again.
+          handle_ref.SetStmtState(StmtStates::kStatementNotPrepared);
+        }
         return LogAndReturnCode(handle_ref, status);
       }
       // return that we are still executing
       return SQL_STILL_EXECUTING;
     }
-    // If for any reason we don't have the future and we have async
+    // If for any reason we don't have a valid future and we have async
     // execution enabled then this is an error. We also reset the statement
     // prepare state.
+    handle_ref.SetNullFuturePrepareQuery();
     handle_ref.SetStmtState(StmtStates::kStatementNotPrepared);
     auto status_record =
         StatusRecord{SQLStates::k_HY000(),
@@ -106,7 +111,15 @@ SQLRETURN HandleAsyncPrepare(StatementHandle& handle_ref) {
     return LogAndReturnCode(handle_ref, status_record);
   }
   // User has requested cancellation of an ongoing prepare operation.
-  // We return the Cancelled error state for this request.
+  // Keep reporting SQL_STILL_EXECUTING until the worker finishes so we do not
+  // mutate statement state or allow teardown while the worker is active.
+  if (future_query.has_value() && future_query->valid()) {
+    if (future_query->wait_for(std::chrono::seconds(0)) !=
+        std::future_status::ready) {
+      return SQL_STILL_EXECUTING;
+    }
+  }
+  handle_ref.SetNullFuturePrepareQuery();
   // We disable cancellation and reset the statement prepare state so
   // subsequent prepare requests can be processed.
   handle_ref.DisableCancellation();
@@ -123,11 +136,12 @@ SQLRETURN HandleAsyncPrepare(StatementHandle& handle_ref) {
 // SQLExecDirect
 SQLRETURN HandleAsyncExecDirect(StatementHandle& stmt_handle,
                                 SQLULEN async_enable) {
-  // If for any reason we don't have the future here, but the caller had it,
-  // this is an error. We reset the statement state to be
-  // `kStatementNotPrepared`, so subsequent execute operations can be processed
-  // again.
-  if (!stmt_handle.GetPossibleFutureExecDirectQuery().has_value()) {
+  auto& future_query = stmt_handle.GetPossibleFutureExecDirectQuery();
+  // If for any reason we don't have a valid future here, reset the statement
+  // state to `kStatementNotPrepared` so subsequent execute operations can be
+  // processed again.
+  if (!future_query.has_value() || !future_query->valid()) {
+    stmt_handle.SetNullFutureExecDirectQuery();
     stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
     auto status_record =
         StatusRecord{SQLStates::k_HY000(),
@@ -135,28 +149,26 @@ SQLRETURN HandleAsyncExecDirect(StatementHandle& stmt_handle,
     LOG(ERROR) << "HandleAsyncExecDirect::" << status_record.message;
     return LogAndReturnCode(stmt_handle, status_record);
   }
-  // If future was already processed...
-  if (!stmt_handle.GetPossibleFutureExecDirectQuery().value().valid()) {
-    return SQL_SUCCESS;
-  }
   StatusRecord execute_status;
   if (async_enable == SQL_ASYNC_ENABLE_ON) {
     std::future_status fut_status =
-        stmt_handle.GetPossibleFutureExecDirectQuery().value().wait_for(
-            std::chrono::seconds(0));
+        future_query->wait_for(std::chrono::seconds(0));
     if (fut_status != std::future_status::ready) {
       // return that we are still executing
       return SQL_STILL_EXECUTING;
     }
-    // Will block till ExecDirect future is executed.
-    execute_status =
-        stmt_handle.GetPossibleFutureExecDirectQuery().value().get();
+    // Future is ready; retrieve the execution result.
+    execute_status = future_query->get();
   } else {
     // SQL_ASYNC_ENABLE_OFF here implies that it was set after ExecDirect was
     // called with SQL_ASYNC_ENABLE_ON the first time.
     // We have to wait synchronously for the future to finish..
-    execute_status =
-        stmt_handle.GetPossibleFutureExecDirectQuery().value().get();
+    execute_status = future_query->get();
+  }
+  stmt_handle.SetNullFutureExecDirectQuery();
+  if (execute_status.sql_state == SQLStates::k_SQL_NEED_DATA()) {
+    stmt_handle.SetStmtState(StmtStates::kNeedsParams);
+    return SQL_NEED_DATA;
   }
   if (!execute_status.ok()) {
     // Reset the state to not prepared so it can be executed again.
@@ -171,38 +183,42 @@ SQLRETURN HandleAsyncExecDirect(StatementHandle& stmt_handle,
 //    b) Return the result from future.
 // 2) If the operation was canceled then return the cancel state.
 SQLRETURN HandleAsyncExecute(StatementHandle& handle_ref) {
+  auto& future_query = handle_ref.GetPossibleFutureExecuteQuery();
   // Just a precautionary validation so we don't rely on the callers
   // good behavior.
-  if (handle_ref.GetStmtState() != StmtStates::kStatementAsyncExecute) {
+  if (!future_query.has_value() &&
+      handle_ref.GetStmtState() != StmtStates::kStatementAsyncExecute) {
     // Nothing to do.
     return SQL_SUCCESS;
   }
   if (!handle_ref.IsOperationCanceled()) {
-    std::optional<std::future<StatusRecord>> future_query =
-        handle_ref.GetPossibleFutureExecuteQuery();
-    if (future_query.has_value()) {
+    if (future_query.has_value() && future_query->valid()) {
       std::future_status fut_status =
-          future_query.value().wait_for(std::chrono::seconds(0));
+          future_query->wait_for(std::chrono::seconds(0));
       if (fut_status == std::future_status::ready) {
-        // Will block till prepare future is executed.
-        auto status = future_query.value().get();
+        auto status = future_query->get();
+        // Once the execute future is executed, reset it regardless of status so
+        // we don't try to execute it again.
+        handle_ref.SetNullFutureExecuteQuery();
+        if (status.sql_state == SQLStates::k_SQL_NEED_DATA()) {
+          handle_ref.SetStmtState(StmtStates::kNeedsParams);
+          return SQL_NEED_DATA;
+        }
         if (!status.ok()) {
           // Reset the state to prepared so it can be executed again in future
           // requests synchronously or asynchronously.
           handle_ref.SetStmtState(StmtStates::kStatementPrepared);
         }
-        // Once the execute future is executed, reset it regardless of status so
-        // we don't try to execute it again.
-        handle_ref.SetNullFutureExecuteQuery();
         return LogAndReturnCode(handle_ref, status);
       }
       // return that we are still executing
       return SQL_STILL_EXECUTING;
     }
-    // If for any reason we don't have the future and we have async
+    // If for any reason we don't have a valid future and we have async
     // execution enabled then this is an error. We also reset the statement
     // execute state to be prepared so subsequent execute operations
     // can be processed again.
+    handle_ref.SetNullFutureExecuteQuery();
     handle_ref.SetStmtState(StmtStates::kStatementPrepared);
     auto status_record =
         StatusRecord{SQLStates::k_HY000(),
@@ -211,7 +227,15 @@ SQLRETURN HandleAsyncExecute(StatementHandle& handle_ref) {
     return LogAndReturnCode(handle_ref, status_record);
   }
   // User has requested cancellation of an ongoing execute operation.
-  // We return the Cancelled error state for this request.
+  // Keep reporting SQL_STILL_EXECUTING until the worker finishes so we do not
+  // mutate statement state or allow teardown while the worker is active.
+  if (future_query.has_value() && future_query->valid()) {
+    if (future_query->wait_for(std::chrono::seconds(0)) !=
+        std::future_status::ready) {
+      return SQL_STILL_EXECUTING;
+    }
+  }
+  handle_ref.SetNullFutureExecuteQuery();
   // We disable cancellation and reset the statement execute state so
   // subsequent execute requests can be processed.
   handle_ref.DisableCancellation();
@@ -486,9 +510,11 @@ StatusRecord ActuallyProcessExecDirect(StatementHandle& stmt_handle) {
 
 SQLRETURN HandleAsyncGetResults(StatementHandle& stmt_handle,
                                 SQLULEN async_enable) {
-  // If for any reason we don't have the future here, reset the statement state
-  // so subsequent fetch operations can proceed.
-  if (!stmt_handle.GetPossibleFutureMoreResults().has_value()) {
+  auto& future_query = stmt_handle.GetPossibleFutureMoreResults();
+  // If for any reason we don't have a valid future here, reset the statement
+  // state so subsequent fetch operations can proceed.
+  if (!future_query.has_value() || !future_query->valid()) {
+    stmt_handle.SetNullFutureMoreResultsQuery();
     stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
     auto status_record =
         StatusRecord{SQLStates::k_HY000(),
@@ -496,40 +522,30 @@ SQLRETURN HandleAsyncGetResults(StatementHandle& stmt_handle,
     LOG(ERROR) << "HandleAsyncGetResults:: " << status_record.message;
     return LogAndReturnCode(stmt_handle, status_record);
   }
-  // If future was already processed...
-  if (!stmt_handle.GetPossibleFutureMoreResults().value().valid()) {
-    return SQL_SUCCESS;
-  }
   StatusRecord execute_status;
   if (async_enable == SQL_ASYNC_ENABLE_ON) {
     std::future_status fut_status =
-        stmt_handle.GetPossibleFutureMoreResults().value().wait_for(
-            std::chrono::seconds(0));
+        future_query->wait_for(std::chrono::seconds(0));
     if (fut_status != std::future_status::ready) {
       // return that we are still executing
-      StatusRecord status_record{
-          SQLStates::k_HY010(),
-          "Function sequence error - statement is still executing"};
-      LOG(ERROR) << "HandleAsyncGetResults:: " << status_record.message;
-      stmt_handle.GetDiagnostics().AddStatusRecord(status_record);
       return SQL_STILL_EXECUTING;
     }
-    // Will block till MoreResults future is executed.
-    execute_status = stmt_handle.GetPossibleFutureMoreResults().value().get();
+    // Future is ready; retrieve the execution result.
+    execute_status = future_query->get();
   } else {
     // SQL_ASYNC_ENABLE_OFF here implies that it was set after MoreResults was
     // called with SQL_ASYNC_ENABLE_ON the first time.
     // We have to wait synchronously for the future to finish..
-    execute_status = stmt_handle.GetPossibleFutureMoreResults().value().get();
+    execute_status = future_query->get();
   }
 
+  stmt_handle.SetNullFutureMoreResultsQuery();  // Clean up after execution
   if (!execute_status.ok()) {
     // Reset the state to not prepared so it can be executed again.
     LOG(ERROR) << "HandleAsyncGetResults::GetPossibleFutureMoreResults:: "
                << execute_status.message;
     stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
   }
-  stmt_handle.SetNullFutureMoreResultsQuery();  // Clean up after execution
   return LogAndReturnCode(stmt_handle, execute_status);
 }
 
@@ -972,22 +988,18 @@ SQLRETURN SQLPrepareInternal(SQLHSTMT statement_handle,
   // to be async.
   // TODO(b/400632420): Validate and compare SQLPrepare return status
   if (*async_enable_status == SQL_ASYNC_ENABLE_ON) {
+    // Set statement state before launching worker to avoid racing on
+    // stmt_state_. The worker only runs PrepareQuery; completion transitions
+    // happen on the calling thread in HandleAsyncPrepare.
+    handle_ref.SetStmtState(StmtStates::kStatementAsyncPrepare);
     std::future<StatusRecord> fut_prepare_query = std::async(
         std::launch::async,
         [&handle_ref](std::string const& query_str) {
-          StatusRecord status = handle_ref.PrepareQuery(query_str);
-          handle_ref.SetStmtState(StmtStates::kStatementPrepared);
-          // The states set through `SetStmtState` can be updated.
-          // SetStatementPrepared() persists the info that the stmt was
-          // prepared.
-          handle_ref.SetStatementPrepared();
-          return status;
+          return handle_ref.PrepareQuery(query_str);
         },
         query_str);
     // Store the fut_prepare_query in statement handle.
     handle_ref.SetFuturePrepareQuery(std::move(fut_prepare_query));
-    // Set statement state to indicate its an async prepare request.
-    handle_ref.SetStmtState(StmtStates::kStatementAsyncPrepare);
     return SQL_STILL_EXECUTING;
   }
 
@@ -1020,6 +1032,12 @@ SQLRETURN SQLExecuteInternal(SQLHSTMT statement_handle) {
     return LogAndReturnCode(stmt_handle, async_enable_status.GetStatusRecord());
   }
 
+  // Dispatch pending async execute polls by the stored future before reading
+  // stmt_state_, since the worker updates stmt_state_ during execution.
+  if (stmt_handle.GetPossibleFutureExecuteQuery().has_value()) {
+    return HandleAsyncExecute(stmt_handle);
+  }
+
   // Handle any asynchronous prepare request from previous operation.
   if (stmt_handle.GetStmtState() == StmtStates::kStatementAsyncPrepare) {
     SQLRETURN status = HandleAsyncPrepare(stmt_handle);
@@ -1039,7 +1057,8 @@ SQLRETURN SQLExecuteInternal(SQLHSTMT statement_handle) {
     return LogAndReturnCode(stmt_handle, status_record);
   }
 
-  // Now handle any asynhronous execute requests from previous operations.
+  // Now handle any asynchronous execute requests from previous operations
+  // without an active future (e.g., error or cancellation cleanup).
   if (stmt_handle.GetStmtState() == StmtStates::kStatementAsyncExecute) {
     return HandleAsyncExecute(stmt_handle);
   }
@@ -1108,6 +1127,8 @@ SQLRETURN SQLExecuteInternal(SQLHSTMT statement_handle) {
   // Make this an asynchronous operation if the user has requested it
   // to be async.
   if (*async_enable_status == SQL_ASYNC_ENABLE_ON) {
+    // Set statement state before launching worker to avoid racing with it.
+    stmt_handle.SetStmtState(StmtStates::kStatementAsyncExecute);
     std::future<StatusRecord> fut_execute_query =
         std::async(std::launch::async, [&stmt_handle]() {
           return ActuallyProcessExecute(stmt_handle,
@@ -1115,8 +1136,6 @@ SQLRETURN SQLExecuteInternal(SQLHSTMT statement_handle) {
         });
     // Store the fut_execute_query in statement handle.
     stmt_handle.SetFutureExecuteQuery(std::move(fut_execute_query));
-    // Set statement state to be still executing as per the spec.
-    stmt_handle.SetStmtState(StmtStates::kStatementAsyncExecute);
     return SQL_STILL_EXECUTING;
   }
 
@@ -1144,47 +1163,51 @@ SQLRETURN SQLExecDirectInternal(SQLHSTMT statement_handle,
   }
   StatementHandle& stmt_handle = *(*handle_result);
 
-  if ((in_text_length < 1) && (in_text_length != SQL_NTS)) {
-    StatusRecord status_record = {SQLStates::k_HY090(), "Invalid query length"};
-    LOG(ERROR) << "SQLExecDirect:: " << status_record.message;
-    return LogAndReturnCode(stmt_handle, status_record);
+  // Boolean to tell us if an ExecDirect query was launched asynchronously and
+  // has not yet been collected. Check this before validating cursor state or
+  // mutating query_str_ so polls do not race with the worker or fail with
+  // 24000 once the worker transitions to kStatementExecutedWithRs.
+  auto& future_query = stmt_handle.GetPossibleFutureExecDirectQuery();
+  bool was_async_requested = future_query.has_value();
+
+  if (!was_async_requested) {
+    if ((in_text_length < 1) && (in_text_length != SQL_NTS)) {
+      StatusRecord status_record = {SQLStates::k_HY090(),
+                                    "Invalid query length"};
+      LOG(ERROR) << "SQLExecDirect:: " << status_record.message;
+      return LogAndReturnCode(stmt_handle, status_record);
+    }
+
+    // We need to throw SQL_ERROR if a statement was already executed with a
+    // result set.
+    // Note: Following cases for SQLExecDirect call are allowed by the
+    // existing driver:
+    // 1) StmtStates::kStatementPrepared: A statement was prepared.
+    // 2) StmtStates::kStatementExecutedWithoutRs: Previous executions
+    // didn't return a result set
+    if (stmt_handle.GetStmtState() == StmtStates::kStatementExecutedWithRs) {
+      auto status_record =
+          StatusRecord{SQLStates::k_24000(), "Invalid cursor state."};
+      LOG(ERROR) << "SQLExecDirect:: " << status_record.message;
+      return LogAndReturnCode(stmt_handle, status_record);
+    }
+
+    std::string query_str = ToCharStr(in_statement_text);
+    if (query_str.empty()) {
+      auto status_record =
+          StatusRecord{SQLStates::k_HY000(), "Query text is null or empty"};
+      LOG(ERROR) << "SQLExecDirect:: " << status_record.message;
+      return LogAndReturnCode(stmt_handle, status_record);
+    }
+    stmt_handle.SetQueryString(query_str);
   }
 
-  // We need to throw SQL_ERROR if a statement was already executed with a
-  // result set.
-  // Note: Following cases for SQLExecDirect call are allowed by the
-  // existing driver:
-  // 1) StmtStates::kStatementPrepared: A statement was prepared.
-  // 2) StmtStates::kStatementExecutedWithoutRs: Previous executions
-  // didn't return a result set
-  if (stmt_handle.GetStmtState() == StmtStates::kStatementExecutedWithRs) {
-    auto status_record =
-        StatusRecord{SQLStates::k_24000(), "Invalid cursor state."};
-    LOG(ERROR) << "SQLExecDirect:: " << status_record.message;
-    return LogAndReturnCode(stmt_handle, status_record);
-  }
-
-  std::string query_str = ToCharStr(in_statement_text);
-  if (query_str.empty()) {
-    auto status_record =
-        StatusRecord{SQLStates::k_HY000(), "Query text is null or empty"};
-    LOG(ERROR) << "SQLExecDirect:: " << status_record.message;
-    return LogAndReturnCode(stmt_handle, status_record);
-  }
-  stmt_handle.SetQueryString(query_str);
-
-  // Boolean to tell us if a ExecDirect Query was to be processed async and it
-  // wasn't finished last time. We are not using a `StmtStates` here because
-  // `StmtStates::kStatementStillExecuting` will conflict with it.
-  bool was_async_requested =
-      stmt_handle.GetPossibleFutureExecDirectQuery().has_value();
-  // `.valid()` method tells us whether the state was valid or not.
-  // It is possible that `.get` was called on the `std::future` which
-  // turned the state invalid.
-  // In this case, the query has finished and we return success.
-  if (was_async_requested &&
-      stmt_handle.GetPossibleFutureExecDirectQuery().value().valid()) {
-    return SQL_SUCCESS;
+  StatusRecordOr<SQLULEN> async_enable_status =
+      stmt_handle.GetAttribute(SQL_ATTR_ASYNC_ENABLE);
+  if (!async_enable_status) {
+    LOG(ERROR) << "SQLExecDirect::GetAttribute:: "
+               << async_enable_status.GetStatusRecord().message;
+    return LogAndReturnCode(stmt_handle, async_enable_status.GetStatusRecord());
   }
 
   // *****************************************************************
@@ -1200,11 +1223,19 @@ SQLRETURN SQLExecDirectInternal(SQLHSTMT statement_handle,
   //  2) Otherwise, return success without executing the query because user has
   //  requested cancellation.
   if (stmt_handle.IsOperationCanceled()) {
-    // For any future ExecDirect requests.
-    stmt_handle.DisableCancellation();
-    stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
     if (was_async_requested) {
+      if (future_query->valid()) {
+        if (*async_enable_status == SQL_ASYNC_ENABLE_ON &&
+            future_query->wait_for(std::chrono::seconds(0)) !=
+                std::future_status::ready) {
+          return SQL_STILL_EXECUTING;
+        }
+      }
+      // Join/clear the future before resetting statement state or mutating
+      // DSResults so the worker cannot race with cleanup.
       stmt_handle.SetNullFutureExecDirectQuery();
+      stmt_handle.DisableCancellation();
+      stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
       DSResults& ds_results = stmt_handle.GetDSResults();
       // For current ExecDirect request, return without executing the request
       // since user has cancelled it. Additionally, check if there is any job
@@ -1231,16 +1262,11 @@ SQLRETURN SQLExecDirectInternal(SQLHSTMT statement_handle,
       LOG(ERROR) << "SQLExecDirect:: " << status_record.message;
       return LogAndReturnCode(stmt_handle, status_record);
     }
+    // For any future ExecDirect requests.
+    stmt_handle.DisableCancellation();
+    stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
     // For current ExecDirect request.
     return SQL_SUCCESS;
-  }
-
-  StatusRecordOr<SQLULEN> async_enable_status =
-      stmt_handle.GetAttribute(SQL_ATTR_ASYNC_ENABLE);
-  if (!async_enable_status) {
-    LOG(ERROR) << "SQLExecDirect::GetAttribute:: "
-               << async_enable_status.GetStatusRecord().message;
-    return LogAndReturnCode(stmt_handle, async_enable_status.GetStatusRecord());
   }
 
   // *****************************************************************
@@ -1248,13 +1274,7 @@ SQLRETURN SQLExecDirectInternal(SQLHSTMT statement_handle,
   // *****************************************************************
 
   if (was_async_requested) {
-    SQLRETURN status = HandleAsyncExecDirect(stmt_handle, *async_enable_status);
-    if (status != SQL_STILL_EXECUTING) {
-      // Once the ExecDirect future is executed, reset it regardless of status
-      // so we don't try to run it again.
-      stmt_handle.SetNullFutureExecDirectQuery();
-    }
-    return status;
+    return HandleAsyncExecDirect(stmt_handle, *async_enable_status);
   }
 
   // *****************************************************************
@@ -1264,13 +1284,13 @@ SQLRETURN SQLExecDirectInternal(SQLHSTMT statement_handle,
   // Make this an asynchronous operation if the user has requested it
   // to be async.
   if (*async_enable_status == SQL_ASYNC_ENABLE_ON) {
+    // Set statement state before launching worker to avoid racing with it.
+    stmt_handle.SetStmtState(StmtStates::kStatementStillExecuting);
     std::future<StatusRecord> fut_exec_direct_query = std::async(
         std::launch::async,
         [&stmt_handle]() { return ActuallyProcessExecDirect(stmt_handle); });
     // Store the fut_execute_query in statement handle.
     stmt_handle.SetFutureExecDirectQuery(std::move(fut_exec_direct_query));
-    // Set statement state to be still executing as per the spec.
-    stmt_handle.SetStmtState(StmtStates::kStatementStillExecuting);
     return SQL_STILL_EXECUTING;
   }
 
@@ -1360,11 +1380,32 @@ SQLRETURN SQLMoreResultsInternal(SQLHSTMT statement_handle) {
 
   StatementHandle& stmt_handle = *(*handle_result);
 
+  // Get async execution attribute
+  StatusRecordOr<SQLULEN> async_enable_status =
+      stmt_handle.GetAttribute(SQL_ATTR_ASYNC_ENABLE);
+  if (!async_enable_status.Ok()) {
+    LOG(ERROR) << "SQLGetCursorName::GetAttribute:: "
+               << async_enable_status.GetStatusRecord().message;
+    return LogAndReturnCode(stmt_handle, async_enable_status.GetStatusRecord());
+  }
+
+  SQLULEN async_enable = *async_enable_status;
+  auto& future_opt = stmt_handle.GetPossibleFutureMoreResults();
+
   // Handle statement cancellation
   if (stmt_handle.IsOperationCanceled()) {
+    if (future_opt.has_value() && future_opt->valid()) {
+      if (async_enable == SQL_ASYNC_ENABLE_ON &&
+          future_opt->wait_for(std::chrono::seconds(0)) !=
+              std::future_status::ready) {
+        return SQL_STILL_EXECUTING;
+      }
+    }
+    // Join/clear any pending future before resetting statement state or
+    // mutating DSResults so the worker cannot race with cleanup.
+    stmt_handle.SetNullFutureMoreResultsQuery();
     stmt_handle.DisableCancellation();
     stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
-    stmt_handle.SetNullFutureMoreResultsQuery();
 
     DSResults& ds_results = stmt_handle.GetDSResults();
     if (ds_results.job_ref.has_value()) {
@@ -1384,19 +1425,7 @@ SQLRETURN SQLMoreResultsInternal(SQLHSTMT statement_handle) {
                             {SQLStates::k_HY008(), "Operation canceled"});
   }
 
-  // Get async execution attribute
-  StatusRecordOr<SQLULEN> async_enable_status =
-      stmt_handle.GetAttribute(SQL_ATTR_ASYNC_ENABLE);
-  if (!async_enable_status.Ok()) {
-    LOG(ERROR) << "SQLGetCursorName::GetAttribute:: "
-               << async_enable_status.GetStatusRecord().message;
-    return LogAndReturnCode(stmt_handle, async_enable_status.GetStatusRecord());
-  }
-
-  SQLULEN async_enable = *async_enable_status;
-
   // Handle pending async future if already set
-  auto future_opt = stmt_handle.GetPossibleFutureMoreResults();
   if (future_opt.has_value()) {
     return HandleAsyncGetResults(stmt_handle, async_enable);
   }
@@ -1412,12 +1441,13 @@ SQLRETURN SQLMoreResultsInternal(SQLHSTMT statement_handle) {
 
   // If async is enabled, launch new future to fetch next result set
   if (async_enable == SQL_ASYNC_ENABLE_ON) {
+    // Set statement state before launching worker to avoid racing with it.
+    stmt_handle.SetStmtState(StmtStates::kStatementStillExecuting);
     std::future<StatusRecord> fut_get_more_results = std::async(
         std::launch::async,
         [&stmt_handle]() { return ActuallyGetMoreResults(stmt_handle); });
 
     stmt_handle.SetFutureMoreResultsQuery(std::move(fut_get_more_results));
-    stmt_handle.SetStmtState(StmtStates::kStatementStillExecuting);
     return SQL_STILL_EXECUTING;
   }
 
