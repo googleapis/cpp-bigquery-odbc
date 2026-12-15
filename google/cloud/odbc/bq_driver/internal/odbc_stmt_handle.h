@@ -165,6 +165,15 @@ class StatementHandle : public Handle {
 
   inline void SetResultSet(ResultSet const& result_set) {
     result_set_ = result_set;
+#if (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
+    // Only HTAPI (Storage Read API) result sets carry an Arrow schema. Clear
+    // any cached HTAPI read stream and iterator whenever a non-HTAPI result
+    // set is installed so subsequent fetches cannot read from a stale stream.
+    if (!result_set_.arrow_schema) {
+      ClearReadRowsIterator();
+      ClearReadRowsStream();
+    }
+#endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
   }
 
   // Getter for the results processed by the Driver

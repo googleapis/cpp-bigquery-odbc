@@ -15,6 +15,10 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_execute_utils.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
+#if (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
+#include "google/cloud/mocks/mock_stream_range.h"
+#include <arrow/type.h>
+#endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 #include <gtest/gtest.h>
 
 namespace google::cloud::odbc_bq_driver_internal {
@@ -386,6 +390,91 @@ TEST(HtapiStreamRetryPolicy, RetriesTransientErrorsUpToMaxRetries) {
   EXPECT_FALSE(cloned->OnFailure(
       Status(StatusCode::kInvalidArgument, "Invalid offset")));
   EXPECT_TRUE(cloned->IsExhausted());
+}
+
+TEST(ReadNextResultsFromStream, NullArrowSchemaClearsStream) {
+  using ::google::cloud::bigquery::storage::v1::ReadRowsResponse;
+
+  StatementHandle handle;
+  ReadRowsResponse response0;
+  response0.mutable_arrow_record_batch()->set_serialized_record_batch("batch0");
+  ReadRowsResponse response1;
+  response1.mutable_arrow_record_batch()->set_serialized_record_batch("batch1");
+  handle.SetReadRowsStream(
+      google::cloud::mocks::MakeStreamRange<ReadRowsResponse>(
+          {response0, response1}));
+  handle.SetReadRowsIterator(handle.GetReadRowsStream()->begin());
+  ASSERT_EQ(handle.GetArrowSchema(), nullptr);
+  ASSERT_TRUE(handle.WasHtapiEnabled());
+  ASSERT_TRUE(handle.GetReadRowsIterator().has_value());
+
+  StatusRecord status = ReadNextResultsFromStream(handle);
+
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+  EXPECT_THAT(status.message, HasSubstr("No Arrow schema"));
+  EXPECT_FALSE(handle.WasHtapiEnabled());
+  EXPECT_FALSE(handle.GetReadRowsIterator().has_value());
+}
+
+TEST(ReadNextResultsFromStream, ReadErrorClearsStream) {
+  using ::google::cloud::bigquery::storage::v1::ReadRowsResponse;
+
+  StatementHandle handle;
+  handle.SetArrowSchema(arrow::schema({arrow::field("col1", arrow::int64())}));
+  handle.SetReadRowsStream(
+      google::cloud::mocks::MakeStreamRange<ReadRowsResponse>(
+          {}, google::cloud::Status(google::cloud::StatusCode::kInternal,
+                                    "stream read failure")));
+  ASSERT_TRUE(handle.WasHtapiEnabled());
+
+  StatusRecord status = ReadNextResultsFromStream(handle);
+
+  EXPECT_FALSE(status.ok());
+  EXPECT_THAT(status.message, HasSubstr("stream read failure"));
+  EXPECT_FALSE(handle.WasHtapiEnabled());
+  EXPECT_FALSE(handle.GetReadRowsIterator().has_value());
+}
+
+TEST(ReadNextResultsFromStream, MissingRecordBatchClearsStream) {
+  using ::google::cloud::bigquery::storage::v1::ReadRowsResponse;
+
+  StatementHandle handle;
+  handle.SetArrowSchema(arrow::schema({arrow::field("col1", arrow::int64())}));
+  ReadRowsResponse empty_response;
+  handle.SetReadRowsStream(
+      google::cloud::mocks::MakeStreamRange<ReadRowsResponse>(
+          {empty_response}));
+  ASSERT_TRUE(handle.WasHtapiEnabled());
+
+  StatusRecord status = ReadNextResultsFromStream(handle);
+
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+  EXPECT_THAT(status.message, HasSubstr("cannot find arrow record batch"));
+  EXPECT_FALSE(handle.WasHtapiEnabled());
+  EXPECT_FALSE(handle.GetReadRowsIterator().has_value());
+}
+
+TEST(ReadNextResultsFromStream, InvalidRecordBatchClearsStream) {
+  using ::google::cloud::bigquery::storage::v1::ReadRowsResponse;
+
+  StatementHandle handle;
+  handle.SetArrowSchema(arrow::schema({arrow::field("col1", arrow::int64())}));
+  ReadRowsResponse bad_response;
+  bad_response.mutable_arrow_record_batch()->set_serialized_record_batch(
+      "not-a-valid-arrow-record-batch");
+  handle.SetReadRowsStream(
+      google::cloud::mocks::MakeStreamRange<ReadRowsResponse>({bad_response}));
+  ASSERT_TRUE(handle.WasHtapiEnabled());
+
+  StatusRecord status = ReadNextResultsFromStream(handle);
+
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+  EXPECT_THAT(status.message, HasSubstr("Unable to parse record batch"));
+  EXPECT_FALSE(handle.WasHtapiEnabled());
+  EXPECT_FALSE(handle.GetReadRowsIterator().has_value());
 }
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 
