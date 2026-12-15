@@ -59,11 +59,11 @@ using google::cloud::bigquery_v2_minimal_internal::ConnectionProperty;
 #ifdef _WIN64
 // 64-bit
 inline std::string k_trace_reg_path =
-    R"(SOFTWARE\\Google\\ODBC Driver for BigQuery)";
+    "SOFTWARE\\Google\\ODBC Driver for BigQuery";
 #else
 // 32-bit
 inline std::string k_trace_reg_path =
-    R"(SOFTWARE\\WOW6432Node\\Google\\ODBC Driver for BigQuery)";
+    "SOFTWARE\\WOW6432Node\\Google\\ODBC Driver for BigQuery";
 #endif  // _WIN64
 
 static std::string const kBase64Chars =
@@ -481,6 +481,13 @@ std::string RedactConnectionAttribute(std::string_view key,
 std::string RedactConnectionString(std::string_view conn_str);
 
 odbc_internal::StatusRecordOr<Section> ParseConnectionString(std::string& str);
+
+// Parses a doubly-NUL-terminated ODBC ConfigDSN attribute list
+// ("Key1=Val1\0Key2=Val2\0\0") directly into a Section without joining or
+// re-splitting on ';'. Returns an empty Section for nullptr or a leading '\0',
+// and an error StatusRecord if any entry lacks '=' or has an empty keyword.
+odbc_internal::StatusRecordOr<Section> ParseConfigDsnAttributes(
+    char const* attributes);
 
 // Common validation used by both SQLTables and SQLColumns
 odbc_internal::StatusRecord ValidateTableParameters(

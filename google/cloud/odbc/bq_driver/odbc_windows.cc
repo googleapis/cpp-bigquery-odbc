@@ -25,7 +25,6 @@ namespace google::cloud::odbc_bq_driver {
 using ::google::cloud::odbc_bigquery_client_interface::OauthMechanism;
 using google::cloud::odbc_bq_driver_internal::AddLogTraceToRegistry;
 using google::cloud::odbc_bq_driver_internal::AdvanceOptions;
-using google::cloud::odbc_bq_driver_internal::ConvertLPCSTRToString;
 using google::cloud::odbc_bq_driver_internal::DriverForm;
 using google::cloud::odbc_bq_driver_internal::EncryptPassword;
 using google::cloud::odbc_bq_driver_internal::GetOdbcTraceConfigPath;
@@ -42,7 +41,7 @@ using google::cloud::odbc_bq_driver_internal::kLogPath;
 using ::google::cloud::odbc_bq_driver_internal::LanguageDialect;
 using google::cloud::odbc_bq_driver_internal::LogLevel;
 using google::cloud::odbc_bq_driver_internal::LogTraceDialog;
-using google::cloud::odbc_bq_driver_internal::ParseConnectionString;
+using google::cloud::odbc_bq_driver_internal::ParseConfigDsnAttributes;
 using google::cloud::odbc_bq_driver_internal::ProxyOptions;
 using google::cloud::odbc_bq_driver_internal::Section;
 using google::cloud::odbc_bq_driver_internal::Trim;
@@ -103,8 +102,14 @@ bool ConfigDSNInternal(HWND hwnd_parent, WORD f_request, LPCSTR lpsz_driver,
   if (!lpsz_driver) {
     return FALSE;
   }
-  std::string attribute = ConvertLPCSTRToString(lpsz_attributes);
-  StatusRecordOr<Section> status_or_section = ParseConnectionString(attribute);
+  StatusRecordOr<Section> status_or_section =
+      ParseConfigDsnAttributes(lpsz_attributes);
+  if (!status_or_section.Ok()) {
+    std::string const& msg = status_or_section.GetStatusRecord().message;
+    LOG(ERROR) << "ConfigDSNInternal::ParseConfigDsnAttributes:: " << msg;
+    SQLPostInstallerError(ODBC_ERROR_INVALID_KEYWORD_VALUE, msg.c_str());
+    return FALSE;
+  }
   Section section = *status_or_section;
 
   std::string dsn_value = GetValueOrDefault(section, dsn_key, kDefaultDsnValue);
@@ -365,13 +370,22 @@ bool ConfigDSNInternal(HWND hwnd_parent, WORD f_request, LPCSTR lpsz_driver,
         section[dsn_key] = dsn_value;
         std::string driver_registry_key = GetOdbcTraceConfigPath() + "\\Driver";
         auto trace_result = GetSectionWin(driver_registry_key);
-        auto trace_section = trace_result.GetValue();
+        Section trace_section;
+        if (trace_result.Ok()) {
+          if (*trace_result) {
+            trace_section = **trace_result;
+          }
+        } else {
+          LOG(WARNING) << "ConfigDSNInternal:: Failed to read trace settings "
+                          "from registry: "
+                       << trace_result.GetStatusRecord().message;
+        }
 
         form.SetValues(section);
         advance_form.SetValues(section);
         proxy_form.SetValues(section);
 
-        form.SetLogTraceValues(*trace_section);
+        form.SetLogTraceValues(trace_section);
         dsn_name = ShowFormAndReturnValues();
         Section trace_config_section = CreateSectionFromLogForm();
         AddLogTraceToRegistry(trace_config_section);
