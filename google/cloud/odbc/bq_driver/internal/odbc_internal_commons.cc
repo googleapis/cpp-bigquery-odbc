@@ -1084,13 +1084,15 @@ PostQueryRequest ConstructBasicPostQueryRequest(
   std::vector<ConnectionProperty> combined_properties =
       conn_handle.GetDsn().connection_properties;
 
-  // If session started, add session_id
-  if (conn_handle.IsSessionStarted()) {
-    combined_properties.push_back(
-        ConnectionProperty{"session_id", conn_handle.GetSessionId()});
-  } else if (conn_handle.GetDsn().sessions_enabled) {
-    query_request.set_create_session(true);
-    query_request.set_location(session_location);
+  if (conn_handle.GetDsn().sessions_enabled) {
+    // If session started, add session_id; otherwise create a new session.
+    if (conn_handle.IsSessionStarted()) {
+      combined_properties.push_back(
+          ConnectionProperty{"session_id", conn_handle.GetSessionId()});
+    } else {
+      query_request.set_create_session(true);
+      query_request.set_location(session_location);
+    }
   }
 
   // Now set all at once

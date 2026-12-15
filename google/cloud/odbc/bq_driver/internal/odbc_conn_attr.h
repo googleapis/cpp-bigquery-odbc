@@ -21,6 +21,14 @@
 #include <tuple>
 #include <vector>
 
+#ifndef SQL_ATTR_RESET_CONNECTION
+#define SQL_ATTR_RESET_CONNECTION 116
+#endif
+
+#ifndef SQL_RESET_CONNECTION_YES
+#define SQL_RESET_CONNECTION_YES 1UL
+#endif
+
 namespace google::cloud::odbc_bq_driver_internal {
 enum ConnectionValidation { kBefore, kAfter, kEither, kInvalid };
 enum SupportedAttribute { kGet, kSet, kBoth };

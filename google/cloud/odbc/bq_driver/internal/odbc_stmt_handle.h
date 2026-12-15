@@ -90,6 +90,10 @@ class StatementHandle : public Handle {
       google::cloud::bigquery_v2_minimal_internal::JobStatistics const&
           job_statistics);
 
+  static ::google::cloud::bigquery_v2_minimal_internal::Job
+  BuildPrepareJobRequest(ConnectionHandle const& conn_handle,
+                         std::string const& processed_query);
+
   odbc_internal::StatusRecord PrepareQuery(std::string const& query);
   HandleType kType = HandleType::kStmtHandle;
 

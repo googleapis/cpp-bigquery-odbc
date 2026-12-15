@@ -135,7 +135,10 @@ class ConnectionHandle : public Handle {
 
   odbc_internal::StatusRecord Connect(Authentication& auth);
 
-  inline void Disconnect() { is_connected_ = false; };
+  inline void Disconnect() {
+    is_connected_ = false;
+    ClearSessionState();
+  }
 
   void SetUp(Section& dsn_section, std::string const& dsn_name);
 
@@ -188,6 +191,11 @@ class ConnectionHandle : public Handle {
   bool is_connected_ = false;
 
  private:
+  inline void ClearSessionState() {
+    session_id_.clear();
+    is_transaction_active_ = false;
+  }
+
   Dsn dsn_;
   // We are storing this because we might need to handle connection retries.
   //  We don't want to read this information from the env again and again.
