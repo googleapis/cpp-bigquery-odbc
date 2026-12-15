@@ -422,12 +422,52 @@ TEST(Parsing, ParseConnectionStringBracedValueEscapedClosingBrace) {
   EXPECT_EQ(multi_status->at("Key"), "{a};b}}");
   EXPECT_EQ(multi_status->at("Next"), "1");
 
+  // Escaped "}}" inside a braced value without ';' is unescaped consistently
+  // with braced values containing ';'.
+  std::string no_semi_str = "Key={a}}b};Next=1;";
+  StatusRecordOr<Section> no_semi_status = ParseConnectionString(no_semi_str);
+  ASSERT_STATUS_RECORD_OK(no_semi_status);
+  EXPECT_EQ(no_semi_status->size(), 2);
+  EXPECT_EQ(no_semi_status->at("Key"), "a}b");
+  EXPECT_EQ(no_semi_status->at("Next"), "1");
+
+  std::string no_semi_eof_str = "Key={a}}b}";
+  StatusRecordOr<Section> no_semi_eof_status =
+      ParseConnectionString(no_semi_eof_str);
+  ASSERT_STATUS_RECORD_OK(no_semi_eof_status);
+  EXPECT_EQ(no_semi_eof_status->size(), 1);
+  EXPECT_EQ(no_semi_eof_status->at("Key"), "a}b");
+
+  std::string with_semi_str = "Key={a}}b;c};Next=1;";
+  StatusRecordOr<Section> with_semi_status =
+      ParseConnectionString(with_semi_str);
+  ASSERT_STATUS_RECORD_OK(with_semi_status);
+  EXPECT_EQ(with_semi_status->size(), 2);
+  EXPECT_EQ(with_semi_status->at("Key"), "a}b;c");
+  EXPECT_EQ(with_semi_status->at("Next"), "1");
+
   // Non-whitespace trailing characters after closing brace before ';' are
-  // rejected.
+  // rejected whether or not the braced value contains ';'.
   std::string bad_trailing_str =
       "DefaultDataset={ds;Evil=1}junk;OAuthMechanism=2;";
   StatusRecordOr<Section> bad_status = ParseConnectionString(bad_trailing_str);
   EXPECT_THAT(bad_status,
+              StatusRecordIs(SQLStates::k_HY000(), HasSubstr("Invalid")));
+
+  std::string bad_trailing_no_semi_str =
+      "DefaultDataset={ds}junk;OAuthMechanism=2;";
+  StatusRecordOr<Section> bad_no_semi_status =
+      ParseConnectionString(bad_trailing_no_semi_str);
+  EXPECT_THAT(bad_no_semi_status,
+              StatusRecordIs(SQLStates::k_HY000(), HasSubstr("Invalid")));
+
+  // Unclosed leading '{' on standard attributes is rejected per the ODBC spec.
+  std::string unclosed_mid = "a={unclosed;b=2;";
+  EXPECT_THAT(ParseConnectionString(unclosed_mid),
+              StatusRecordIs(SQLStates::k_HY000(), HasSubstr("Invalid")));
+
+  std::string unclosed_eof = "a={unclosed";
+  EXPECT_THAT(ParseConnectionString(unclosed_eof),
               StatusRecordIs(SQLStates::k_HY000(), HasSubstr("Invalid")));
 }
 
@@ -501,20 +541,34 @@ TEST(Parsing, ParseConnectionStringBracedBackwardCompatibility) {
   EXPECT_EQ(eof_status->at("BYOID_CREDENTIALSOURCE"),
             R"({"file":"/tmp/token.txt","format":{"type":"text"}})");
 
-  // Unbalanced braces preserve legacy behavior without rejecting.
-  std::string unclosed_mid = "a={unclosed;b=2;";
-  StatusRecordOr<Section> unclosed_mid_status =
-      ParseConnectionString(unclosed_mid);
-  ASSERT_STATUS_RECORD_OK(unclosed_mid_status);
-  EXPECT_EQ(unclosed_mid_status->at("a"), "{unclosed");
-  EXPECT_EQ(unclosed_mid_status->at("b"), "2");
+  // Legacy brace-wrapped JSON followed by a braced attribute (e.g., DRIVER).
+  std::string byoid_before_braced =
+      R"(BYOID_CREDENTIALSOURCE={{"file":"x"}};)"
+      R"(DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=4;)";
+  StatusRecordOr<Section> before_braced_status =
+      ParseConnectionString(byoid_before_braced);
+  ASSERT_STATUS_RECORD_OK(before_braced_status);
+  EXPECT_EQ(before_braced_status->size(), 3);
+  EXPECT_EQ(before_braced_status->at("BYOID_CREDENTIALSOURCE"),
+            R"({"file":"x"})");
+  EXPECT_EQ(before_braced_status->at("DRIVER"), "Google BigQuery ODBC Driver");
+  EXPECT_EQ(before_braced_status->at("OAuthMechanism"), "4");
 
-  std::string unclosed_eof = "a={unclosed";
-  StatusRecordOr<Section> unclosed_eof_status =
-      ParseConnectionString(unclosed_eof);
-  ASSERT_STATUS_RECORD_OK(unclosed_eof_status);
-  EXPECT_EQ(unclosed_eof_status->at("a"), "{unclosed");
+  // Case-insensitive attribute name with nested JSON followed by a braced
+  // attribute.
+  std::string byoid_lower_nested_before_braced =
+      R"(byoid_credentialsource={{"file":"/tmp/token.txt",)"
+      R"("format":{"type":"json"}}};DRIVER={Google BigQuery ODBC Driver};)";
+  StatusRecordOr<Section> lower_nested_status =
+      ParseConnectionString(byoid_lower_nested_before_braced);
+  ASSERT_STATUS_RECORD_OK(lower_nested_status);
+  EXPECT_EQ(lower_nested_status->size(), 2);
+  EXPECT_EQ(lower_nested_status->at("byoid_credentialsource"),
+            R"({"file":"/tmp/token.txt","format":{"type":"json"}})");
+  EXPECT_EQ(lower_nested_status->at("DRIVER"), "Google BigQuery ODBC Driver");
 
+  // Unbraced value containing a literal closing brace preserves legacy
+  // behavior.
   std::string unmatched_close = "a=trailing};b=2;";
   StatusRecordOr<Section> unmatched_status =
       ParseConnectionString(unmatched_close);

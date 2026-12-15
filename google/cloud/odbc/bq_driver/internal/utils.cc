@@ -838,6 +838,13 @@ std::string UnescapeBracedValue(std::string const& str, std::size_t begin_pos,
   return out;
 }
 
+// Known JSON-valued attributes that historically accept raw JSON wrapped in a
+// single pair of outer braces without ODBC "}}" escaping (e.g.,
+// BYOID_CREDENTIALSOURCE={{"file":"..."}}).
+bool IsLegacyJsonAttribute(std::string const& upper_field) {
+  return upper_field == "BYOID_CREDENTIALSOURCE";
+}
+
 }  // namespace
 
 StatusRecordOr<Section> ParseConnectionString(std::string& str) {
@@ -875,6 +882,8 @@ StatusRecordOr<Section> ParseConnectionString(std::string& str) {
 
     std::string field = str.substr(pos, eq_pos - pos);
     Trim(field);
+    std::string upper_field = field;
+    GetUpperStr(upper_field);
 
     std::size_t val_start = eq_pos + 1;
     while (val_start < n &&
@@ -884,35 +893,34 @@ StatusRecordOr<Section> ParseConnectionString(std::string& str) {
 
     std::string value;
     bool handled_braced = false;
-    if (val_start < n && str[val_start] == '{') {
+    if (!IsLegacyJsonAttribute(upper_field) && val_start < n &&
+        str[val_start] == '{') {
       std::size_t const closing_brace = FindClosingBrace(str, val_start);
-      // Only treat the value as brace-escaped across ';' when an unescaped
-      // closing brace lies beyond the next ';'. Values whose braces close
-      // before ';' (or have no unescaped closing brace, such as legacy
-      // brace-wrapped JSON) retain legacy parsing for backward compatibility.
-      if (closing_brace != std::string::npos && semi_pos != std::string::npos &&
-          closing_brace > semi_pos) {
-        std::size_t after_close = closing_brace + 1;
-        while (after_close < n && std::isspace(static_cast<unsigned char>(
-                                      str[after_close])) != 0) {
-          ++after_close;
-        }
-        if (after_close < n && str[after_close] != ';') {
-          std::size_t const next_delim = str.find(';', after_close);
-          std::size_t const part_end =
-              (next_delim == std::string::npos) ? n : next_delim;
-          std::string bad_part = str.substr(pos, part_end - pos);
-          Trim(bad_part);
-          LOG(ERROR)
-              << "ParseConnectionString:: Invalid Connection String part: "
-              << bad_part;
-          return StatusRecord{SQLStates::k_HY000(),
-                              "Invalid Connection String"};
-        }
-        value = UnescapeBracedValue(str, val_start + 1, closing_brace);
-        pos = (after_close < n) ? after_close + 1 : n;
-        handled_braced = true;
+      if (closing_brace == std::string::npos) {
+        std::string bad_part = str.substr(pos);
+        Trim(bad_part);
+        LOG(ERROR) << "ParseConnectionString:: Invalid Connection String part: "
+                   << bad_part;
+        return StatusRecord{SQLStates::k_HY000(), "Invalid Connection String"};
       }
+      std::size_t after_close = closing_brace + 1;
+      while (after_close < n &&
+             std::isspace(static_cast<unsigned char>(str[after_close])) != 0) {
+        ++after_close;
+      }
+      if (after_close < n && str[after_close] != ';') {
+        std::size_t const next_delim = str.find(';', after_close);
+        std::size_t const part_end =
+            (next_delim == std::string::npos) ? n : next_delim;
+        std::string bad_part = str.substr(pos, part_end - pos);
+        Trim(bad_part);
+        LOG(ERROR) << "ParseConnectionString:: Invalid Connection String part: "
+                   << bad_part;
+        return StatusRecord{SQLStates::k_HY000(), "Invalid Connection String"};
+      }
+      value = UnescapeBracedValue(str, val_start + 1, closing_brace);
+      pos = (after_close < n) ? after_close + 1 : n;
+      handled_braced = true;
     }
 
     if (!handled_braced) {
@@ -920,7 +928,8 @@ StatusRecordOr<Section> ParseConnectionString(std::string& str) {
           (semi_pos == std::string::npos) ? n : semi_pos;
       value = str.substr(val_start, val_end - val_start);
       Trim(value);
-      // Remove enclosing curly braces if they exist.
+      // Remove enclosing curly braces if they exist (legacy JSON-valued
+      // attributes such as BYOID_CREDENTIALSOURCE).
       if (value.size() >= 2 && value.front() == '{' && value.back() == '}') {
         value = value.substr(1, value.size() - 2);
       }
@@ -930,8 +939,6 @@ StatusRecordOr<Section> ParseConnectionString(std::string& str) {
     if (field.empty() || value.empty()) {
       continue;
     }
-    std::string upper_field = field;
-    GetUpperStr(upper_field);
     if (seen_upper_keys.insert(upper_field).second) {
       section[field] = value;
     }
