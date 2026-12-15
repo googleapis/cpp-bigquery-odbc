@@ -268,67 +268,35 @@ TEST(LogRedaction, LargeQueryResultsLogContainsOnlyMetadataAndRowCount) {
             1024 * 1024);
 }
 
-TEST(IsValidDatasetId, AcceptsValidIds) {
-  EXPECT_TRUE(IsValidDatasetId("_bqodbc_temp_tables"));
-  EXPECT_TRUE(IsValidDatasetId("my_dataset_123"));
-  EXPECT_TRUE(IsValidDatasetId("ODBC_TEST_DATASET"));
-  EXPECT_TRUE(IsValidDatasetId("a"));
-  EXPECT_TRUE(IsValidDatasetId(std::string(kMaxDatasetIdLength, 'a')));
+TEST(IsSafeUriPathSegment, AcceptsValuesWithoutUriInjectionChars) {
+  EXPECT_TRUE(IsSafeUriPathSegment("_bqodbc_temp_tables"));
+  EXPECT_TRUE(IsSafeUriPathSegment("my_dataset_123"));
+  EXPECT_TRUE(IsSafeUriPathSegment("my-project-123"));
+  EXPECT_TRUE(IsSafeUriPathSegment("123456789012"));
+  EXPECT_TRUE(IsSafeUriPathSegment("example.com:my-project"));
+  EXPECT_TRUE(IsSafeUriPathSegment("sub.example.com:api-project-123"));
+  // PCNT dataset IDs may contain dots, hyphens, and '>' query separators.
+  EXPECT_TRUE(IsSafeUriPathSegment("my-catalog.my-namespace"));
+  EXPECT_TRUE(IsSafeUriPathSegment("a1-a2.ns_1.nested-ns"));
+  EXPECT_TRUE(IsSafeUriPathSegment("catalog>namespace"));
+  // Non-URI-injection strings are deferred to backend validation.
+  EXPECT_TRUE(IsSafeUriPathSegment("has-hyphen"));
+  EXPECT_TRUE(IsSafeUriPathSegment("proj`;SELECT 1;--"));
 }
 
-TEST(IsValidDatasetId, RejectsInvalidIds) {
-  EXPECT_FALSE(IsValidDatasetId(""));
-  EXPECT_FALSE(IsValidDatasetId(std::string(kMaxDatasetIdLength + 1, 'a')));
-  EXPECT_FALSE(IsValidDatasetId("temp_ds`;SELECT(1);--/../missing_ds_404"));
-  EXPECT_FALSE(IsValidDatasetId("has-hyphen"));
-  EXPECT_FALSE(IsValidDatasetId("has.dot"));
-  EXPECT_FALSE(IsValidDatasetId(".."));
-  EXPECT_FALSE(IsValidDatasetId("ds/other"));
-  EXPECT_FALSE(IsValidDatasetId("ds;DROP"));
-  EXPECT_FALSE(IsValidDatasetId("ds`tick"));
-  EXPECT_FALSE(IsValidDatasetId("ds\\slash"));
-  EXPECT_FALSE(IsValidDatasetId("ds with space"));
-  EXPECT_FALSE(IsValidDatasetId("ds\nnewline"));
-  EXPECT_FALSE(IsValidDatasetId("ds\ttab"));
-  EXPECT_FALSE(IsValidDatasetId("ds\xC3\xA9"));
-}
-
-TEST(IsValidProjectId, AcceptsValidIds) {
-  EXPECT_TRUE(IsValidProjectId("my-project-123"));
-  EXPECT_TRUE(IsValidProjectId("123456789012"));
-  EXPECT_TRUE(IsValidProjectId("example.com:my-project"));
-  EXPECT_TRUE(IsValidProjectId("sub.example.com:api-project-123"));
-  EXPECT_TRUE(IsValidProjectId("MyProject123"));
-  EXPECT_TRUE(IsValidProjectId("p"));
-  EXPECT_TRUE(IsValidProjectId(std::string(kMaxProjectIdLength, 'a')));
-}
-
-TEST(IsValidProjectId, RejectsInvalidIds) {
-  EXPECT_FALSE(IsValidProjectId(""));
-  EXPECT_FALSE(IsValidProjectId(std::string(kMaxProjectIdLength + 1, 'a')));
-  EXPECT_FALSE(IsValidProjectId("-leading-hyphen"));
-  EXPECT_FALSE(IsValidProjectId("trailing-hyphen-"));
-  EXPECT_FALSE(IsValidProjectId(".leading-dot"));
-  EXPECT_FALSE(IsValidProjectId("trailing-dot."));
-  EXPECT_FALSE(IsValidProjectId(":leading-colon"));
-  EXPECT_FALSE(IsValidProjectId("trailing-colon:"));
-  EXPECT_FALSE(IsValidProjectId("."));
-  EXPECT_FALSE(IsValidProjectId(".."));
-  EXPECT_FALSE(IsValidProjectId("a..b"));
-  EXPECT_FALSE(IsValidProjectId("a.:b"));
-  EXPECT_FALSE(IsValidProjectId("a:.b"));
-  EXPECT_FALSE(IsValidProjectId("a-:b"));
-  EXPECT_FALSE(IsValidProjectId("a:b:c"));
-  EXPECT_FALSE(IsValidProjectId("proj`;SELECT 1;--"));
-  EXPECT_FALSE(IsValidProjectId("proj/../../other"));
-  EXPECT_FALSE(IsValidProjectId("proj?foo=bar"));
-  EXPECT_FALSE(IsValidProjectId("proj#frag"));
-  EXPECT_FALSE(IsValidProjectId("proj\\slash"));
-  EXPECT_FALSE(IsValidProjectId("proj with space"));
-  EXPECT_FALSE(IsValidProjectId("proj\nnewline"));
-  EXPECT_FALSE(IsValidProjectId("proj\ttab"));
-  EXPECT_FALSE(IsValidProjectId("proj_underscore"));
-  EXPECT_FALSE(IsValidProjectId("proj\xC3\xA9"));
+TEST(IsSafeUriPathSegment, RejectsEmptyDotSegmentsAndUriInjectionChars) {
+  EXPECT_FALSE(IsSafeUriPathSegment(""));
+  EXPECT_FALSE(IsSafeUriPathSegment("."));
+  EXPECT_FALSE(IsSafeUriPathSegment(".."));
+  EXPECT_FALSE(IsSafeUriPathSegment("ds/other"));
+  EXPECT_FALSE(IsSafeUriPathSegment("/leading"));
+  EXPECT_FALSE(IsSafeUriPathSegment("trailing/"));
+  EXPECT_FALSE(IsSafeUriPathSegment("temp_ds`;SELECT(1);--/../missing_ds_404"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj/../../other"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj?foo=bar"));
+  EXPECT_FALSE(IsSafeUriPathSegment("?query"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj#frag"));
+  EXPECT_FALSE(IsSafeUriPathSegment("#fragment"));
 }
 
 TEST(QuoteGoogleSqlIdentifier, QuotesAndEscapesSafely) {
@@ -337,6 +305,8 @@ TEST(QuoteGoogleSqlIdentifier, QuotesAndEscapesSafely) {
             "`my-project._bqodbc_temp_tables`");
   EXPECT_EQ(QuoteGoogleSqlIdentifier("example.com:my-project.my_dataset"),
             "`example.com:my-project.my_dataset`");
+  EXPECT_EQ(QuoteGoogleSqlIdentifier("my-project.my-catalog.my-namespace"),
+            "`my-project.my-catalog.my-namespace`");
   EXPECT_EQ(QuoteGoogleSqlIdentifier("a`b"), "`a\\`b`");
   EXPECT_EQ(QuoteGoogleSqlIdentifier("a\\b"), "`a\\\\b`");
   EXPECT_EQ(QuoteGoogleSqlIdentifier("a\\`b"), "`a\\\\\\`b`");

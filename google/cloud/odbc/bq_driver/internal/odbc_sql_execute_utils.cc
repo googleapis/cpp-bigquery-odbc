@@ -50,8 +50,7 @@ using ::google::cloud::bigquery::storage::v1::DataFormat::ARROW;
 using ::google::cloud::bigquery_v2_minimal_internal::JobReference;
 using ::google::cloud::bigquery_v2_minimal_internal::QueryRequest;
 using ::google::cloud::bigquery_v2_minimal_internal::TableFieldSchema;
-using google::cloud::odbc_bigquery_client_interface::IsValidDatasetId;
-using google::cloud::odbc_bigquery_client_interface::IsValidProjectId;
+using google::cloud::odbc_bigquery_client_interface::IsSafeUriPathSegment;
 using google::cloud::odbc_bigquery_client_interface::QuoteGoogleSqlIdentifier;
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 using ::google::cloud::bigquery_v2_minimal_internal::GetQueryResults;
@@ -1029,13 +1028,13 @@ namespace {
 StatusRecord ValidateLargeResultsIdentifiers(std::string const& caller,
                                              std::string const& project_id,
                                              std::string const& dataset_id) {
-  if (!IsValidProjectId(project_id)) {
+  if (!IsSafeUriPathSegment(project_id)) {
     std::string err_msg =
         caller + ":: Invalid Catalog (project ID): " + project_id;
     LOG(ERROR) << err_msg;
     return StatusRecord{SQLStates::k_HY000(), err_msg};
   }
-  if (!IsValidDatasetId(dataset_id)) {
+  if (!IsSafeUriPathSegment(dataset_id)) {
     std::string err_msg =
         caller + ":: Invalid LargeResultsDataSetId: " + dataset_id;
     LOG(ERROR) << err_msg;

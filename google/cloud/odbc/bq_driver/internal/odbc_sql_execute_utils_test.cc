@@ -587,69 +587,83 @@ TEST(ReadNextResultsFromStream, InvalidRecordBatchClearsStream) {
   EXPECT_FALSE(handle.GetReadRowsIterator().has_value());
 }
 
-TEST(CreateLargeDatasetIfNeeded, RejectsInvalidProjectId) {
-  StatusRecord status = CreateLargeDatasetIfNeeded(
-      /*bq_client=*/nullptr, "proj`;SELECT(1);--", "_bqodbc_temp_tables", "US",
-      "3600000", ::google::cloud::Options{});
-  EXPECT_FALSE(status.ok());
-  EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
-  EXPECT_THAT(status.message, HasSubstr("Invalid Catalog"));
-}
-
-TEST(CreateLargeDatasetIfNeeded, RejectsInvalidDatasetId) {
-  StatusRecord status = CreateLargeDatasetIfNeeded(
-      /*bq_client=*/nullptr, "valid-project-123",
-      "temp_ds`;SELECT(1);--/../missing_ds_404", "US", "3600000",
-      ::google::cloud::Options{});
-  EXPECT_FALSE(status.ok());
-  EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
-  EXPECT_THAT(status.message, HasSubstr("Invalid LargeResultsDataSetId"));
-}
-
-TEST(CreateLargeDatasetIfNeeded, AcceptsValidIdentifiersAndReachesClient) {
+TEST(CreateLargeDatasetIfNeeded, RejectsUriInjectionInProjectId) {
   for (std::string const& project_id :
-       {"valid-project-123", "example.com:my-project"}) {
+       {"proj/../../other", "proj?foo=bar", "proj#frag", "..", ""}) {
     StatusRecord status = CreateLargeDatasetIfNeeded(
         /*bq_client=*/nullptr, project_id, "_bqodbc_temp_tables", "US",
         "3600000", ::google::cloud::Options{});
     EXPECT_FALSE(status.ok());
     EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
-    EXPECT_THAT(
-        status.message,
-        HasSubstr("Invalid or null BQ Client within the connection handle"));
+    EXPECT_THAT(status.message, HasSubstr("Invalid Catalog"));
   }
 }
 
-TEST(FetchBQDataRead, RejectsInvalidCatalog) {
-  auto conn_handle = CreateConnectionHandle(true);
-  Section dsn_section;
-  dsn_section["CATALOG"] = "proj`;SELECT(1);--";
-  dsn_section["USEDEFAULTLARGERESULTSDATASET"] = "1";
-  conn_handle.SetUp(dsn_section, "TestDSN");
-
-  StatementHandle stmt_handle(&conn_handle);
-  PostQueryRequest req;
-  StatusRecord status = FetchBQDataRead(stmt_handle, req);
-  EXPECT_FALSE(status.ok());
-  EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
-  EXPECT_THAT(status.message, HasSubstr("Invalid Catalog"));
+TEST(CreateLargeDatasetIfNeeded, RejectsUriInjectionInDatasetId) {
+  for (std::string const& dataset_id :
+       {"temp_ds`;SELECT(1);--/../missing_ds_404", "ds?foo=bar", "ds#frag",
+        "..", ""}) {
+    StatusRecord status = CreateLargeDatasetIfNeeded(
+        /*bq_client=*/nullptr, "valid-project-123", dataset_id, "US", "3600000",
+        ::google::cloud::Options{});
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+    EXPECT_THAT(status.message, HasSubstr("Invalid LargeResultsDataSetId"));
+  }
 }
 
-TEST(FetchBQDataRead, RejectsInvalidLargeResultsDataSetId) {
-  auto conn_handle = CreateConnectionHandle(true);
-  Section dsn_section;
-  dsn_section["CATALOG"] = "valid-project-123";
-  dsn_section["USEDEFAULTLARGERESULTSDATASET"] = "0";
-  dsn_section["LARGERESULTSDATASETID"] =
-      "temp_ds`;SELECT(1);--/../missing_ds_404";
-  conn_handle.SetUp(dsn_section, "TestDSN");
+TEST(CreateLargeDatasetIfNeeded, AcceptsSafeIdentifiersAndReachesClient) {
+  for (std::string const& project_id :
+       {"valid-project-123", "example.com:my-project"}) {
+    for (std::string const& dataset_id :
+         {"_bqodbc_temp_tables", "my-catalog.my-namespace"}) {
+      StatusRecord status = CreateLargeDatasetIfNeeded(
+          /*bq_client=*/nullptr, project_id, dataset_id, "US", "3600000",
+          ::google::cloud::Options{});
+      EXPECT_FALSE(status.ok());
+      EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+      EXPECT_THAT(
+          status.message,
+          HasSubstr("Invalid or null BQ Client within the connection handle"));
+    }
+  }
+}
 
-  StatementHandle stmt_handle(&conn_handle);
-  PostQueryRequest req;
-  StatusRecord status = FetchBQDataRead(stmt_handle, req);
-  EXPECT_FALSE(status.ok());
-  EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
-  EXPECT_THAT(status.message, HasSubstr("Invalid LargeResultsDataSetId"));
+TEST(FetchBQDataRead, RejectsUriInjectionInCatalog) {
+  for (std::string const& catalog :
+       {"proj/../../other", "proj?foo=bar", "proj#frag"}) {
+    auto conn_handle = CreateConnectionHandle(true);
+    Section dsn_section;
+    dsn_section["CATALOG"] = catalog;
+    dsn_section["USEDEFAULTLARGERESULTSDATASET"] = "1";
+    conn_handle.SetUp(dsn_section, "TestDSN");
+
+    StatementHandle stmt_handle(&conn_handle);
+    PostQueryRequest req;
+    StatusRecord status = FetchBQDataRead(stmt_handle, req);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+    EXPECT_THAT(status.message, HasSubstr("Invalid Catalog"));
+  }
+}
+
+TEST(FetchBQDataRead, RejectsUriInjectionInLargeResultsDataSetId) {
+  for (std::string const& dataset_id :
+       {"temp_ds`;SELECT(1);--/../missing_ds_404", "ds?foo=bar", "ds#frag"}) {
+    auto conn_handle = CreateConnectionHandle(true);
+    Section dsn_section;
+    dsn_section["CATALOG"] = "valid-project-123";
+    dsn_section["USEDEFAULTLARGERESULTSDATASET"] = "0";
+    dsn_section["LARGERESULTSDATASETID"] = dataset_id;
+    conn_handle.SetUp(dsn_section, "TestDSN");
+
+    StatementHandle stmt_handle(&conn_handle);
+    PostQueryRequest req;
+    StatusRecord status = FetchBQDataRead(stmt_handle, req);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+    EXPECT_THAT(status.message, HasSubstr("Invalid LargeResultsDataSetId"));
+  }
 }
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 

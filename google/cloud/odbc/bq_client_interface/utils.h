@@ -21,7 +21,6 @@
 #include "google/cloud/internal/backoff_policy.h"
 #include "absl/log/log.h"
 #include <nlohmann/json.hpp>
-#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -44,67 +43,14 @@ struct MaxRetriesOption {
 // returns small pages (50), which multiplies sequential HTTP round trips
 constexpr std::int32_t kMetadataPageSize = 1000;
 
-// Maximum length of a BigQuery dataset ID (per BigQuery documentation).
-inline constexpr std::size_t kMaxDatasetIdLength = 1024;
-
-// Maximum length of a GCP project ID (including domain-scoped IDs).
-inline constexpr std::size_t kMaxProjectIdLength = 1024;
-
-namespace detail {
-
-inline bool IsAsciiAlphanumeric(unsigned char c) {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-         (c >= '0' && c <= '9');
-}
-
-}  // namespace detail
-
-// Validates a BigQuery dataset ID: 1-1024 ASCII letters, digits, or
-// underscores.
-inline bool IsValidDatasetId(std::string const& dataset_id) {
-  if (dataset_id.empty() || dataset_id.size() > kMaxDatasetIdLength) {
+// Validates that a URI path segment is non-empty and does not contain URI
+// injection/delimiter characters ('/', '#', '?') or bare dot-segments ('.',
+// '..'), deferring project/dataset identifier format validation to the backend.
+inline bool IsSafeUriPathSegment(std::string const& value) {
+  if (value.empty() || value == "." || value == "..") {
     return false;
   }
-  return std::all_of(dataset_id.begin(), dataset_id.end(), [](unsigned char c) {
-    return detail::IsAsciiAlphanumeric(c) || c == '_';
-  });
-}
-
-// Validates a GCP project ID (standard lowercase/digits/hyphens, numeric
-// project numbers, or domain-scoped `example.com:project-id`). Rejects empty
-// strings, path traversal (`..`, `/`), SQL metacharacters, and whitespace.
-inline bool IsValidProjectId(std::string const& project_id) {
-  if (project_id.empty() || project_id.size() > kMaxProjectIdLength) {
-    return false;
-  }
-  if (!detail::IsAsciiAlphanumeric(
-          static_cast<unsigned char>(project_id.front())) ||
-      !detail::IsAsciiAlphanumeric(
-          static_cast<unsigned char>(project_id.back()))) {
-    return false;
-  }
-  int colon_count = 0;
-  char prev = '\0';
-  for (unsigned char c : project_id) {
-    if (detail::IsAsciiAlphanumeric(c) || c == '-') {
-      prev = static_cast<char>(c);
-      continue;
-    }
-    if (c == '.') {
-      if (prev == '.' || prev == ':') {
-        return false;
-      }
-    } else if (c == ':') {
-      ++colon_count;
-      if (colon_count > 1 || prev == '.' || prev == '-') {
-        return false;
-      }
-    } else {
-      return false;
-    }
-    prev = static_cast<char>(c);
-  }
-  return true;
+  return value.find_first_of("/#?") == std::string::npos;
 }
 
 // Wraps an identifier in GoogleSQL backticks, escaping embedded backslashes
