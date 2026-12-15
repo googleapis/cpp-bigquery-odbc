@@ -360,6 +360,224 @@ TEST(Parsing, ParseConnectionStringRemoveCurlyBraces) {
   EXPECT_NE(section_resp["a"], "3}");
 }
 
+TEST(Parsing, ParseConnectionStringBracedValueWithSemicolonAndEquals) {
+  std::string conn_str =
+      "DRIVER={Google BigQuery ODBC Driver};"
+      "PrivateServiceConnectUris=BIGQUERY=bigquery.googleapis.com:443;"
+      "Catalog=test-proj;"
+      "DefaultDataset={ds;privateServiceConnectUris=BIGQUERY=127.0.0.1:8443;"
+      "logLevel=1;logPath=/tmp};"
+      "OAuthMechanism=2;";
+  StatusRecordOr<Section> section_resp_status = ParseConnectionString(conn_str);
+  ASSERT_STATUS_RECORD_OK(section_resp_status);
+  Section const& section = *section_resp_status;
+
+  EXPECT_EQ(section.size(), 5);
+  EXPECT_EQ(section.at("DRIVER"), "Google BigQuery ODBC Driver");
+  EXPECT_EQ(section.at("PrivateServiceConnectUris"),
+            "BIGQUERY=bigquery.googleapis.com:443");
+  EXPECT_EQ(section.at("Catalog"), "test-proj");
+  EXPECT_EQ(section.at("DefaultDataset"),
+            "ds;privateServiceConnectUris=BIGQUERY=127.0.0.1:8443;"
+            "logLevel=1;logPath=/tmp");
+  EXPECT_EQ(section.at("OAuthMechanism"), "2");
+  EXPECT_EQ(section.count("privateServiceConnectUris"), 0);
+  EXPECT_EQ(section.count("logLevel"), 0);
+  EXPECT_EQ(section.count("logPath"), 0);
+
+  // Trailing whitespace around braces and braced value at end of string
+  // without a trailing semicolon.
+  std::string end_str = "Key1 = { a;b=c }  ; Key2 = {x;y=z}  ";
+  StatusRecordOr<Section> end_status = ParseConnectionString(end_str);
+  ASSERT_STATUS_RECORD_OK(end_status);
+  EXPECT_EQ(end_status->size(), 2);
+  EXPECT_EQ(end_status->at("Key1"), " a;b=c ");
+  EXPECT_EQ(end_status->at("Key2"), "x;y=z");
+}
+
+TEST(Parsing, ParseConnectionStringBracedValueEscapedClosingBrace) {
+  std::string conn_str =
+      "DefaultDataset={ds}};privateServiceConnectUris=evil;pad=x};"
+      "Catalog=myproj;";
+  StatusRecordOr<Section> status = ParseConnectionString(conn_str);
+  ASSERT_STATUS_RECORD_OK(status);
+  EXPECT_EQ(status->size(), 2);
+  EXPECT_EQ(status->at("DefaultDataset"),
+            "ds};privateServiceConnectUris=evil;pad=x");
+  EXPECT_EQ(status->at("Catalog"), "myproj");
+
+  // Escaped "}}" immediately preceding the closing "}".
+  std::string trailing_brace_str = "DefaultDataset={ds;k=v}}};Catalog=myproj;";
+  StatusRecordOr<Section> trailing_status =
+      ParseConnectionString(trailing_brace_str);
+  ASSERT_STATUS_RECORD_OK(trailing_status);
+  EXPECT_EQ(trailing_status->size(), 2);
+  EXPECT_EQ(trailing_status->at("DefaultDataset"), "ds;k=v}");
+  EXPECT_EQ(trailing_status->at("Catalog"), "myproj");
+
+  // Nested '{' and multiple escaped "}}" pairs inside a braced value.
+  std::string multi_brace_str = "Key={{a}};b}}}}};Next=1;";
+  StatusRecordOr<Section> multi_status = ParseConnectionString(multi_brace_str);
+  ASSERT_STATUS_RECORD_OK(multi_status);
+  EXPECT_EQ(multi_status->size(), 2);
+  EXPECT_EQ(multi_status->at("Key"), "{a};b}}");
+  EXPECT_EQ(multi_status->at("Next"), "1");
+
+  // Escaped "}}" inside a braced value without ';' is unescaped consistently
+  // with braced values containing ';'.
+  std::string no_semi_str = "Key={a}}b};Next=1;";
+  StatusRecordOr<Section> no_semi_status = ParseConnectionString(no_semi_str);
+  ASSERT_STATUS_RECORD_OK(no_semi_status);
+  EXPECT_EQ(no_semi_status->size(), 2);
+  EXPECT_EQ(no_semi_status->at("Key"), "a}b");
+  EXPECT_EQ(no_semi_status->at("Next"), "1");
+
+  std::string no_semi_eof_str = "Key={a}}b}";
+  StatusRecordOr<Section> no_semi_eof_status =
+      ParseConnectionString(no_semi_eof_str);
+  ASSERT_STATUS_RECORD_OK(no_semi_eof_status);
+  EXPECT_EQ(no_semi_eof_status->size(), 1);
+  EXPECT_EQ(no_semi_eof_status->at("Key"), "a}b");
+
+  std::string with_semi_str = "Key={a}}b;c};Next=1;";
+  StatusRecordOr<Section> with_semi_status =
+      ParseConnectionString(with_semi_str);
+  ASSERT_STATUS_RECORD_OK(with_semi_status);
+  EXPECT_EQ(with_semi_status->size(), 2);
+  EXPECT_EQ(with_semi_status->at("Key"), "a}b;c");
+  EXPECT_EQ(with_semi_status->at("Next"), "1");
+
+  // Non-whitespace trailing characters after closing brace before ';' are
+  // rejected whether or not the braced value contains ';'.
+  std::string bad_trailing_str =
+      "DefaultDataset={ds;Evil=1}junk;OAuthMechanism=2;";
+  StatusRecordOr<Section> bad_status = ParseConnectionString(bad_trailing_str);
+  EXPECT_THAT(bad_status,
+              StatusRecordIs(SQLStates::k_HY000(), HasSubstr("Invalid")));
+
+  std::string bad_trailing_no_semi_str =
+      "DefaultDataset={ds}junk;OAuthMechanism=2;";
+  StatusRecordOr<Section> bad_no_semi_status =
+      ParseConnectionString(bad_trailing_no_semi_str);
+  EXPECT_THAT(bad_no_semi_status,
+              StatusRecordIs(SQLStates::k_HY000(), HasSubstr("Invalid")));
+
+  // Unclosed leading '{' on standard attributes is rejected per the ODBC spec.
+  std::string unclosed_mid = "a={unclosed;b=2;";
+  EXPECT_THAT(ParseConnectionString(unclosed_mid),
+              StatusRecordIs(SQLStates::k_HY000(), HasSubstr("Invalid")));
+
+  std::string unclosed_eof = "a={unclosed";
+  EXPECT_THAT(ParseConnectionString(unclosed_eof),
+              StatusRecordIs(SQLStates::k_HY000(), HasSubstr("Invalid")));
+}
+
+TEST(Parsing, ParseConnectionStringCaseInsensitiveDuplicateFields) {
+  // PascalCase before lowercase (where lowercase sorts after PascalCase in
+  // ASCII).
+  std::string conn_str =
+      "PrivateServiceConnectUris=good;"
+      "privateserviceconnecturis=evil;"
+      "PRIVATESERVICECONNECTURIS=other;";
+  StatusRecordOr<Section> status = ParseConnectionString(conn_str);
+  ASSERT_STATUS_RECORD_OK(status);
+  EXPECT_EQ(status->size(), 1);
+  EXPECT_EQ(status->at("PrivateServiceConnectUris"), "good");
+
+  // UPPERCASE before lowercase.
+  std::string upper_first = "CATALOG=first;catalog=second;";
+  StatusRecordOr<Section> upper_status = ParseConnectionString(upper_first);
+  ASSERT_STATUS_RECORD_OK(upper_status);
+  EXPECT_EQ(upper_status->size(), 1);
+  EXPECT_EQ(upper_status->at("CATALOG"), "first");
+
+  // lowercase before UPPERCASE.
+  std::string lower_first = "catalog=first;CATALOG=second;";
+  StatusRecordOr<Section> lower_status = ParseConnectionString(lower_first);
+  ASSERT_STATUS_RECORD_OK(lower_status);
+  EXPECT_EQ(lower_status->size(), 1);
+  EXPECT_EQ(lower_status->at("catalog"), "first");
+
+  // Empty first value does not block a later non-empty occurrence.
+  std::string empty_first = "Catalog=;catalog=second;";
+  StatusRecordOr<Section> empty_status = ParseConnectionString(empty_first);
+  ASSERT_STATUS_RECORD_OK(empty_status);
+  EXPECT_EQ(empty_status->size(), 1);
+  EXPECT_EQ(empty_status->at("catalog"), "second");
+}
+
+TEST(Parsing, ParseConnectionStringBracedBackwardCompatibility) {
+  // Single-level brace-wrapped JSON (e.g., BYOID_CREDENTIALSOURCE).
+  std::string byoid_simple =
+      R"(DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=4;)"
+      R"(BYOID_CREDENTIALSOURCE={{"file":"/tmp/token.txt"}};)"
+      R"(BYOID_SUBJECTTOKENTYPE=urn:ietf:params:oauth:token-type:jwt;)";
+  StatusRecordOr<Section> simple_status = ParseConnectionString(byoid_simple);
+  ASSERT_STATUS_RECORD_OK(simple_status);
+  EXPECT_EQ(simple_status->at("DRIVER"), "Google BigQuery ODBC Driver");
+  EXPECT_EQ(simple_status->at("OAuthMechanism"), "4");
+  EXPECT_EQ(simple_status->at("BYOID_CREDENTIALSOURCE"),
+            R"({"file":"/tmp/token.txt"})");
+  EXPECT_EQ(simple_status->at("BYOID_SUBJECTTOKENTYPE"),
+            "urn:ietf:params:oauth:token-type:jwt");
+
+  // Nested brace-wrapped JSON ending with "}}}" before ';'.
+  std::string byoid_nested =
+      R"(BYOID_CREDENTIALSOURCE={{"file":"/tmp/token.txt",)"
+      R"("format":{"type":"json","subject_token_field_name":"access_token"}}};)"
+      R"(OAuthMechanism=4;)";
+  StatusRecordOr<Section> nested_status = ParseConnectionString(byoid_nested);
+  ASSERT_STATUS_RECORD_OK(nested_status);
+  EXPECT_EQ(
+      nested_status->at("BYOID_CREDENTIALSOURCE"),
+      R"({"file":"/tmp/token.txt","format":{"type":"json","subject_token_field_name":"access_token"}})");
+  EXPECT_EQ(nested_status->at("OAuthMechanism"), "4");
+
+  // Nested brace-wrapped JSON at end of string without trailing ';'.
+  std::string byoid_eof =
+      R"(OAuthMechanism=4;BYOID_CREDENTIALSOURCE={{"file":"/tmp/token.txt",)"
+      R"("format":{"type":"text"}}})";
+  StatusRecordOr<Section> eof_status = ParseConnectionString(byoid_eof);
+  ASSERT_STATUS_RECORD_OK(eof_status);
+  EXPECT_EQ(eof_status->at("BYOID_CREDENTIALSOURCE"),
+            R"({"file":"/tmp/token.txt","format":{"type":"text"}})");
+
+  // Legacy brace-wrapped JSON followed by a braced attribute (e.g., DRIVER).
+  std::string byoid_before_braced =
+      R"(BYOID_CREDENTIALSOURCE={{"file":"x"}};)"
+      R"(DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=4;)";
+  StatusRecordOr<Section> before_braced_status =
+      ParseConnectionString(byoid_before_braced);
+  ASSERT_STATUS_RECORD_OK(before_braced_status);
+  EXPECT_EQ(before_braced_status->size(), 3);
+  EXPECT_EQ(before_braced_status->at("BYOID_CREDENTIALSOURCE"),
+            R"({"file":"x"})");
+  EXPECT_EQ(before_braced_status->at("DRIVER"), "Google BigQuery ODBC Driver");
+  EXPECT_EQ(before_braced_status->at("OAuthMechanism"), "4");
+
+  // Case-insensitive attribute name with nested JSON followed by a braced
+  // attribute.
+  std::string byoid_lower_nested_before_braced =
+      R"(byoid_credentialsource={{"file":"/tmp/token.txt",)"
+      R"("format":{"type":"json"}}};DRIVER={Google BigQuery ODBC Driver};)";
+  StatusRecordOr<Section> lower_nested_status =
+      ParseConnectionString(byoid_lower_nested_before_braced);
+  ASSERT_STATUS_RECORD_OK(lower_nested_status);
+  EXPECT_EQ(lower_nested_status->size(), 2);
+  EXPECT_EQ(lower_nested_status->at("byoid_credentialsource"),
+            R"({"file":"/tmp/token.txt","format":{"type":"json"}})");
+  EXPECT_EQ(lower_nested_status->at("DRIVER"), "Google BigQuery ODBC Driver");
+
+  // Unbraced value containing a literal closing brace preserves legacy
+  // behavior.
+  std::string unmatched_close = "a=trailing};b=2;";
+  StatusRecordOr<Section> unmatched_status =
+      ParseConnectionString(unmatched_close);
+  ASSERT_STATUS_RECORD_OK(unmatched_status);
+  EXPECT_EQ(unmatched_status->at("a"), "trailing}");
+  EXPECT_EQ(unmatched_status->at("b"), "2");
+}
+
 TEST(FilterUsingOdbcRegex, UseBaseRegex) {
   auto regex = CastOdbcRegexToCppRegex("abcde");
 
