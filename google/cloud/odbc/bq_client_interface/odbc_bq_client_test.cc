@@ -14,6 +14,8 @@
 
 #include "google/cloud/odbc/bq_client_interface/odbc_bq_client.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
+#include "google/cloud/common_options.h"
+#include "google/cloud/universe_domain_options.h"
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +25,14 @@ namespace google::cloud::odbc_bigquery_client_interface {
 using google::cloud::odbc_bigquery_client_interface::ODBCBQClient;
 using google::cloud::odbc_testing_utils::StatusRecordIs;
 using ::testing::HasSubstr;
+
+class ODBCBQClientTestPeer {
+ public:
+  static odbc_internal::StatusRecordOr<ODBCBQClient::ClientConnections>
+  CreateClientConnections(ConnProps const& conn_props) {
+    return ODBCBQClient::CreateClientConnections(conn_props);
+  }
+};
 
 TEST(ODBCBQClient, CreateBQClientFailsWithInvalidCredentials) {
   auto odbc_bq_client =
@@ -35,6 +45,76 @@ TEST(ODBCBQClient, CreateBQClientFailsWithInvalidCredentials) {
       StatusRecordIs(expected_sql_state, expected_message);
 
   EXPECT_THAT(odbc_bq_client, expected_status);
+}
+
+TEST(ODBCBQClient, BigQueryPscEndpointOnlyAppliesToBigQueryRestClients) {
+  ConnProps props{};
+  props.auth_mechanism = OauthMechanism::kApplicationDefault;
+  props.quota_project_id = "test-quota-project";
+  props.psc =
+      "BIGQUERY=https://bigquery-psc.p.googleapis.com,"
+      "READ_API=bigquerystorage-psc.p.googleapis.com:443";
+
+  auto connections = ODBCBQClientTestPeer::CreateClientConnections(props);
+  ASSERT_STATUS_RECORD_OK(connections);
+
+  // BIGQUERY= endpoint applies to all BigQuery REST clients.
+  EXPECT_EQ(connections->job_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "https://bigquery-psc.p.googleapis.com");
+  EXPECT_EQ(connections->dataset_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "https://bigquery-psc.p.googleapis.com");
+  EXPECT_EQ(connections->project_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "https://bigquery-psc.p.googleapis.com");
+  EXPECT_EQ(connections->table_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "https://bigquery-psc.p.googleapis.com");
+
+  // READ_API= endpoint applies to BigQuery Storage Read client.
+  EXPECT_EQ(connections->bigquery_read_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "bigquerystorage-psc.p.googleapis.com:443");
+
+  // Resource Manager and Service Usage clients must NOT reuse the BIGQUERY=
+  // endpoint override from rest_options.
+  EXPECT_EQ(connections->project_rm_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "cloudresourcemanager.googleapis.com");
+  EXPECT_EQ(connections->service_usage_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "serviceusage.googleapis.com");
+
+  // Base options such as UserProjectOption are still propagated.
+  EXPECT_EQ(connections->project_rm_connection->options()
+                .get<google::cloud::UserProjectOption>(),
+            "test-quota-project");
+  EXPECT_EQ(connections->service_usage_connection->options()
+                .get<google::cloud::UserProjectOption>(),
+            "test-quota-project");
+}
+
+TEST(ODBCBQClient,
+     ResourceManagerAndServiceUsageUseUniverseDomainInsteadOfBigQueryPsc) {
+  ConnProps props{};
+  props.auth_mechanism = OauthMechanism::kApplicationDefault;
+  props.gcd.enable_gcd = true;
+  props.gcd.universe_domain = "custom.example.com";
+  props.psc = "BIGQUERY=https://bigquery-psc.p.custom.example.com";
+
+  auto connections = ODBCBQClientTestPeer::CreateClientConnections(props);
+  ASSERT_STATUS_RECORD_OK(connections);
+
+  EXPECT_EQ(connections->job_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "https://bigquery-psc.p.custom.example.com");
+  EXPECT_EQ(connections->project_rm_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "cloudresourcemanager.custom.example.com");
+  EXPECT_EQ(connections->service_usage_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "serviceusage.custom.example.com");
 }
 
 #ifdef _WIN32

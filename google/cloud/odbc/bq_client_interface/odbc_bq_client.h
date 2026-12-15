@@ -272,6 +272,35 @@ class ODBCBQClient {
   }
 
  private:
+  friend class ODBCBQClientTestPeer;
+
+  struct ClientConnections {
+    std::shared_ptr<
+        ::google::cloud::bigquery_v2_minimal_internal::DatasetConnection>
+        dataset_connection;
+    std::shared_ptr<
+        ::google::cloud::bigquery_v2_minimal_internal::BigQueryJobConnection>
+        job_connection;
+    std::shared_ptr<
+        ::google::cloud::bigquery_v2_minimal_internal::ProjectConnection>
+        project_connection;
+    std::shared_ptr<::google::cloud::resourcemanager_v3::ProjectsConnection>
+        project_rm_connection;
+    std::shared_ptr<::google::cloud::serviceusage_v1::ServiceUsageConnection>
+        service_usage_connection;
+    std::shared_ptr<
+        ::google::cloud::bigquery_v2_minimal_internal::TableConnection>
+        table_connection;
+    std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator>
+        access_token_generator;
+    std::shared_ptr<
+        ::google::cloud::bigquery_storage_v1::BigQueryReadConnection>
+        bigquery_read_connection;
+  };
+
+  static odbc_internal::StatusRecordOr<ClientConnections>
+  CreateClientConnections(ConnProps const& conn_props);
+
   ODBCBQClient(
       ::google::cloud::bigquery_v2_minimal_internal::DatasetClient
           dataset_client,

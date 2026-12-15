@@ -155,8 +155,8 @@ google::cloud::ProxyConfig CreateProxyConfig(std::string hostname,
 
 }  // namespace
 
-StatusRecordOr<std::shared_ptr<ODBCBQClient>> ODBCBQClient::CreateBQClient(
-    ConnProps const& conn_props) {
+StatusRecordOr<ODBCBQClient::ClientConnections>
+ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
   // 1. Initialize Options and set Proxy/SSL settings FIRST
   google::cloud::Options options;
 
@@ -270,7 +270,7 @@ StatusRecordOr<std::shared_ptr<ODBCBQClient>> ODBCBQClient::CreateBQClient(
     rest_options.set<google::cloud::EndpointOption>(bigquery_endpoint);
   }
 
-  JobClient job_client = JobClient(MakeBigQueryJobConnection(rest_options));
+  auto job_connection = MakeBigQueryJobConnection(rest_options);
 
   // Catalog clients (Dataset, Project, Table) in google-cloud-cpp minimal rest
   // stub have a known bug where headers are duplicated if UserProjectOption is
@@ -278,11 +278,9 @@ StatusRecordOr<std::shared_ptr<ODBCBQClient>> ODBCBQClient::CreateBQClient(
   Options catalog_options = rest_options;
   catalog_options.unset<google::cloud::UserProjectOption>();
 
-  DatasetClient dataset_client =
-      DatasetClient(MakeDatasetConnection(catalog_options));
-  ProjectClient project_client =
-      ProjectClient(MakeProjectConnection(catalog_options));
-  TableClient table_client = TableClient(MakeTableConnection(catalog_options));
+  auto dataset_connection = MakeDatasetConnection(catalog_options);
+  auto project_connection = MakeProjectConnection(catalog_options);
+  auto table_connection = MakeTableConnection(catalog_options);
   std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator> generator =
       ::google::cloud::oauth2::MakeAccessTokenGenerator(*(*credentials));
 
@@ -339,22 +337,43 @@ StatusRecordOr<std::shared_ptr<ODBCBQClient>> ODBCBQClient::CreateBQClient(
     read_options.set<google::cloud::GrpcCredentialOption>(ssl_creds);
   }
 #endif
-  BigQueryReadClient bigquery_read_client =
-      BigQueryReadClient(MakeBigQueryReadConnection(read_options));
+  auto bigquery_read_connection = MakeBigQueryReadConnection(read_options);
 
-  // Create the resource manager project client.
-  ::google::cloud::resourcemanager_v3::ProjectsClient project_rm_client =
-      ::google::cloud::resourcemanager_v3::ProjectsClient(
-          ::google::cloud::resourcemanager_v3::MakeProjectsConnection(
-              rest_options));
+  // Create the resource manager project client from base options so a
+  // BIGQUERY= PSC endpoint override is not applied to Resource Manager.
+  auto project_rm_connection =
+      ::google::cloud::resourcemanager_v3::MakeProjectsConnection(options);
 
-  // Create the service usage client.
-  ServiceUsageClient service_usage_client =
-      ServiceUsageClient(MakeServiceUsageConnection(rest_options));
+  // Create the service usage client from base options so a BIGQUERY= PSC
+  // endpoint override is not applied to Service Usage.
+  auto service_usage_connection = MakeServiceUsageConnection(options);
 
+  return ClientConnections{std::move(dataset_connection),
+                           std::move(job_connection),
+                           std::move(project_connection),
+                           std::move(project_rm_connection),
+                           std::move(service_usage_connection),
+                           std::move(table_connection),
+                           std::move(generator),
+                           std::move(bigquery_read_connection)};
+}
+
+StatusRecordOr<std::shared_ptr<ODBCBQClient>> ODBCBQClient::CreateBQClient(
+    ConnProps const& conn_props) {
+  auto connections = CreateClientConnections(conn_props);
+  if (!connections) {
+    return connections.GetStatusRecord();
+  }
   return std::shared_ptr<ODBCBQClient>(new ODBCBQClient(
-      dataset_client, job_client, project_client, project_rm_client,
-      service_usage_client, table_client, generator, bigquery_read_client));
+      DatasetClient(std::move(connections->dataset_connection)),
+      JobClient(std::move(connections->job_connection)),
+      ProjectClient(std::move(connections->project_connection)),
+      ::google::cloud::resourcemanager_v3::ProjectsClient(
+          std::move(connections->project_rm_connection)),
+      ServiceUsageClient(std::move(connections->service_usage_connection)),
+      TableClient(std::move(connections->table_connection)),
+      std::move(connections->access_token_generator),
+      BigQueryReadClient(std::move(connections->bigquery_read_connection))));
 }
 
 StatusRecordOr<AccessToken> ODBCBQClient::GetOAuth2Token() {
