@@ -414,4 +414,124 @@ TEST(WriteRowset, EmptyResultSetReturnsNoData) {
   }
 }
 
+TEST(WriteRowset, SkipsAllNullArdRecordInMultiRowFetch) {
+  StatementHandle stmt_handle = CreateStatementHandle();
+  constexpr int kRowArraySize = 2;
+
+  // Bind column 1 with all-null pointers in ARD.
+  DescriptorHandle& ard = stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
+  DescriptorRecord all_null_rec;
+  all_null_rec.concise_type = SQL_C_SBIGINT;
+  all_null_rec.data_ptr = nullptr;
+  all_null_rec.indicator_ptr = nullptr;
+  all_null_rec.octet_length_ptr = nullptr;
+  ard.BindNewDescriptorRecord(1, all_null_rec);
+
+  // Bind column 2 normally to verify other bound columns still populate.
+  std::vector<SQLBIGINT> col2_buf(kRowArraySize, 0);
+  std::vector<SQLLEN> col2_ind(kRowArraySize, 0);
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLBindColInternal(&stmt_handle, 2, SQL_C_SBIGINT, col2_buf.data(),
+                               sizeof(SQLBIGINT), col2_ind.data()));
+
+  stmt_handle.GetResultSet().row_schema = {
+      {0, BQDataType::kInt64},
+      {1, BQDataType::kInt64},
+  };
+  DSValue v10;
+  DSValue v20;
+  ArithmeticToDSValue<SQLBIGINT>(10, v10);
+  ArithmeticToDSValue<SQLBIGINT>(20, v20);
+  // Include a NULL value in col 0 on row 1 to ensure all-null ARD skips cleanly
+  // without failing with 22002.
+  stmt_handle.GetResultSet().rows.emplace_back(DSRow{kNullValue, v10});
+  stmt_handle.GetResultSet().rows.emplace_back(DSRow{v10, v20});
+
+  ard.GetHeaderRecord().array_size = kRowArraySize;
+  ard.GetHeaderRecord().bind_type = SQL_BIND_BY_COLUMN;
+
+  DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+  SQLULEN rows_processed = 0;
+  ird.GetHeaderRecord().rows_processed_ptr = &rows_processed;
+
+  stmt_handle.GetResultSet().cursor++;
+  StatusRecord status_record =
+      WriteRowset(stmt_handle, kRowArraySize, ard, ird);
+  EXPECT_TRUE(status_record.ok());
+  EXPECT_EQ(rows_processed, 2);
+  EXPECT_EQ(col2_buf[0], 10);
+  EXPECT_EQ(col2_buf[1], 20);
+}
+
+TEST(WriteRowset, SkipsUnboundArdRecordWithBindOffsetAndRowNum) {
+  StatementHandle stmt_handle = CreateStatementHandle();
+  DescriptorHandle& ard = stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
+  DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+
+  // Even with a non-zero bind offset and multiple rows, unbound column
+  // indicator and length buffers must remain unchanged.
+  SQLLEN bind_offset = sizeof(SQLLEN);
+  ard.GetHeaderRecord().bind_offset_ptr = &bind_offset;
+  ard.GetHeaderRecord().bind_type = SQL_BIND_BY_COLUMN;
+  constexpr int kRowArraySize = 2;
+  ard.GetHeaderRecord().array_size = kRowArraySize;
+
+  SQLULEN rows_processed = 0;
+  ird.GetHeaderRecord().rows_processed_ptr = &rows_processed;
+
+  std::vector<SQLLEN> int_ind(4, -999);
+  std::vector<SQLLEN> int_octet(4, -999);
+  DescriptorRecord int_rec;
+  int_rec.concise_type = SQL_C_CHAR;
+  int_rec.data_ptr = nullptr;
+  int_rec.indicator_ptr = int_ind.data();
+  int_rec.octet_length_ptr = int_octet.data();
+  ard.BindNewDescriptorRecord(1, int_rec);
+
+  std::vector<SQLLEN> str_ind(4, -999);
+  std::vector<SQLLEN> str_octet(4, -999);
+  DescriptorRecord str_rec;
+  str_rec.concise_type = SQL_C_WCHAR;
+  str_rec.data_ptr = nullptr;
+  str_rec.indicator_ptr = str_ind.data();
+  str_rec.octet_length_ptr = str_octet.data();
+  ard.BindNewDescriptorRecord(2, str_rec);
+
+  stmt_handle.GetResultSet().row_schema = {
+      {0, BQDataType::kInt64},
+      {1, BQDataType::kString},
+  };
+
+  DSValue int_val;
+  DSValue str_val;
+  ArithmeticToDSValue<SQLBIGINT>(12345, int_val);
+  StringToDSValue("\xE4\xBD\xA0\xE5\xA5\xBD", str_val);
+  // Batch 1: row 0 is NULL, row 1 (row_num >= 1) is non-NULL.
+  stmt_handle.GetResultSet().rows.emplace_back(DSRow{kNullValue, kNullValue});
+  stmt_handle.GetResultSet().rows.emplace_back(DSRow{int_val, str_val});
+  // Batch 2: row 0 is non-NULL, row 1 (row_num >= 1) is NULL.
+  stmt_handle.GetResultSet().rows.emplace_back(DSRow{int_val, str_val});
+  stmt_handle.GetResultSet().rows.emplace_back(DSRow{kNullValue, kNullValue});
+
+  std::vector<SQLLEN> const expected(4, -999);
+
+  stmt_handle.GetResultSet().cursor++;
+  StatusRecord status = WriteRowset(stmt_handle, kRowArraySize, ard, ird);
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(rows_processed, 2);
+  EXPECT_EQ(int_ind, expected);
+  EXPECT_EQ(int_octet, expected);
+  EXPECT_EQ(str_ind, expected);
+  EXPECT_EQ(str_octet, expected);
+
+  stmt_handle.GetResultSet().cursor++;
+  status = WriteRowset(stmt_handle, kRowArraySize, ard, ird);
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(rows_processed, 2);
+  EXPECT_EQ(int_ind, expected);
+  EXPECT_EQ(int_octet, expected);
+  EXPECT_EQ(str_ind, expected);
+  EXPECT_EQ(str_octet, expected);
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal

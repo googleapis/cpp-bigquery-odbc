@@ -200,6 +200,18 @@ TEST(ConvertFromArithmeticDsValue, ToSqlCFloat) {
   FromArithmeticToArithmeticTest<double, SQLREAL>(-1.1, -1.1, SQL_C_FLOAT);
 }
 
+TEST(ConvertFromArithmeticDsValue, NullDestinationBufferReturnsHY090) {
+  DSValue ds_value;
+  ArithmeticToDSValue<int64_t>(42, ds_value);
+  SQLLEN result_len = 0;
+  DataBuffer dest_data = {SQL_C_SBIGINT, nullptr, sizeof(SQLBIGINT),
+                          &result_len};
+  StatusRecord status =
+      ConvertFromArithmeticDSValue<int64_t>(ds_value, dest_data);
+  EXPECT_THAT(status, StatusRecIs(SQLStates::k_HY090(),
+                                  StrEq("Destination buffer is null")));
+}
+
 TEST(ConvertFromArithmeticDsValue, ToSqlCSShort) {
   FromArithmeticToArithmeticTest<int64_t, SQLSMALLINT>(42, 42, SQL_C_SSHORT);
   FromArithmeticToArithmeticTest<int64_t, SQLSMALLINT>(
