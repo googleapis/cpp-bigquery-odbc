@@ -789,6 +789,7 @@ SQLRETURN SQLBindParameterInternal(
   temp_apd_record.octet_length = buffer_length;
   temp_apd_record.octet_length_ptr = str_len_or_ind_ptr;
   temp_apd_record.indicator_ptr = str_len_or_ind_ptr;
+  temp_apd_record.is_data_null = false;
 
   apd.BindNewDescriptorRecord(parameter_number, temp_apd_record);
   ipd.BindNewDescriptorRecord(parameter_number, temp_ipd_record);
@@ -1490,12 +1491,13 @@ SQLRETURN SQLPutDataInternal(SQLHSTMT statement_handle, SQLPOINTER data,
                                           "Invalid string or buffer length."});
   }
 
-  // Handle NULL data
-  if (str_len_or_ind_ptr == SQL_NULL_DATA ||
-      (str_len_or_ind_ptr == 0 && data)) {
-    // store empty string as null-terminated
-    apd_rec.data_buffer.assign(sizeof(apd.GetType()), '\0');
-    // Mark SQLPutData called at lease once
+  // Handle NULL or zero-length data
+  if (str_len_or_ind_ptr == SQL_NULL_DATA || str_len_or_ind_ptr == 0) {
+    apd_rec.is_data_null = (str_len_or_ind_ptr == SQL_NULL_DATA);
+    if (apd_rec.is_data_null) {
+      apd_rec.data_buffer.clear();
+    }
+    // Mark SQLPutData called at least once
     stmt_handle.SetIsPartialPutdataCalled(true);
     return SQL_SUCCESS;
   }
@@ -1530,6 +1532,7 @@ SQLRETURN SQLPutDataInternal(SQLHSTMT statement_handle, SQLPOINTER data,
 
   // Handle data insertion if valid
   if (data && str_len_or_ind_ptr > 0) {
+    apd_rec.is_data_null = false;
     char const* char_data = static_cast<char const*>(data);
     apd_rec.data_buffer.insert(apd_rec.data_buffer.end(), char_data,
                                char_data + str_len_or_ind_ptr);
@@ -1583,6 +1586,7 @@ SQLRETURN SQLParamDataInternal(SQLHSTMT statement_handle,
     if (indicator == SQL_DATA_AT_EXEC ||
         indicator <= SQL_LEN_DATA_AT_EXEC_OFFSET) {
       param.data_buffer.clear();
+      param.is_data_null = false;
       if (param_or_target_value != nullptr) {
         *param_or_target_value = param.data_ptr;
       }
