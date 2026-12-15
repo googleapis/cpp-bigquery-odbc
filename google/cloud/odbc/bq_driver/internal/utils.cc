@@ -847,9 +847,113 @@ bool IsLegacyJsonAttribute(std::string const& upper_field) {
 
 }  // namespace
 
+bool IsSensitiveConnectionAttribute(std::string_view key) {
+  std::string_view const trimmed = absl::StripAsciiWhitespace(key);
+  return absl::EqualsIgnoreCase(trimmed, "PWD") ||
+         absl::EqualsIgnoreCase(trimmed, "PASSWORD") ||
+         absl::EqualsIgnoreCase(trimmed, "PROXYPWD") ||
+         absl::EqualsIgnoreCase(trimmed, "REFRESHTOKEN") ||
+         absl::EqualsIgnoreCase(trimmed, "CLIENTSECRET") ||
+         absl::EqualsIgnoreCase(trimmed, "BYOID_CREDENTIALSOURCE") ||
+         absl::EndsWithIgnoreCase(trimmed, "_ENC");
+}
+
+std::string RedactConnectionAttribute(std::string_view key,
+                                      std::string_view value) {
+  if (IsSensitiveConnectionAttribute(key)) {
+    return value.empty() ? std::string() : "****";
+  }
+  return std::string(value);
+}
+
+std::string RedactConnectionString(std::string_view conn_str) {
+  std::string result;
+  result.reserve(conn_str.size());
+  std::size_t pos = 0;
+  std::size_t const len = conn_str.size();
+
+  while (pos < len) {
+    // Scan up to '=' or ';' to locate the attribute key.
+    std::size_t scan = pos;
+    std::size_t eq_pos = std::string_view::npos;
+    while (scan < len && conn_str[scan] != ';') {
+      if (conn_str[scan] == '=' && eq_pos == std::string_view::npos) {
+        eq_pos = scan;
+        break;
+      }
+      ++scan;
+    }
+
+    if (eq_pos == std::string_view::npos) {
+      std::string_view const segment = conn_str.substr(pos, scan - pos);
+      if (absl::StripAsciiWhitespace(segment).empty()) {
+        result.append(segment);
+      } else {
+        result.append("<invalid>");
+      }
+      if (scan < len) {
+        result.push_back(';');
+        pos = scan + 1;
+      } else {
+        break;
+      }
+      continue;
+    }
+
+    // Only scan braces for sensitive values. For other attributes, honor
+    // ParseConnectionString's semicolon delimiter so a malformed brace
+    // cannot hide a subsequent credential from redaction.
+    std::string_view const key = conn_str.substr(pos, eq_pos - pos);
+    std::size_t const val_start = eq_pos + 1;
+    std::size_t val_scan = val_start;
+    while (val_scan < len &&
+           std::isspace(static_cast<unsigned char>(conn_str[val_scan])) != 0) {
+      ++val_scan;
+    }
+
+    if (IsSensitiveConnectionAttribute(key) && val_scan < len &&
+        conn_str[val_scan] == '{') {
+      int brace_depth = 1;
+      ++val_scan;
+      while (val_scan < len && brace_depth > 0) {
+        if (conn_str[val_scan] == '{') {
+          ++brace_depth;
+        } else if (conn_str[val_scan] == '}') {
+          if (brace_depth == 1 && val_scan + 1 < len &&
+              conn_str[val_scan + 1] == '}') {
+            val_scan += 2;
+            continue;
+          }
+          --brace_depth;
+        }
+        ++val_scan;
+      }
+    }
+
+    while (val_scan < len && conn_str[val_scan] != ';') {
+      ++val_scan;
+    }
+
+    std::string_view const value =
+        conn_str.substr(val_start, val_scan - val_start);
+    result.append(key);
+    result.push_back('=');
+    result.append(RedactConnectionAttribute(key, value));
+
+    if (val_scan < len) {
+      result.push_back(';');
+      pos = val_scan + 1;
+    } else {
+      break;
+    }
+  }
+
+  return result;
+}
+
 StatusRecordOr<Section> ParseConnectionString(std::string& str) {
-  LOG(INFO) << "ParseConnectionString:: Received connection string: " << str
-            << std::endl;
+  LOG(INFO) << "ParseConnectionString:: Received connection string: "
+            << RedactConnectionString(str);
   Section section;
   std::set<std::string> seen_upper_keys;
   std::size_t const n = str.size();
@@ -871,12 +975,7 @@ StatusRecordOr<Section> ParseConnectionString(std::string& str) {
     std::size_t const eq_pos = str.find('=', pos);
     if (eq_pos == std::string::npos ||
         (semi_pos != std::string::npos && eq_pos > semi_pos)) {
-      std::size_t const part_end =
-          (semi_pos == std::string::npos) ? n : semi_pos;
-      std::string bad_part = str.substr(pos, part_end - pos);
-      Trim(bad_part);
-      LOG(ERROR) << "ParseConnectionString:: Invalid Connection String part: "
-                 << bad_part;
+      LOG(ERROR) << "ParseConnectionString:: Invalid connection string part.";
       return StatusRecord{SQLStates::k_HY000(), "Invalid Connection String"};
     }
 
@@ -897,10 +996,7 @@ StatusRecordOr<Section> ParseConnectionString(std::string& str) {
         str[val_start] == '{') {
       std::size_t const closing_brace = FindClosingBrace(str, val_start);
       if (closing_brace == std::string::npos) {
-        std::string bad_part = str.substr(pos);
-        Trim(bad_part);
-        LOG(ERROR) << "ParseConnectionString:: Invalid Connection String part: "
-                   << bad_part;
+        LOG(ERROR) << "ParseConnectionString:: Invalid connection string part.";
         return StatusRecord{SQLStates::k_HY000(), "Invalid Connection String"};
       }
       std::size_t after_close = closing_brace + 1;
@@ -909,13 +1005,7 @@ StatusRecordOr<Section> ParseConnectionString(std::string& str) {
         ++after_close;
       }
       if (after_close < n && str[after_close] != ';') {
-        std::size_t const next_delim = str.find(';', after_close);
-        std::size_t const part_end =
-            (next_delim == std::string::npos) ? n : next_delim;
-        std::string bad_part = str.substr(pos, part_end - pos);
-        Trim(bad_part);
-        LOG(ERROR) << "ParseConnectionString:: Invalid Connection String part: "
-                   << bad_part;
+        LOG(ERROR) << "ParseConnectionString:: Invalid connection string part.";
         return StatusRecord{SQLStates::k_HY000(), "Invalid Connection String"};
       }
       value = UnescapeBracedValue(str, val_start + 1, closing_brace);

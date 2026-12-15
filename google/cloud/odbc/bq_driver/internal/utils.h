@@ -425,6 +425,21 @@ odbc_internal::StatusRecordOr<std::shared_ptr<Sections>> ParseConfig(
 
 #endif  //_WIN32
 
+// Returns true if the ODBC connection attribute key holds sensitive
+// credentials or encrypted secrets (case-insensitive).
+bool IsSensitiveConnectionAttribute(std::string_view key);
+
+// Returns "****" for non-empty values of sensitive connection attributes,
+// or the original value otherwise.
+std::string RedactConnectionAttribute(std::string_view key,
+                                      std::string_view value);
+
+// Returns a copy of an ODBC connection string with sensitive attribute values
+// replaced by "****" and malformed segments (missing '=') replaced by
+// "<invalid>". Handles braced sensitive values containing ';' and treats
+// semicolons in other values as delimiters, matching ParseConnectionString.
+std::string RedactConnectionString(std::string_view conn_str);
+
 odbc_internal::StatusRecordOr<Section> ParseConnectionString(std::string& str);
 
 // Common validation used by both SQLTables and SQLColumns
