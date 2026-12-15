@@ -127,6 +127,9 @@ odbc_internal::StatusRecordOr<AccessToken> GetOAuth2Token(
 ///////////////////////////////////////////////
 // Helper functions for external authentication
 ///////////////////////////////////////////////
+odbc_internal::StatusRecordOr<nlohmann::json> ParseByoidCredentialSourceJson(
+    std::string const& byoid_creds_source);
+
 odbc_internal::StatusRecordOr<nlohmann::json> CreateJsonCredsObject(
     std::string const& byoid_aud_url, std::string const& byoid_creds_source,
     std::string const& byoid_pool_user_project,

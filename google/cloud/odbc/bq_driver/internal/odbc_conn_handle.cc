@@ -329,6 +329,15 @@ ConnectionHandle& ConnectionHandle::operator=(
 StatusRecord ConnectionHandle::ValidateExternalUser(
     Authentication const& auth) {
   if (auth.conn_props.auth_mechanism == OauthMechanism::kExternalUser) {
+    if (GetByoidHostPolicy() == ByoidHostPolicy::kDisabled) {
+      LOG(ERROR) << "ConnectionHandle::ValidateExternalUser:: External account "
+                    "/ BYOID authentication is disabled by host administrator "
+                    "policy";
+      return StatusRecord{
+          SQLStates::k_HY000(),
+          "External account / BYOID authentication (OAuthMechanism=4) is "
+          "disabled by host administrator policy"};
+    }
     if (!auth.conn_props.credentials_file_path.empty()) {
       // KeyFilePath takes precedence.
       return StatusRecord::Ok();
@@ -548,6 +557,15 @@ odbc_internal::StatusRecord ConnectionHandle::ValidateBYOIDProperties(
                   "token type: "
                << byoid_subj_token_type;
     return StatusRecord{SQLStates::k_HY000(), "Invalid subject token type"};
+  }
+
+  // Validate that BYOID_CREDENTIALSOURCE parses as a non-empty JSON object.
+  auto parsed_creds_source = google::cloud::odbc_bigquery_client_interface::
+      ParseByoidCredentialSourceJson(byoid_creds_src);
+  if (!parsed_creds_source) {
+    LOG(ERROR) << "ConnectionHandle::ValidateBYOIDProperties:: "
+               << parsed_creds_source.GetStatusRecord().message;
+    return parsed_creds_source.GetStatusRecord();
   }
 
   return StatusRecord::Ok();

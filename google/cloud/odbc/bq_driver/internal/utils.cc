@@ -1180,6 +1180,168 @@ std::string GetOdbcTraceConfigPath() {
 #endif  // _WIN32
 }
 
+ByoidHostPolicy ParseByoidHostPolicy(std::string_view value) {
+  std::string_view const trimmed = absl::StripAsciiWhitespace(value);
+  if (trimmed.empty() || absl::EqualsIgnoreCase(trimmed, "allow")) {
+    return ByoidHostPolicy::kAllow;
+  }
+  if (absl::EqualsIgnoreCase(trimmed, "dsn_only")) {
+    return ByoidHostPolicy::kDsnOnly;
+  }
+  if (absl::EqualsIgnoreCase(trimmed, "disabled")) {
+    return ByoidHostPolicy::kDisabled;
+  }
+  LOG(ERROR) << "ParseByoidHostPolicy:: Unrecognized BYOIDPolicy value '"
+             << trimmed << "'; failing closed to disabled";
+  return ByoidHostPolicy::kDisabled;
+}
+
+ByoidHostPolicy GetByoidHostPolicyFromSections(Sections const& sections) {
+  ByoidHostPolicy policy = ByoidHostPolicy::kAllow;
+  for (auto const& [section_name, entries] : sections) {
+    if (!absl::EqualsIgnoreCase(section_name, "Driver")) {
+      continue;
+    }
+    for (auto const& [key, val] : entries) {
+      if (absl::EqualsIgnoreCase(key, kByoidPolicyKey)) {
+        policy = std::max(policy, ParseByoidHostPolicy(val));
+      }
+    }
+  }
+  return policy;
+}
+
+#ifndef _WIN32
+ByoidHostPolicy ResolveByoidHostPolicy(
+    std::vector<std::string> const& config_paths,
+    std::optional<std::string> const& env_value) {
+  ByoidHostPolicy policy = ByoidHostPolicy::kAllow;
+  for (std::string const& path : config_paths) {
+    if (path.empty()) {
+      continue;
+    }
+    auto sections_status = ParseConfig(path);
+    if (sections_status.Ok() && *sections_status) {
+      policy =
+          std::max(policy, GetByoidHostPolicyFromSections(**sections_status));
+    }
+  }
+  if (env_value && !env_value->empty()) {
+    policy = std::max(policy, ParseByoidHostPolicy(*env_value));
+  }
+  return policy;
+}
+#endif  // !_WIN32
+
+ByoidHostPolicy GetByoidHostPolicy() {
+  auto env_val = google::cloud::internal::GetEnv(kByoidPolicyEnvVar.c_str());
+  std::optional<std::string> env_opt;
+  if (env_val) {
+    env_opt = *env_val;
+  }
+#ifndef _WIN32
+  std::vector<std::string> config_paths;
+  constexpr char kSystemDriverIniPath[] = "/etc/googlebigqueryodbc.ini";
+  config_paths.emplace_back(kSystemDriverIniPath);
+  std::string trace_config_path = GetOdbcTraceConfigPath();
+  if (!trace_config_path.empty() && trace_config_path != kSystemDriverIniPath) {
+    config_paths.push_back(std::move(trace_config_path));
+  }
+  return ResolveByoidHostPolicy(config_paths, env_opt);
+#else
+  ByoidHostPolicy policy = ByoidHostPolicy::kAllow;
+  auto driver_section = GetSectionWin(GetOdbcTraceConfigPath() + "\\Driver",
+                                      HKEY_LOCAL_MACHINE, /*log_error=*/false);
+  if (driver_section.Ok() && *driver_section) {
+    for (auto const& [key, val] : **driver_section) {
+      if (absl::EqualsIgnoreCase(key, kByoidPolicyKey)) {
+        policy = std::max(policy, ParseByoidHostPolicy(val));
+      }
+    }
+  }
+  if (env_opt && !env_opt->empty()) {
+    policy = std::max(policy, ParseByoidHostPolicy(*env_opt));
+  }
+  return policy;
+#endif  // !_WIN32
+}
+
+bool IsByoidAttributeKey(std::string_view upper_key) {
+  return absl::StartsWith(upper_key, "BYOID_");
+}
+
+bool IsExternalAuthMechanismValue(std::string_view value) {
+  if (value.empty()) {
+    return false;
+  }
+  try {
+    int parsed = std::stoi(std::string(value));
+    return parsed ==
+           static_cast<int>(google::cloud::odbc_bigquery_client_interface::
+                                OauthMechanism::kExternalUser);
+  } catch (std::exception const&) {
+    return false;
+  }
+}
+
+StatusRecord ValidateByoidHostPolicy(Section const& conn_str_upper_params,
+                                     Section const& effective_upper_section,
+                                     std::string const& dsn_name,
+                                     ByoidHostPolicy policy) {
+  if (policy == ByoidHostPolicy::kAllow) {
+    return StatusRecord::Ok();
+  }
+
+  auto has_external_auth = [](Section const& section) {
+    auto it = section.find("OAUTHMECHANISM");
+    return it != section.end() && IsExternalAuthMechanismValue(it->second);
+  };
+  auto has_byoid_attr = [](Section const& section) {
+    for (auto const& [key, val] : section) {
+      if (IsByoidAttributeKey(key) && !val.empty()) {
+        return true;
+      }
+    }
+    return false;
+  };
+  auto has_non_empty_key = [](Section const& section, std::string const& key) {
+    auto it = section.find(key);
+    return it != section.end() && !it->second.empty();
+  };
+
+  bool const effective_is_external = has_external_auth(effective_upper_section);
+  bool const conn_str_sets_external = has_external_auth(conn_str_upper_params);
+  bool const conn_str_sets_byoid = has_byoid_attr(conn_str_upper_params);
+
+  if (policy == ByoidHostPolicy::kDisabled) {
+    if (effective_is_external || conn_str_sets_external ||
+        conn_str_sets_byoid) {
+      LOG(ERROR) << "ValidateByoidHostPolicy:: External account / BYOID "
+                    "authentication is disabled by host administrator policy";
+      return StatusRecord{
+          SQLStates::k_HY000(),
+          "External account / BYOID authentication (OAuthMechanism=4) is "
+          "disabled by host administrator policy"};
+    }
+    return StatusRecord::Ok();
+  }
+
+  // ByoidHostPolicy::kDsnOnly
+  if (conn_str_sets_external || conn_str_sets_byoid ||
+      (effective_is_external &&
+       (dsn_name.empty() ||
+        has_non_empty_key(conn_str_upper_params, "KEYFILEPATH")))) {
+    LOG(ERROR) << "ValidateByoidHostPolicy:: Connection-string External "
+                  "account / BYOID attributes are blocked by host "
+                  "administrator policy (dsn_only)";
+    return StatusRecord{
+        SQLStates::k_HY000(),
+        "External account / BYOID authentication (OAuthMechanism=4 / BYOID_*) "
+        "is restricted to DSN configuration by host administrator policy"};
+  }
+  return StatusRecord::Ok();
+}
+
 std::vector<std::string> SplitTableTypes(std::string const& table_types) {
   std::vector<std::string> types = Split(table_types, ",");
   for (auto& type : types) {

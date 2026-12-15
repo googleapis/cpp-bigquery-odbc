@@ -42,6 +42,7 @@ using google::cloud::odbc_bq_driver_internal::ConnStrTraceOptionsAllowed;
 using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::Dsn;
 using google::cloud::odbc_bq_driver_internal::EnvironmentHandle;
+using google::cloud::odbc_bq_driver_internal::GetByoidHostPolicy;
 using google::cloud::odbc_bq_driver_internal::GetDefaultPemFile;
 using google::cloud::odbc_bq_driver_internal::GetDsnSection;
 using google::cloud::odbc_bq_driver_internal::GetTraceOptsFile;
@@ -55,6 +56,7 @@ using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using google::cloud::odbc_bq_driver_internal::UpdateMaxThreadsOption;
 using google::cloud::odbc_bq_driver_internal::UpdateTraceOption;
 using google::cloud::odbc_bq_driver_internal::ValidateAllowedAttributes;
+using google::cloud::odbc_bq_driver_internal::ValidateByoidHostPolicy;
 using google::cloud::odbc_bq_driver_internal::ValidateConnectionStringBuffers;
 using google::cloud::odbc_bq_driver_internal::ValidateInputStringLength;
 using google::cloud::odbc_internal::SQLStates;
@@ -367,13 +369,14 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
     }
   }
 
-  Section dsn_section;
+  Section conn_str_params;
   for (auto const& it : connection_params_resp) {
     std::string property = it.first;
     std::string value = it.second;
     GetUpperStr(property);
-    dsn_section[property] = value;
+    conn_str_params[property] = value;
   }
+  Section dsn_section = conn_str_params;
   // Tracing specified via connection string takes priority only when
   // explicitly enabled in driver configuration.
   if (allow_conn_str_trace) {
@@ -404,6 +407,13 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
     }
   }
   ApplyMaxThreadsFromSection(dsn_section);
+  StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
+      conn_str_params, dsn_section, dsn_name, GetByoidHostPolicy());
+  if (!byoid_policy_status.ok()) {
+    LOG(ERROR) << "SQLDriverConnect::ValidateByoidHostPolicy:: "
+               << byoid_policy_status.message;
+    return LogAndReturnCode(*handle_ref, byoid_policy_status);
+  }
   // Populate the DSN info inside the handle.
   // This wasn't being called before.
   handle_ref->SetUp(dsn_section, dsn_name);
@@ -491,6 +501,13 @@ SQLRETURN SQLConnectInternal(SQLHDBC conn_handle, SQLCHAR* server_name,
     dsn_section["OAUTHMECHANISM"] =
         std::to_string(static_cast<int>(OauthMechanism::kServiceAccount));
     dsn_section["KEYFILEPATH"] = auth_string_str;
+  }
+  StatusRecord byoid_policy_status =
+      ValidateByoidHostPolicy({}, dsn_section, dsn_name, GetByoidHostPolicy());
+  if (!byoid_policy_status.ok()) {
+    LOG(ERROR) << "SQLConnect::ValidateByoidHostPolicy:: "
+               << byoid_policy_status.message;
+    return LogAndReturnCode(handle_ref, byoid_policy_status);
   }
   // Populate the DSN info inside the handle.
   // This wasn't being called before.
@@ -636,15 +653,16 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
 
   auto connection_params_resp = *connection_params_resp_status;
 
-  Section dsn_section;
+  Section conn_str_params;
   for (auto const& it : connection_params_resp) {
     std::string property = it.first;
     std::string value = it.second;
     GetUpperStr(property);
-    dsn_section[property] = value;
+    conn_str_params[property] = value;
     LOG(INFO) << "SQLBrowseConnect:: Connection string params:: " << property
               << " : " << RedactConnectionAttribute(property, value);
   }
+  Section dsn_section = conn_str_params;
 
   StatusRecord validation_status =
       ValidateAllowedAttributes(handle_ref, dsn_section);
@@ -663,6 +681,13 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
       GetUpperStr(property);
       dsn_section[property] = it.second;
     }
+  }
+  StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
+      conn_str_params, dsn_section, dsn_name, GetByoidHostPolicy());
+  if (!byoid_policy_status.ok()) {
+    LOG(ERROR) << "SQLBrowseConnect::ValidateByoidHostPolicy:: "
+               << byoid_policy_status.message;
+    return LogAndReturnCode(*handle_ref, byoid_policy_status);
   }
   handle_ref->SetUp(dsn_section, dsn_name);
   auto missing_att_str = GetMissingAttributesStr(handle_ref);
