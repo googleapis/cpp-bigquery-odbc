@@ -23,6 +23,7 @@
 #include "google/cloud/odbc/testing/bq_driver_utils/status_utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -1180,6 +1181,195 @@ TEST(SQLProcedureColumnsInternal, FailureCatalognameissearchpattern) {
   StatusRecord status_record = GetLastStatusRecord(handle);
   EXPECT_EQ(status_record.sql_state, SQLStates::k_HY090());
   EXPECT_EQ(status_record.message, "Catalog name cannot be a search pattern");
+}
+
+TEST(SQLSpecialColumns, FailureNegativeStringLengthsReturnHy090) {
+  StatementHandle handle;
+
+  EXPECT_EQ(SQL_ERROR, SQLSpecialColumnsInternal(
+                           &handle, SQL_BEST_ROWID, kSqlCatalog, -5,
+                           kSqlDataset, kSqlDatasetLen, kSqlPKTable,
+                           kSqlPKTableLen, SQL_SCOPE_SESSION, SQL_NULLABLE));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR, SQLSpecialColumnsInternal(
+                           &handle, SQL_BEST_ROWID, kSqlCatalog, kSqlCatalogLen,
+                           kSqlDataset, -1, kSqlPKTable, kSqlPKTableLen,
+                           SQL_SCOPE_SESSION, SQL_NULLABLE));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR, SQLSpecialColumnsInternal(
+                           &handle, SQL_BEST_ROWID, kSqlCatalog, kSqlCatalogLen,
+                           kSqlDataset, kSqlDatasetLen, kSqlPKTable, -2,
+                           SQL_SCOPE_SESSION, SQL_NULLABLE));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+}
+
+TEST(SQLForeignKeys, FailureNegativeStringLengthsReturnHy090) {
+  StatementHandle handle;
+
+  // Each of the 6 length arguments must reject negative values != SQL_NTS.
+  EXPECT_EQ(SQL_ERROR,
+            SQLForeignKeysInternal(
+                &handle, kSqlCatalog, -5, kSqlDataset, kSqlDatasetLen,
+                kSqlPKTable, kSqlPKTableLen, kSqlCatalog, kSqlCatalogLen,
+                kSqlDataset, kSqlDatasetLen, kSqlFKTable, kSqlFKTableLen));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLForeignKeysInternal(
+                &handle, kSqlCatalog, kSqlCatalogLen, kSqlDataset, -2,
+                kSqlPKTable, kSqlPKTableLen, kSqlCatalog, kSqlCatalogLen,
+                kSqlDataset, kSqlDatasetLen, kSqlFKTable, kSqlFKTableLen));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLForeignKeysInternal(
+                &handle, kSqlCatalog, kSqlCatalogLen, kSqlDataset,
+                kSqlDatasetLen, kSqlPKTable, -1, kSqlCatalog, kSqlCatalogLen,
+                kSqlDataset, kSqlDatasetLen, kSqlFKTable, kSqlFKTableLen));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLForeignKeysInternal(
+                &handle, kSqlCatalog, kSqlCatalogLen, kSqlDataset,
+                kSqlDatasetLen, kSqlPKTable, kSqlPKTableLen, kSqlCatalog, -4,
+                kSqlDataset, kSqlDatasetLen, kSqlFKTable, kSqlFKTableLen));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLForeignKeysInternal(
+                &handle, kSqlCatalog, kSqlCatalogLen, kSqlDataset,
+                kSqlDatasetLen, kSqlPKTable, kSqlPKTableLen, kSqlCatalog,
+                kSqlCatalogLen, kSqlDataset, -5, kSqlFKTable, kSqlFKTableLen));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLForeignKeysInternal(
+                &handle, kSqlCatalog, kSqlCatalogLen, kSqlDataset,
+                kSqlDatasetLen, kSqlPKTable, kSqlPKTableLen, kSqlCatalog,
+                kSqlCatalogLen, kSqlDataset, kSqlDatasetLen, kSqlFKTable, -5));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+}
+
+TEST(SQLForeignKeys, HonorsExplicitNonNulTerminatedLengths) {
+  StatementHandle handle;
+  // Different trailing suffixes past the explicit lengths must not be read;
+  // both PK and FK catalog/schema slice to "cat" and "ds", so validation
+  // passes the PK==FK equality checks and reaches the null-connection check.
+  std::vector<SQLCHAR> pk_cat = {'c', 'a', 't', '1', '1'};
+  std::vector<SQLCHAR> fk_cat = {'c', 'a', 't', '2', '2'};
+  std::vector<SQLCHAR> pk_schema = {'d', 's', 'A'};
+  std::vector<SQLCHAR> fk_schema = {'d', 's', 'B'};
+  std::vector<SQLCHAR> pk_tbl = {'t', '1', 'X'};
+  std::vector<SQLCHAR> fk_tbl = {'t', '2', 'Y'};
+
+  ASSERT_EQ(SQL_ERROR,
+            SQLForeignKeysInternal(&handle, pk_cat.data(), 3, pk_schema.data(),
+                                   2, pk_tbl.data(), 2, fk_cat.data(), 3,
+                                   fk_schema.data(), 2, fk_tbl.data(), 2));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY013());
+}
+
+TEST(SQLStatistics, NegativeLengthsReturnHy090AndZeroTableLenHonored) {
+  using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
+  using google::cloud::odbc_bq_driver_internal::DescriptorType;
+
+  auto conn_handle = CreateConnectionHandle(true);
+  DescriptorHandle ard(DescriptorType::kARD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle apd(DescriptorType::kAPD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ird(DescriptorType::kIRD, SQL_DESC_ALLOC_AUTO);
+  DescriptorHandle ipd(DescriptorType::kIPD, SQL_DESC_ALLOC_AUTO);
+  StatementHandle handle(&conn_handle, {ard, apd, ird, ipd});
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLStatisticsInternal(&handle, kSqlCatalog, -1, kSqlDataset,
+                                  kSqlDatasetLen, kSqlPKTable, kSqlPKTableLen,
+                                  SQL_INDEX_ALL, SQL_QUICK));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLStatisticsInternal(&handle, kSqlCatalog, kSqlCatalogLen,
+                                  kSqlDataset, -5, kSqlPKTable, kSqlPKTableLen,
+                                  SQL_INDEX_ALL, SQL_QUICK));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLStatisticsInternal(&handle, kSqlCatalog, kSqlCatalogLen,
+                                  kSqlDataset, kSqlDatasetLen, kSqlPKTable, -2,
+                                  SQL_INDEX_ALL, SQL_QUICK));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  // Non-NUL-terminated table buffer with explicit length 0 must be treated as
+  // empty (returning SQL_SUCCESS with an empty result set) rather than reading
+  // the buffer contents.
+  std::vector<SQLCHAR> table_slice = {'d', 's', '.', 't', 'b'};
+  EXPECT_EQ(SQL_SUCCESS, SQLStatisticsInternal(
+                             &handle, kSqlCatalog, kSqlCatalogLen, nullptr, 0,
+                             table_slice.data(), 0, SQL_INDEX_ALL, SQL_QUICK));
+}
+
+TEST(SQLProcedureColumnsInternal, NegativeColumnNameLenReturnsHy090) {
+  auto conn_handle = CreateConnectionHandle(true);
+  StatementHandle handle(&conn_handle);
+
+  ASSERT_EQ(SQL_ERROR, SQLProcedureColumnsInternal(
+                           &handle, kSqlCatalog, kSqlCatalogLen, kSqlDataset,
+                           kSqlDatasetLen, kSqlProcedure, kSqlProcedureLen,
+                           kSqlColumn, -5));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+}
+
+TEST(SQLPrimaryKeys, NegativeLengthsReturnHy090EvenWithNullCatalogAndDsn) {
+  CreateConnectedHandleWithDsn();
+  StatementHandle handle(connection_handle);
+
+  EXPECT_EQ(SQL_ERROR, SQLPrimaryKeysInternal(&handle, nullptr, -5, kSqlDataset,
+                                              kSqlDatasetLen, kSqlPKTable,
+                                              kSqlPKTableLen));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR, SQLPrimaryKeysInternal(&handle, kSqlCatalog,
+                                              kSqlCatalogLen, kSqlDataset, -2,
+                                              kSqlPKTable, kSqlPKTableLen));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  EXPECT_EQ(SQL_ERROR, SQLPrimaryKeysInternal(&handle, kSqlCatalog,
+                                              kSqlCatalogLen, kSqlDataset,
+                                              kSqlDatasetLen, kSqlPKTable, -1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+
+  FreeHandles();
+}
+
+TEST(SQLColumnsW, HonorsSchemaLengthAndRejectsNegativeLengths) {
+  CreateConnectedHandleWithDsn();
+  StatementHandle handle(connection_handle);
+
+  // Negative schemaNameLen must return SQL_ERROR (not throw std::length_error).
+  std::vector<SQLWCHAR> w_schema = {'d', 's', '1'};
+  EXPECT_EQ(SQL_ERROR, ::SQLColumnsW(&handle, nullptr, 0, w_schema.data(), -5,
+                                     nullptr, 0, nullptr, 0));
+
+  // With catalogName == nullptr and catalogNameLen == 0, an explicit
+  // non-NUL-terminated schemaName slice must have its length converted using
+  // schemaNameLen (not catalogNameLen) and pass parameter validation down to
+  // the null-client check (HY000, not HY090).
+  std::vector<SQLWCHAR> w_schema_slice = {'d', 's', 0x00E9, 'X'};
+  std::vector<SQLWCHAR> w_table_slice = {'t', 'b', 'Y'};
+  EXPECT_EQ(SQL_ERROR, ::SQLColumnsW(&handle, nullptr, 0, w_schema_slice.data(),
+                                     3, w_table_slice.data(), 2, nullptr, 0));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY000());
+
+  // Non-NUL-terminated catalog slice ending before '%' must pass search-pattern
+  // validation (reaching null-client HY000 instead of HY090).
+  std::vector<SQLWCHAR> w_catalog_slice = {'p', 'r', 'o', 'j', '%'};
+  EXPECT_EQ(SQL_ERROR, ::SQLColumnsW(&handle, w_catalog_slice.data(), 4,
+                                     w_schema_slice.data(), 3,
+                                     w_table_slice.data(), 2, nullptr, 0));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY000());
+
+  FreeHandles();
 }
 
 }  // namespace google::cloud::odbc_bq_driver

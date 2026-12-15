@@ -16,6 +16,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_desc_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_env_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include <gtest/gtest.h>
@@ -294,6 +295,71 @@ TEST(SQLSetDescFieldInternal, SetSqlDescNameEmptybuffer) {
   EXPECT_TRUE(handle.HasDescriptorRecord(1));
   EXPECT_EQ("", handle.GetDescriptorRecord(1).name);
   EXPECT_EQ(SQL_UNNAMED, handle.GetDescriptorRecord(1).unnamed);
+}
+
+TEST(SQLSetDescFieldInternal, SetSqlDescNameNonNulTerminatedSlice) {
+  DescriptorHandle handle(DescriptorType::kIPD);
+  std::vector<SQLCHAR> non_nul = {'c', 'o', 'l', '_', '1'};
+
+  auto status =
+      SQLSetDescFieldInternal(&handle, 1, SQL_DESC_NAME, non_nul.data(), 5);
+  ASSERT_EQ(SQL_SUCCESS, status);
+  EXPECT_EQ("col_1", handle.GetDescriptorRecord(1).name);
+  EXPECT_EQ(SQL_NAMED, handle.GetDescriptorRecord(1).unnamed);
+
+  SQLCHAR embedded[] = {'a', 'b', '\0', 'c', 'd'};
+  status = SQLSetDescFieldInternal(&handle, 1, SQL_DESC_NAME, embedded, 5);
+  ASSERT_EQ(SQL_SUCCESS, status);
+  EXPECT_EQ("ab", handle.GetDescriptorRecord(1).name);
+}
+
+TEST(SQLSetDescFieldW, HonorsByteLengthZeroNullAndRejectsNegativeLength) {
+  DescriptorHandle handle(DescriptorType::kIPD);
+  size_t const wire_sz =
+      google::cloud::odbc_bq_driver_internal::WireWcharSize();
+
+  // Explicit byte length on a non-NUL-terminated wide slice (including a
+  // multi-byte UTF-8 character) slices to the exact code-unit count and passes
+  // the converted UTF-8 byte length.
+  std::vector<SQLWCHAR> non_nul = {'a', 'b', 'c', static_cast<SQLWCHAR>(0x00E9),
+                                   'X', 'Y'};
+  ASSERT_EQ(SQL_SUCCESS,
+            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, non_nul.data(),
+                               static_cast<SQLINTEGER>(4 * wire_sz)));
+  EXPECT_EQ("abc\xC3\xA9", handle.GetDescriptorRecord(1).name);
+  EXPECT_EQ(SQL_NAMED, handle.GetDescriptorRecord(1).unnamed);
+
+  // SQL_NTS reads full NUL-terminated wide string.
+  std::vector<SQLWCHAR> nts = {'p', 'a', 'r', 'a', 'm', 0};
+  ASSERT_EQ(SQL_SUCCESS,
+            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, nts.data(), SQL_NTS));
+  EXPECT_EQ("param", handle.GetDescriptorRecord(1).name);
+  EXPECT_EQ(SQL_NAMED, handle.GetDescriptorRecord(1).unnamed);
+
+  // Null pointer clears an existing descriptor name.
+  ASSERT_EQ(SQL_SUCCESS,
+            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, nullptr, 0));
+  EXPECT_EQ("", handle.GetDescriptorRecord(1).name);
+  EXPECT_EQ(SQL_UNNAMED, handle.GetDescriptorRecord(1).unnamed);
+
+  // Restore a non-empty name so zero length must clear it as well.
+  ASSERT_EQ(SQL_SUCCESS,
+            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, nts.data(), SQL_NTS));
+  EXPECT_EQ("param", handle.GetDescriptorRecord(1).name);
+  EXPECT_EQ(SQL_NAMED, handle.GetDescriptorRecord(1).unnamed);
+
+  // Zero byte length produces empty unnamed descriptor without reading buffer.
+  ASSERT_EQ(SQL_SUCCESS,
+            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, non_nul.data(), 0));
+  EXPECT_EQ("", handle.GetDescriptorRecord(1).name);
+  EXPECT_EQ(SQL_UNNAMED, handle.GetDescriptorRecord(1).unnamed);
+
+  // Negative length != SQL_NTS returns SQL_ERROR with HY090 diagnostic.
+  EXPECT_EQ(SQL_ERROR,
+            ::SQLSetDescFieldW(&handle, 1, SQL_DESC_NAME, non_nul.data(), -5));
+  ASSERT_FALSE(handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY090(),
+            handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
 }
 
 TEST(SQLSetDescFieldInternal, SetSqlDescNumPrecRadix) {
