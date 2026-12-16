@@ -236,27 +236,7 @@ class TraceOptionsResetGuard {
     // tests override options_file_ via CreateTraceOptionsFile.
     (void)GetTraceOptsFile();
   }
-  ~TraceOptionsResetGuard() {
-    // Destroy the active sink before resetting TraceOptions so ~FileLogSink()
-    // cannot write its rotated current_file_index_ back after we zero it.
-    FileLogSink::InitializeFileLog(nullptr);
-    if (auto opts = TraceOptions::GetTraceOption()) {
-      {
-        std::lock_guard<std::mutex> lock(opts->m);
-        opts->log_level = 0;
-        opts->logging_enabled = false;
-        opts->allow_conn_str_trace_options = false;
-        opts->log_path.clear();
-        opts->max_file_size = kDefaultLogFileSizeKb;
-        opts->max_file_count = kDefaultLogFileCount;
-        opts->max_threads = kDefaultMaxThreads;
-        opts->current_file_index = 0;
-        opts->cached_logging_enabled.store(false, std::memory_order_relaxed);
-        opts->needs_init.store(true, std::memory_order_release);
-      }
-      absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
-    }
-  }
+  ~TraceOptionsResetGuard() { TraceOptions::ResetForTesting(); }
 };
 
 }  // namespace
@@ -512,7 +492,14 @@ TEST(FileLogSink, RotationRefusesSymlinkTarget) {
     LOG(INFO) << "symlink_rotate_" << i << "_" << payload;
   }
 
-  // Victim file must not have received rotated log output.
+  // Verify initial log file was written (proving logging ran and rotation to
+  // _1.log was attempted) and victim file received no rotated output.
+  auto const file0 = tmp.path() / (kLogTraceFileName + "_0.log");
+  auto const file2 = tmp.path() / (kLogTraceFileName + "_2.log");
+  EXPECT_TRUE(std::filesystem::exists(file0, ec));
+  EXPECT_GT(std::filesystem::file_size(file0, ec), 0U);
+  EXPECT_FALSE(std::filesystem::exists(file2, ec));
+
   std::ifstream ifs(victim);
   std::string contents((std::istreambuf_iterator<char>(ifs)),
                        std::istreambuf_iterator<char>());
@@ -559,13 +546,16 @@ TEST(FileLogSinkConcurrency, ConcurrentInitializeFileLogIsSafe) {
   for (int t = 0; t < kThreads; ++t) {
     threads.emplace_back([&, t]() {
       for (int i = 0; i < kIterations; ++i) {
-        if (i % 4 == 0) {
+        if (i % 5 == 0) {
           FileLogSink::InitializeFileLog(opts);
-        } else if (i % 4 == 1) {
+        } else if (i % 5 == 1) {
           TraceOptions::InitializeLogging(false);
-        } else if (i % 4 == 2) {
+        } else if (i % 5 == 2) {
           UpdateTraceOption(3, tmp.path().string(), 2000, 50,
                             kDefaultMaxThreads);
+        } else if (i % 5 == 3) {
+          UpdateTraceOption(0, std::nullopt, std::nullopt, std::nullopt,
+                            std::nullopt);
         } else {
           LOG(INFO) << "concurrent log thread=" << t << " iter=" << i;
         }
@@ -575,6 +565,19 @@ TEST(FileLogSinkConcurrency, ConcurrentInitializeFileLogIsSafe) {
   for (auto& th : threads) {
     th.join();
   }
+
+  // Re-enabling after concurrent enable/disable churn must leave an active
+  // sink that writes subsequent log entries to disk.
+  UpdateTraceOption(3, tmp.path().string(), 2000, 50, kDefaultMaxThreads);
+  EXPECT_TRUE(TraceOptions::InitializeLogging(false));
+  LOG(INFO) << "post_concurrent_enable_marker";
+
+  auto const log_file = GetLogFileWithIndex(tmp.path().string());
+  std::ifstream ifs(log_file);
+  ASSERT_TRUE(ifs.is_open()) << "expected log file at " << log_file;
+  std::string contents((std::istreambuf_iterator<char>(ifs)),
+                       std::istreambuf_iterator<char>());
+  EXPECT_THAT(contents, ::testing::HasSubstr("post_concurrent_enable_marker"));
 }
 
 #ifdef WIN32

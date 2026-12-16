@@ -419,9 +419,8 @@ void UpdateTraceOption(std::optional<int> log_level,
 
     if (log_level) {
       trace_options->log_level = *log_level;
-      trace_options->logging_enabled = (*log_level > 0);
     }
-    if (trace_options->logging_enabled) {
+    if (trace_options->log_level > 0) {
       if (log_path) trace_options->log_path = *log_path;
       if (log_file_size && *log_file_size > 0) {
         trace_options->max_file_size = *log_file_size;
@@ -433,7 +432,8 @@ void UpdateTraceOption(std::optional<int> log_level,
         trace_options->max_threads = *max_threads;
       }
     }
-    trace_options->needs_init.store(true, std::memory_order_release);
+    trace_options->init_state.store(TraceOptions::InitState::kNeedsInit,
+                                    std::memory_order_release);
   }
 
   TraceOptions::InitializeLogging(true);
@@ -459,8 +459,8 @@ void FileLogSink::InitializeFileLog(
   if (new_sink->IsOpen()) {
     absl::log_internal::AddLogSink(new_sink.get());
     new_sink->is_registered_ = true;
+    file_sink_ = std::move(new_sink);
   }
-  file_sink_ = std::move(new_sink);
 }
 
 bool TraceOptions::InitializeLogging(bool is_trace_override) {
@@ -474,32 +474,37 @@ bool TraceOptions::InitializeLogging(bool is_trace_override) {
   auto const& trace_opts = GetTraceOptsFile().GetValue();
 
   // Lock-free fast path for steady-state calls on hot ODBC API entry points.
-  if (!is_trace_override &&
-      !trace_opts->needs_init.load(std::memory_order_acquire)) {
-    return trace_opts->cached_logging_enabled.load(std::memory_order_relaxed);
+  if (!is_trace_override) {
+    auto const state = trace_opts->init_state.load(std::memory_order_acquire);
+    if (state != InitState::kNeedsInit) {
+      return state == InitState::kEnabled;
+    }
   }
 
   std::unique_lock<std::mutex> lock(trace_opts->m);
-  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfinity);
 
   // If logging is disabled, return false.
   if (trace_opts->log_level <= 0) {
     bool const was_enabled = trace_opts->logging_enabled;
     trace_opts->logging_enabled = false;
-    trace_opts->cached_logging_enabled.store(false, std::memory_order_relaxed);
-    trace_opts->needs_init.store(false, std::memory_order_release);
+    trace_opts->init_state.store(InitState::kDisabled,
+                                 std::memory_order_release);
     absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
     lock.unlock();
     if (was_enabled || is_trace_override) {
-      FileLogSink::InitializeFileLog(nullptr);
+      // Pass `trace_opts` (not nullptr) so FileLogSink::InitializeFileLog
+      // re-reads `log_level` under `file_sink_mu_` and `trace_opts->m`. If a
+      // concurrent thread re-enabled logging before we acquire `file_sink_mu_`,
+      // this preserves an active sink instead of destroying it.
+      FileLogSink::InitializeFileLog(trace_opts);
     }
     return false;
   }
 
   // Logging already initialized and no override requested.
   if (trace_opts->logging_enabled && !is_trace_override) {
-    trace_opts->cached_logging_enabled.store(true, std::memory_order_relaxed);
-    trace_opts->needs_init.store(false, std::memory_order_release);
+    trace_opts->init_state.store(InitState::kEnabled,
+                                 std::memory_order_release);
     return true;
   }
 
@@ -507,12 +512,31 @@ bool TraceOptions::InitializeLogging(bool is_trace_override) {
       GetAbslSeverity(static_cast<LogLevel>(trace_opts->log_level));
   absl::SetMinLogLevel(static_cast<absl::LogSeverityAtLeast>(log_severity));
   trace_opts->logging_enabled = true;
-  trace_opts->cached_logging_enabled.store(true, std::memory_order_relaxed);
-  trace_opts->needs_init.store(false, std::memory_order_release);
+  trace_opts->init_state.store(InitState::kEnabled, std::memory_order_release);
   lock.unlock();
 
   FileLogSink::InitializeFileLog(trace_opts);
   return true;
+}
+
+void TraceOptions::ResetForTesting() {
+  // Destroy the active sink before resetting TraceOptions so ~FileLogSink()
+  // cannot write its rotated current_file_index_ back after we zero it.
+  FileLogSink::InitializeFileLog(nullptr);
+  if (auto opts = TraceOptions::GetTraceOption()) {
+    std::lock_guard<std::mutex> lock(opts->m);
+    opts->log_level = 0;
+    opts->logging_enabled = false;
+    opts->is_file_closed = false;
+    opts->allow_conn_str_trace_options = false;
+    opts->log_path.clear();
+    opts->max_file_size = kDefaultLogFileSizeKb;
+    opts->max_file_count = kDefaultLogFileCount;
+    opts->max_threads = kDefaultMaxThreads;
+    opts->current_file_index = 0;
+    opts->init_state.store(InitState::kNeedsInit, std::memory_order_release);
+    absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
+  }
 }
 
 StatusRecordOr<std::shared_ptr<TraceOptions>>
@@ -593,7 +617,8 @@ TraceOptions::CreateTraceOptionsFile(
       options_file_->max_file_count = log_file_count;
       options_file_->max_file_size = log_file_size;
       options_file_->max_threads = max_threads;
-      options_file_->needs_init.store(true, std::memory_order_release);
+      options_file_->init_state.store(TraceOptions::InitState::kNeedsInit,
+                                      std::memory_order_release);
     }
   }
   return options_file_;

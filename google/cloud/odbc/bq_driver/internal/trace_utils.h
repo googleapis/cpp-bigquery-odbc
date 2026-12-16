@@ -117,12 +117,23 @@ struct TraceOptions {
 
   static bool InitializeLogging(bool is_trace_override = false);
 
-  // Shared members.
+  // Resets singleton trace state and destroys any active FileLogSink.
+  // Intended for unit test isolation only.
+  static void ResetForTesting();
+
+  enum class InitState : std::uint8_t {
+    kNeedsInit,
+    kDisabled,
+    kEnabled,
+  };
+
+  // Shared members (guarded by `m`, except atomic `init_state`).
+  // Lock ordering: `TraceOptions::mu_` and `FileLogSink::file_sink_mu_` must
+  // always be acquired before `TraceOptions::m`, never while holding `m`.
   bool logging_enabled{false};
   bool is_file_closed{false};
   bool allow_conn_str_trace_options{false};
-  std::atomic<bool> needs_init{true};
-  std::atomic<bool> cached_logging_enabled{false};
+  std::atomic<InitState> init_state{InitState::kNeedsInit};
   int log_level{0};
   int max_file_count{kDefaultLogFileCount};  // max number of log files (50).
   int max_file_size{
@@ -165,6 +176,8 @@ class FileLogSink : public absl::LogSink {
 
  private:
   static std::unique_ptr<FileLogSink> file_sink_;
+  // Serializes `file_sink_` lifecycle transitions. Must be acquired before
+  // `TraceOptions::m` (FileLogSink ctor/dtor lock `opts_->m`).
   static std::mutex file_sink_mu_;
 
   std::shared_ptr<TraceOptions> opts_;

@@ -31,18 +31,14 @@
 #include "google/cloud/odbc/testing/utils/scoped_log_capture.h"
 #ifndef _WIN32
 #include "google/cloud/internal/getenv.h"
-#include <filesystem>
-#include <fstream>
 #endif
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <optional>
 #include <sqlucode.h>
 #include <string>
 #include <vector>
@@ -53,7 +49,6 @@ using google::cloud::odbc_bq_driver::ToSqlChar;
 using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
 using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::EnvironmentHandle;
-using google::cloud::odbc_bq_driver_internal::FileLogSink;
 using google::cloud::odbc_bq_driver_internal::GetTraceOptsFile;
 using google::cloud::odbc_bq_driver_internal::
     kAllowConnectionStringTraceOptions;
@@ -488,52 +483,33 @@ struct ScopedTraceState {
     std::filesystem::create_directories(dir, ec);
   }
   ~ScopedTraceState() {
-    // Destroy the active sink before resetting TraceOptions so ~FileLogSink()
-    // cannot write its rotated current_file_index_ back after we zero it.
-    FileLogSink::InitializeFileLog(nullptr);
-    if (auto opts = TraceOptions::GetTraceOption()) {
-      {
-        std::lock_guard<std::mutex> lock(opts->m);
-        opts->log_level = 0;
-        opts->logging_enabled = false;
-        opts->allow_conn_str_trace_options = false;
-        opts->log_path.clear();
-        opts->max_file_size = kDefaultLogFileSizeKb;
-        opts->max_file_count = kDefaultLogFileCount;
-        opts->max_threads = kDefaultMaxThreads;
-        opts->current_file_index = 0;
-        opts->cached_logging_enabled.store(false, std::memory_order_relaxed);
-        opts->needs_init.store(true, std::memory_order_release);
-      }
-      absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
-    }
+    TraceOptions::ResetForTesting();
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
   }
 };
 
 #ifndef _WIN32
-class ScopedEnvVar {
- public:
-  ScopedEnvVar(std::string name, std::string const& value)
-      : name_(std::move(name)) {
-    char const* prev = std::getenv(name_.c_str());
-    if (prev != nullptr) {
-      previous_value_ = std::string(prev);
-    }
-    ::setenv(name_.c_str(), value.c_str(), 1);
+struct ScopedOdbcIniGuard {
+  absl::optional<std::string> orig_value;
+  std::filesystem::path temp_dir;
+  ScopedOdbcIniGuard(std::filesystem::path dir, std::string const& ini_path)
+      : orig_value(google::cloud::internal::GetEnv("ODBCINI")),
+        temp_dir(std::move(dir)) {
+    google::cloud::odbc_bigquery_client_interface::SetEnv("ODBCINI", ini_path);
   }
-  ~ScopedEnvVar() {
-    if (previous_value_.has_value()) {
-      ::setenv(name_.c_str(), previous_value_->c_str(), 1);
+  ~ScopedOdbcIniGuard() {
+    if (orig_value) {
+      google::cloud::odbc_bigquery_client_interface::SetEnv("ODBCINI",
+                                                            *orig_value);
     } else {
-      ::unsetenv(name_.c_str());
+      google::cloud::odbc_bigquery_client_interface::UnsetEnv("ODBCINI");
+    }
+    if (!temp_dir.empty()) {
+      std::error_code ec;
+      std::filesystem::remove_all(temp_dir, ec);
     }
   }
-
- private:
-  std::string name_;
-  std::optional<std::string> previous_value_;
 };
 #endif  // !_WIN32
 
@@ -557,9 +533,12 @@ TEST(SQLDriverConnectInternal, IgnoresConnStrTraceOptionsByDefault) {
   SQLCHAR out_conn_str[256] = {0};
   SQLSMALLINT out_conn_str_len = 0;
 
-  SQLDriverConnectInternal(&conn_handle, nullptr, ToSqlChar(conn_str.c_str()),
-                           SQL_NTS, out_conn_str, sizeof(out_conn_str),
-                           &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+  SQLRETURN status = SQLDriverConnectInternal(
+      &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS, out_conn_str,
+      sizeof(out_conn_str), &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(conn_handle.GetDsn().catalog, "dummy");
+  EXPECT_EQ(conn_handle.GetDsn().max_threads, kDefaultMaxThreads);
 
   auto opts = TraceOptions::GetTraceOption();
   ASSERT_NE(opts, nullptr);
@@ -593,9 +572,12 @@ TEST(SQLDriverConnectInternal, AllowsConnStrTraceOptionsWhenOptedIn) {
   SQLCHAR out_conn_str[256] = {0};
   SQLSMALLINT out_conn_str_len = 0;
 
-  SQLDriverConnectInternal(&conn_handle, nullptr, ToSqlChar(conn_str.c_str()),
-                           SQL_NTS, out_conn_str, sizeof(out_conn_str),
-                           &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+  SQLRETURN status = SQLDriverConnectInternal(
+      &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS, out_conn_str,
+      sizeof(out_conn_str), &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(conn_handle.GetDsn().catalog, "dummy");
+  EXPECT_EQ(conn_handle.GetDsn().max_threads, kDefaultMaxThreads);
 
   auto opts = TraceOptions::GetTraceOption();
   ASSERT_NE(opts, nullptr);
@@ -667,7 +649,7 @@ TEST(SQLDriverConnectInternal, DsnTraceOptionsApplyWithoutConnStrOverride) {
         << "Catalog=dummy\n";
   }
 
-  ScopedEnvVar odbcini_guard("ODBCINI", odbc_ini.string());
+  ScopedOdbcIniGuard odbcini_guard({}, odbc_ini.string());
   auto default_sections = std::make_shared<Sections>(
       Sections{{"Driver", {{kAllowConnectionStringTraceOptions, "0"}}}});
   ASSERT_TRUE(TraceOptions::CreateTraceOptionsFile(default_sections).Ok());
@@ -679,9 +661,12 @@ TEST(SQLDriverConnectInternal, DsnTraceOptionsApplyWithoutConnStrOverride) {
   SQLCHAR out_conn_str[256] = {0};
   SQLSMALLINT out_conn_str_len = 0;
 
-  SQLDriverConnectInternal(&conn_handle, nullptr, ToSqlChar(conn_str.c_str()),
-                           SQL_NTS, out_conn_str, sizeof(out_conn_str),
-                           &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+  SQLRETURN status = SQLDriverConnectInternal(
+      &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS, out_conn_str,
+      sizeof(out_conn_str), &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(conn_handle.GetDsn().catalog, "dummy");
+  EXPECT_EQ(conn_handle.GetDsn().max_threads, kDefaultMaxThreads);
 
   auto opts = TraceOptions::GetTraceOption();
   ASSERT_NE(opts, nullptr);
@@ -872,30 +857,6 @@ TEST(SQLDriverConnectInternal, BracedValueAndCaseVariantsPreserveFirstKey) {
 }
 
 #ifndef _WIN32
-namespace {
-
-struct ScopedOdbcIniGuard {
-  absl::optional<std::string> orig_value;
-  std::filesystem::path temp_dir;
-  ScopedOdbcIniGuard(std::filesystem::path dir, std::string const& ini_path)
-      : orig_value(google::cloud::internal::GetEnv("ODBCINI")),
-        temp_dir(std::move(dir)) {
-    google::cloud::odbc_bigquery_client_interface::SetEnv("ODBCINI", ini_path);
-  }
-  ~ScopedOdbcIniGuard() {
-    if (orig_value) {
-      google::cloud::odbc_bigquery_client_interface::SetEnv("ODBCINI",
-                                                            *orig_value);
-    } else {
-      google::cloud::odbc_bigquery_client_interface::UnsetEnv("ODBCINI");
-    }
-    std::error_code ec;
-    std::filesystem::remove_all(temp_dir, ec);
-  }
-};
-
-}  // namespace
-
 TEST(SQLBrowseConnectInternal, ConnectionStringOverridesDsnCaseInsensitively) {
   auto temp_dir = std::filesystem::temp_directory_path() /
                   "odbc_browse_connect_dsn_override_test";
