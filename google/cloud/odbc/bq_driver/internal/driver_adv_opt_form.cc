@@ -129,6 +129,16 @@ void SetPscGcdEnabled(HWND hwnd, bool enabled) {
     SetWindowText(GetDlgItem(hwnd, kIdcUniverseDomainEdit), TEXT(""));
   }
 }
+
+void SetSkipHtapiArrowValidationEnabled(HWND hwnd, bool enabled) {
+  HWND h_skip_checkbox = GetDlgItem(hwnd, kIdcSkipHtapiArrowValidationCheckbox);
+  if (h_skip_checkbox != nullptr) {
+    EnableWindow(h_skip_checkbox, enabled ? TRUE : FALSE);
+  }
+  if (!enabled) {
+    CheckDlgButton(hwnd, kIdcSkipHtapiArrowValidationCheckbox, BST_UNCHECKED);
+  }
+}
 void AdvanceOptions::CreateLanguageControls(HFONT h_font) {
   HWND h_language_header =
       CreateLabel(adv_hwnd, "Language dialect", kXAxis, kYAxis, kWidth * 3,
@@ -224,7 +234,7 @@ void AdvanceOptions::CreateHighThroughputControls(HFONT h_font) {
   HWND h_skip_htapi_arrow_validation_checkbox = CreateCheckBox(
       adv_hwnd,
       "Skip BigQuery Storage API Arrow validation (trusted PSC endpoints)",
-      kXAxis + 5, kYAxis + 175, kWidth * 9, kHeight,
+      kXAxis + 20, kYAxis + 175, kWidth * 9, kHeight,
       kIdcSkipHtapiArrowValidationCheckbox);
   SendMessage(h_skip_htapi_arrow_validation_checkbox, WM_SETFONT,
               (WPARAM)h_font, TRUE);
@@ -237,6 +247,9 @@ void AdvanceOptions::CreateHighThroughputControls(HFONT h_font) {
       (skip_validation_upper == "1" || skip_validation_upper == "TRUE")
           ? BST_CHECKED
           : BST_UNCHECKED);
+  SetSkipHtapiArrowValidationEnabled(
+      adv_hwnd, IsDlgButtonChecked(adv_hwnd, kIdcAllowHighThroughputCheckbox) ==
+                    BST_CHECKED);
 }
 
 void AdvanceOptions::CreatePscGcdControls(HFONT h_font) {
@@ -766,15 +779,16 @@ LRESULT CALLBACK AdvanceOptions::AdvanceOptProc(HWND hwnd, UINT u_msg,
                   ? "1"
                   : "0";
 
-          allow_htapi_for_large_results_checkbox_ =
+          bool const allow_htapi_checked =
               (IsDlgButtonChecked(hwnd, kIdcAllowHighThroughputCheckbox) ==
-               BST_CHECKED)
-                  ? "1"
-                  : "0";
+               BST_CHECKED);
+          allow_htapi_for_large_results_checkbox_ =
+              allow_htapi_checked ? "1" : "0";
 
           skip_htapi_arrow_validation_ =
-              (IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox) ==
-               BST_CHECKED)
+              (allow_htapi_checked &&
+               IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox) ==
+                   BST_CHECKED)
                   ? "1"
                   : "0";
 
@@ -833,6 +847,15 @@ LRESULT CALLBACK AdvanceOptions::AdvanceOptProc(HWND hwnd, UINT u_msg,
                 (IsDlgButtonChecked(hwnd, kIdcEnablePscGcdCheckbox) ==
                  BST_CHECKED);
             SetPscGcdEnabled(hwnd, is_checked);
+          }
+          break;
+        }
+        case kIdcAllowHighThroughputCheckbox: {
+          if (HIWORD(w_param) == BN_CLICKED) {
+            BOOL is_checked =
+                (IsDlgButtonChecked(hwnd, kIdcAllowHighThroughputCheckbox) ==
+                 BST_CHECKED);
+            SetSkipHtapiArrowValidationEnabled(hwnd, is_checked);
           }
           break;
         }

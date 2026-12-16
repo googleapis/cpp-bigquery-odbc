@@ -98,13 +98,16 @@ TEST_F(AdvanceOptionsTest, AllowedProjectsRoundTripsThroughOk) {
 }
 
 TEST_F(AdvanceOptionsTest, SkipHtapiArrowValidationUncheckRoundTripsThroughOk) {
-  advance_options->SetValues({{"SkipHtapiArrowValidation", "1"}});
+  advance_options->SetValues(
+      {{"AllowHtapiForLargeResults", "1"}, {"SkipHtapiArrowValidation", "1"}});
 
   PostQuitMessage(0);
   advance_options->Show(nullptr);
   HWND hwnd = advance_options->GetHwnd();
   ASSERT_NE(hwnd, nullptr) << "Window should be created and displayed.";
 
+  EXPECT_TRUE(
+      IsWindowEnabled(GetDlgItem(hwnd, kIdcSkipHtapiArrowValidationCheckbox)));
   EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
             BST_CHECKED);
 
@@ -114,19 +117,58 @@ TEST_F(AdvanceOptionsTest, SkipHtapiArrowValidationUncheckRoundTripsThroughOk) {
 }
 
 TEST_F(AdvanceOptionsTest, SkipHtapiArrowValidationCheckRoundTripsThroughOk) {
-  advance_options->SetValues({{"SkipHtapiArrowValidation", "0"}});
+  advance_options->SetValues(
+      {{"AllowHtapiForLargeResults", "1"}, {"SkipHtapiArrowValidation", "0"}});
 
   PostQuitMessage(0);
   advance_options->Show(nullptr);
   HWND hwnd = advance_options->GetHwnd();
   ASSERT_NE(hwnd, nullptr) << "Window should be created and displayed.";
 
+  EXPECT_TRUE(
+      IsWindowEnabled(GetDlgItem(hwnd, kIdcSkipHtapiArrowValidationCheckbox)));
   EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
             BST_UNCHECKED);
 
   CheckDlgButton(hwnd, kIdcSkipHtapiArrowValidationCheckbox, BST_CHECKED);
   ClickButton(hwnd, kIdcOKButton);
   EXPECT_EQ(advance_options->GetSkipHtapiArrowValidation(), "1");
+}
+
+TEST_F(AdvanceOptionsTest, SkipHtapiArrowValidationDisabledUnlessHtapiEnabled) {
+  advance_options->SetValues(
+      {{"AllowHtapiForLargeResults", "0"}, {"SkipHtapiArrowValidation", "1"}});
+
+  PostQuitMessage(0);
+  advance_options->Show(nullptr);
+  HWND hwnd = advance_options->GetHwnd();
+  ASSERT_NE(hwnd, nullptr) << "Window should be created and displayed.";
+
+  HWND h_skip_checkbox = GetDlgItem(hwnd, kIdcSkipHtapiArrowValidationCheckbox);
+  ASSERT_NE(h_skip_checkbox, nullptr);
+  EXPECT_FALSE(IsWindowEnabled(h_skip_checkbox));
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
+            BST_UNCHECKED);
+
+  ClickButton(hwnd, kIdcAllowHighThroughputCheckbox);
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcAllowHighThroughputCheckbox),
+            BST_CHECKED);
+  EXPECT_TRUE(IsWindowEnabled(h_skip_checkbox));
+
+  ClickButton(hwnd, kIdcSkipHtapiArrowValidationCheckbox);
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
+            BST_CHECKED);
+
+  ClickButton(hwnd, kIdcAllowHighThroughputCheckbox);
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcAllowHighThroughputCheckbox),
+            BST_UNCHECKED);
+  EXPECT_FALSE(IsWindowEnabled(h_skip_checkbox));
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
+            BST_UNCHECKED);
+
+  ClickButton(hwnd, kIdcOKButton);
+  EXPECT_EQ(advance_options->GetAllowHtapiForLargeResultsCheckbox(), "0");
+  EXPECT_EQ(advance_options->GetSkipHtapiArrowValidation(), "0");
 }
 
 TEST_F(AdvanceOptionsTest, SetValuesValidinput) {
