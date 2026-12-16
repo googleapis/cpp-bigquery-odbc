@@ -17,6 +17,7 @@
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/internal/getenv.h"
 #include <gtest/gtest.h>
+#include <cstring>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -621,6 +622,27 @@ TEST(ConnectionHandle, GetAttributeSuccessSQLCharDestBufferEQ) {
   std::string actual_val(reinterpret_cast<char*>(buf_out));
   EXPECT_EQ(status_record.sql_state, SQLStates::k_01004());
   EXPECT_EQ(actual_val, "tes");
+}
+
+TEST(ConnectionHandle, GetAttributeUnsetStringReturnsEmptyWithoutStackLeak) {
+  ConnectionHandle conn_handle;
+  SQLCHAR buf_out[64];
+  std::memset(buf_out, 0xAA, sizeof(buf_out));
+  SQLINTEGER str_len = -1;
+
+  auto status_record = conn_handle.GetAttribute(
+      SQL_ATTR_CURRENT_CATALOG, buf_out, sizeof(buf_out), &str_len);
+  EXPECT_TRUE(status_record.ok());
+  EXPECT_EQ(buf_out[0], '\0');
+  EXPECT_EQ(str_len, 0);
+
+  std::memset(buf_out, 0xAA, sizeof(buf_out));
+  str_len = -1;
+  status_record = conn_handle.GetAttribute(SQL_ATTR_TRACEFILE, buf_out,
+                                           sizeof(buf_out), &str_len);
+  EXPECT_TRUE(status_record.ok());
+  EXPECT_EQ(buf_out[0], '\0');
+  EXPECT_EQ(str_len, 0);
 }
 
 TEST(ConnectionHandle, SetAttributeSetTwice) {

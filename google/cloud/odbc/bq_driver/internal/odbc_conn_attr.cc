@@ -127,6 +127,11 @@ ConnectionAttr::ConnectionAttr() {
        {"SQL_ATTR_RESET_CONNECTION",
         ConnectionValueType::kSqlUInt,
         {(SQLPOINTER)SQL_RESET_CONNECTION_YES}}}};
+  supported_connection_string_defaults_ = {
+      {SQL_ATTR_CURRENT_CATALOG, ""},
+      {SQL_ATTR_TRANSLATE_LIB, ""},
+      {SQL_ATTR_TRACEFILE, ""},
+  };
 }
 // NOLINTEND
 
@@ -178,6 +183,15 @@ SQLPOINTER ConnectionAttr::GetAttributeDefaultValue(SQLINTEGER attribute) {
   }
   auto attr_items = supported_connection_attributes_.find(attribute);
   return std::get<3>(attr_items->second);
+}
+
+std::string_view ConnectionAttr::GetAttributeDefaultStringValue(
+    SQLINTEGER attribute) const {
+  auto it = supported_connection_string_defaults_.find(attribute);
+  if (it == supported_connection_string_defaults_.end()) {
+    return "";
+  }
+  return it->second;
 }
 
 ConnectionValueType ConnectionAttr::GetAttributeValueType(

@@ -40,6 +40,7 @@ extern HINSTANCE g_hDllInstance;
 #include <functional>
 #include <future>
 #include <iterator>
+#include <limits>
 #include <locale>
 #include <map>
 #include <memory>
@@ -47,6 +48,7 @@ extern HINSTANCE g_hDllInstance;
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace google::cloud::odbc_bq_driver_internal {
@@ -587,6 +589,39 @@ inline int GetWholeDigitCount(std::string& src_str) {
   }
   return digit_count;
 }
+
+// Clamps `value` to the maximum value representable by signed ODBC length
+// type `TargetInt`.
+template <typename TargetInt>
+inline TargetInt SaturatingLength(size_t value) {
+  static_assert(std::is_integral_v<TargetInt> && std::is_signed_v<TargetInt>,
+                "ODBC length target must be a signed integral type");
+  constexpr auto kMax =
+      static_cast<size_t>(std::numeric_limits<TargetInt>::max());
+  return static_cast<TargetInt>(std::min<size_t>(value, kMax));
+}
+
+// Returns the number of `CharT` code units before the first NUL terminator,
+// scanning at most `max_units` code units.
+template <typename CharT>
+inline size_t BoundedCharLength(void const* ptr, size_t max_units) {
+  auto const* p = reinterpret_cast<CharT const*>(ptr);
+  size_t len = 0;
+  while (len < max_units && p[len] != CharT{0}) {
+    ++len;
+  }
+  return len;
+}
+
+// Validates an ODBC input string length (must be >= 0 or SQL_NTS).
+odbc_internal::StatusRecord ValidateInputStringLength(
+    SQLSMALLINT str_len,
+    std::string_view err_msg = "Invalid string or buffer length");
+
+// Validates input string length and output buffer length for connection string
+// APIs (SQLDriverConnect / SQLBrowseConnect).
+odbc_internal::StatusRecord ValidateConnectionStringBuffers(
+    SQLSMALLINT in_conn_str_len, SQLSMALLINT out_conn_str_buflen);
 
 odbc_internal::StatusRecord PopulateOutputConnectionString(
     SQLCHAR* out_conn_str, SQLSMALLINT out_conn_str_buflen,
