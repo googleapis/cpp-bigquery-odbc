@@ -294,8 +294,8 @@ TraceOptions::CreateTraceOptionsFile(
 
   std::string log_path;
   int log_level = 0;
-  int log_file_count;
-  int log_file_size;
+  int log_file_count = std::stoi(kDefaultMaxFiles);
+  int log_file_size = std::stoi(kDefaultMaxSize);
   // Must track kDefaultMaxThreads: a literal here silently overrides it
   // whenever the driver config key has no MaxThreads value.
   std::uint32_t max_threads = kDefaultMaxThreads;
@@ -304,9 +304,9 @@ TraceOptions::CreateTraceOptionsFile(
       log_level = std::strtol(s.second.c_str(), nullptr, 10);
     } else if (s.first == kLogPath) {
       log_path = s.second;
-    } else if (s.first == kLogFileCount) {
+    } else if (s.first == kLogFileCount && !s.second.empty()) {
       log_file_count = std::strtol(s.second.c_str(), nullptr, 10);
-    } else if (s.first == kLogFileSize) {
+    } else if (s.first == kLogFileSize && !s.second.empty()) {
       log_file_size = std::strtol(s.second.c_str(), nullptr, 10);
     } else if (s.first == kMaxThreadsParam) {
       max_threads = std::stoull(s.second);

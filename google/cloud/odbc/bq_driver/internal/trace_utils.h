@@ -111,8 +111,8 @@ struct TraceOptions {
   static bool InitializeLogging(bool is_trace_override = false);
 
   // Shared members.
-  bool logging_enabled;
-  bool is_file_closed;
+  bool logging_enabled{false};
+  bool is_file_closed{false};
   int log_level{0};
   int max_file_count{50};   // max number of log files (50).
   int max_file_size{2000};  // max file size of a single file(2000 KB)

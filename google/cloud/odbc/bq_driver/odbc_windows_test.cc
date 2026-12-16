@@ -108,14 +108,20 @@ TEST(ConfigDSNInternal, SemicolonInDescriptionSucceeds) {
       ConfigDSNInternal(NULL, ODBC_ADD_DSN, lpsz_driver, lpsz_attributes);
   ASSERT_TRUE(added);
 
-  auto status = GetDsnSectionWin("SemicolonTestDsn");
-  EXPECT_TRUE(status.Ok());
-  if (status.Ok() && *status) {
-    EXPECT_EQ((*status)->at("Description"), "Dept A; Dept B");
-  }
+  struct ScopedDsnCleanup {
+    LPCSTR driver;
+    LPCSTR attributes;
+    ~ScopedDsnCleanup() {
+      EXPECT_TRUE(ConfigDSNInternal(NULL, ODBC_REMOVE_DSN, driver, attributes));
+    }
+  } cleanup{lpsz_driver, lpsz_attributes};
 
-  EXPECT_TRUE(
-      ConfigDSNInternal(NULL, ODBC_REMOVE_DSN, lpsz_driver, lpsz_attributes));
+  auto status = GetDsnSectionWin("SemicolonTestDsn");
+  ASSERT_TRUE(status.Ok());
+  ASSERT_NE(*status, nullptr);
+  auto const it = (*status)->find("Description");
+  ASSERT_NE(it, (*status)->end());
+  EXPECT_EQ(it->second, "Dept A; Dept B");
 }
 
 TEST(ConvertLogLevel, ValidateLogLevelConversion) {
