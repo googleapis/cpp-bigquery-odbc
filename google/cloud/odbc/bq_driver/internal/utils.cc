@@ -22,6 +22,7 @@
 #include "google/cloud/internal/getenv.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
@@ -2048,12 +2049,8 @@ bool IsValidDnsLabel(std::string_view label) {
   if (!IsAsciiAlnum(label.front()) || !IsAsciiAlnum(label.back())) {
     return false;
   }
-  for (char c : label) {
-    if (!IsAsciiAlnum(c) && c != '-') {
-      return false;
-    }
-  }
-  return true;
+  return std::all_of(label.begin(), label.end(),
+                     [](char c) { return IsAsciiAlnum(c) || c == '-'; });
 }
 
 bool IsValidDnsHostname(std::string_view host) {
@@ -2124,15 +2121,15 @@ bool IsGoogleApisEndpoint(std::string_view endpoint) {
   if (endpoint.empty()) {
     return false;
   }
-  for (char c : endpoint) {
-    auto const uc = static_cast<unsigned char>(c);
-    if (uc <= 0x20 || uc >= 0x7F) {
-      return false;
-    }
+  if (std::any_of(endpoint.begin(), endpoint.end(), [](char c) {
+        auto const uc = static_cast<unsigned char>(c);
+        return uc <= 0x20 || uc >= 0x7F;
+      })) {
+    return false;
   }
   std::string_view rest = endpoint;
   constexpr std::string_view kHttpsScheme = "https://";
-  if (rest.find("://") != std::string_view::npos) {
+  if (absl::StrContains(rest, "://")) {
     if (rest.size() <= kHttpsScheme.size() ||
         AsciiToLower(rest.substr(0, kHttpsScheme.size())) != kHttpsScheme) {
       return false;
@@ -2164,8 +2161,7 @@ bool IsGoogleApisEndpoint(std::string_view endpoint) {
     return true;
   }
   return lower_host.size() > kGoogleApisSuffix.size() &&
-         lower_host.compare(lower_host.size() - kGoogleApisSuffix.size(),
-                            kGoogleApisSuffix.size(), kGoogleApisSuffix) == 0;
+         absl::EndsWith(lower_host, kGoogleApisSuffix);
 }
 #ifdef _WIN32
 std::string BuildConnectionString(Section const& section) {
