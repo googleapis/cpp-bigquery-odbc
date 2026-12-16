@@ -651,6 +651,10 @@ odbc_internal::StatusRecordOr<std::int64_t> ParseStringToInt64(
 
 std::string GetLocationfromPSC(std::string const& psc);
 
+std::string ExtractPscReadApiEndpoint(std::string_view psc);
+
+bool IsGoogleApisEndpoint(std::string_view endpoint);
+
 std::string TranslateOdbcEscapeSequences(std::string const& sql);
 }  // namespace google::cloud::odbc_bq_driver_internal
 

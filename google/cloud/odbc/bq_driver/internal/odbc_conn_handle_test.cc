@@ -120,6 +120,8 @@ TEST(ConnectionHandle, DsnSetupHtapiDefaultValues) {
   Dsn actual = conn_handle.GetDsn();
   EXPECT_TRUE(actual.use_default_large_results_dataset);
   EXPECT_FALSE(actual.allow_htapi);
+  EXPECT_FALSE(actual.skip_htapi_arrow_validation);
+  EXPECT_FALSE(conn_handle.ShouldValidateHtapiArrowBatches());
   EXPECT_EQ(actual.large_results_dataset_id, kDefaultDestDatasetId);
   EXPECT_EQ(actual.large_table_expiration_time,
             kDefaultLargeResultsTableExpiration);
@@ -1136,5 +1138,145 @@ TEST(ConnectionHandle, ResetConnectionRejectsInvalidValueAndGetAttribute) {
                                              &reset_val, 0, nullptr);
   EXPECT_FALSE(get_status.ok());
   EXPECT_EQ(get_status.sql_state, SQLStates::k_HY092());
+}
+
+TEST(ConnectionHandle, DsnSetupSkipHtapiArrowValidationParsing) {
+  auto parse_value = [](std::string const& value) {
+    Section dsn_section;
+    dsn_section["SKIPHTAPIARROWVALIDATION"] = value;
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    return handle.GetDsn().skip_htapi_arrow_validation;
+  };
+
+  EXPECT_TRUE(parse_value("1"));
+  EXPECT_TRUE(parse_value("true"));
+  EXPECT_TRUE(parse_value("TRUE"));
+  EXPECT_TRUE(parse_value("True"));
+  EXPECT_FALSE(parse_value("0"));
+  EXPECT_FALSE(parse_value("false"));
+  EXPECT_FALSE(parse_value(""));
+  EXPECT_FALSE(parse_value("invalid"));
+}
+
+TEST(ConnectionHandle, ShouldValidateHtapiArrowBatchesPolicy) {
+  // Default (no PSC): validation disabled.
+  {
+    Section dsn_section;
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(ShouldValidateHtapiArrowBatches(handle.GetDsn()));
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // PSC enabled without READ_API override (HTAPI uses default googleapis.com):
+  // validation disabled.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "BIGQUERY=https://bigquery.us-east1.rep.googleapis.com/";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // PSC enabled with googleapis.com READ_API endpoint: validation disabled.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "BIGQUERY=https://bigquery.us-east1.rep.googleapis.com/,"
+        "READ_API=bigquerystorage.us-east1.rep.googleapis.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // PSC enabled with *.p.googleapis.com READ_API endpoint: validation disabled.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "READ_API=bigquerystorage-mypsc.p.googleapis.com:443";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // PSC enabled with custom non-googleapis.com READ_API endpoint: validation
+  // enabled by default.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "BIGQUERY=https://custom.corp.internal/,"
+        "READ_API=custom-psc.corp.internal:443";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+
+    // Copy and move preserve cached validation flag.
+    ConnectionHandle copied(handle);
+    EXPECT_TRUE(copied.ShouldValidateHtapiArrowBatches());
+    ConnectionHandle moved(std::move(copied));
+    EXPECT_TRUE(moved.ShouldValidateHtapiArrowBatches());
+  }
+
+  // PSC enabled with custom READ_API endpoint + SkipHtapiArrowValidation=1:
+  // user override disables validation.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "READ_API=custom-psc.corp.internal:443";
+    dsn_section["SKIPHTAPIARROWVALIDATION"] = "1";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // PSC enabled with custom READ_API endpoint + SkipHtapiArrowValidation=0:
+  // validation remains enabled.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "READ_API=custom-psc.corp.internal";
+    dsn_section["SKIPHTAPIARROWVALIDATION"] = "0";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // PSC enabled with spoofed or plaintext http READ_API endpoint: validation
+  // enabled.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "READ_API=http://bigquerystorage.googleapis.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+  }
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "READ_API=bigquerystorage.googleapis.com.evil.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // PSC enabled without READ_API but with GCD targeting a non-googleapis.com
+  // universe domain: validation enabled unless overridden.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "BIGQUERY=https://bigquery.tpc.example.com/";
+    dsn_section["ENABLEGCD"] = "1";
+    dsn_section["UNIVERSEDOMAIN"] = "tpc.example.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+
+    dsn_section["SKIPHTAPIARROWVALIDATION"] = "true";
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
 }
 }  // namespace google::cloud::odbc_bq_driver_internal

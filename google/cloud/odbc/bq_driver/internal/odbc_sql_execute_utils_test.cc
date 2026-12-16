@@ -1030,6 +1030,112 @@ TEST(HtapiArrowValidationTest, AcceptsBitPackedBoolAtTightBoundAndEmptyBatch) {
   ASSERT_TRUE(status.ok()) << status.message;
   EXPECT_TRUE(rs.rows.empty());
 }
+
+TEST(HtapiArrowValidationTest, SkipsValidationWhenDisabled) {
+  // 1. GetArrowRecordBatch skips offset monotonicity checks when
+  // validate_record_batch is false (deserialization does not dereference
+  // string payloads).
+  {
+    auto schema = arrow::schema({arrow::field("s", arrow::utf8())});
+    std::vector<int32_t> bad_offsets = {0, 4, 2};
+    auto offsets_buf = arrow::Buffer::Wrap(bad_offsets);
+    auto values_buf = arrow::Buffer::FromString("abcd");
+    auto col_data = arrow::ArrayData::Make(arrow::utf8(), /*length=*/2,
+                                           {nullptr, offsets_buf, values_buf},
+                                           /*null_count=*/0);
+    auto batch = arrow::RecordBatch::Make(schema, 2, {col_data});
+    auto proto = SerializeBatchToProto(batch);
+
+    auto rejected =
+        GetArrowRecordBatch(proto, schema, /*validate_record_batch=*/true);
+    EXPECT_FALSE(rejected.Ok());
+
+    auto accepted =
+        GetArrowRecordBatch(proto, schema, /*validate_record_batch=*/false);
+    EXPECT_TRUE(accepted.Ok()) << accepted.GetStatusRecord().message;
+  }
+
+  // 2. ProcessRecordBatch skips backing-buffer checks when
+  // validate_record_batch is false (0-column batch accesses no column buffers).
+  {
+    auto empty_schema = arrow::schema({});
+    auto unbacked_batch =
+        arrow::RecordBatch::Make(empty_schema, /*num_rows=*/10,
+                                 std::vector<std::shared_ptr<arrow::Array>>{});
+
+    ResultSet rs_validated;
+    StatusRecord rejected =
+        ProcessRecordBatch(empty_schema, unbacked_batch, rs_validated,
+                           /*validate_record_batch=*/true);
+    EXPECT_FALSE(rejected.ok());
+    EXPECT_EQ(rejected.sql_state, SQLStates::k_HY000());
+
+    ResultSet rs_unvalidated;
+    StatusRecord accepted =
+        ProcessRecordBatch(empty_schema, unbacked_batch, rs_unvalidated,
+                           /*validate_record_batch=*/false);
+    EXPECT_TRUE(accepted.ok()) << accepted.message;
+    EXPECT_EQ(rs_unvalidated.rows.size(), 10U);
+  }
+}
+
+TEST(HtapiArrowValidationTest,
+     ReadNextResultsFromStreamGatesValidationByPscEndpointAndOverride) {
+  using ::google::cloud::bigquery::storage::v1::ReadRowsResponse;
+
+  auto empty_schema = arrow::schema({});
+  auto unbacked_batch =
+      arrow::RecordBatch::Make(empty_schema, /*num_rows=*/10,
+                               std::vector<std::shared_ptr<arrow::Array>>{});
+  auto serialized_batch = SerializeBatchToProto(unbacked_batch);
+
+  auto run_stream_with_dsn = [&](Section dsn_section) -> StatusRecord {
+    ConnectionHandle conn_handle;
+    conn_handle.SetUp(dsn_section, "TestDSN");
+    StatementHandle stmt_handle(&conn_handle);
+    stmt_handle.SetArrowSchema(empty_schema);
+
+    bool emitted = false;
+    auto stream = google::cloud::internal::MakeStreamRange<ReadRowsResponse>(
+        [emitted, serialized_batch]() mutable
+        -> absl::variant<google::cloud::Status, ReadRowsResponse> {
+          if (emitted) {
+            return google::cloud::Status{};
+          }
+          emitted = true;
+          ReadRowsResponse resp;
+          *resp.mutable_arrow_record_batch() = serialized_batch;
+          return resp;
+        });
+    stmt_handle.SetReadRowsStream(std::move(stream));
+    return ReadNextResultsFromStream(stmt_handle);
+  };
+
+  // Default (no PSC): validation skipped.
+  EXPECT_TRUE(run_stream_with_dsn({}).ok());
+
+  // PSC with googleapis.com READ_API: validation skipped.
+  EXPECT_TRUE(run_stream_with_dsn(
+                  {{"PRIVATESERVICECONNECTURIS",
+                    "BIGQUERY=https://bigquery.us-east1.rep.googleapis.com/,"
+                    "READ_API=bigquerystorage.us-east1.rep.googleapis.com"}})
+                  .ok());
+
+  // PSC with non-googleapis.com READ_API: validation enforced.
+  StatusRecord non_google_status =
+      run_stream_with_dsn({{"PRIVATESERVICECONNECTURIS",
+                            "BIGQUERY=https://custom.corp.internal/,"
+                            "READ_API=custom-psc.corp.internal"}});
+  EXPECT_FALSE(non_google_status.ok());
+  EXPECT_EQ(non_google_status.sql_state, SQLStates::k_HY000());
+
+  // PSC with non-googleapis.com READ_API + SkipHtapiArrowValidation=1:
+  // validation skipped by override.
+  EXPECT_TRUE(run_stream_with_dsn({{"PRIVATESERVICECONNECTURIS",
+                                    "READ_API=custom-psc.corp.internal"},
+                                   {"SKIPHTAPIARROWVALIDATION", "1"}})
+                  .ok());
+}
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 
 }  // namespace google::cloud::odbc_bq_driver_internal

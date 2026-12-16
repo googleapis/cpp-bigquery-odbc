@@ -26,9 +26,7 @@
 #endif
 #include <algorithm>
 #include <array>
-#include <cstring>
 #include <limits>
-#include <string_view>
 #include <thread>
 
 #if (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW) && \
@@ -599,19 +597,12 @@ bool HasBackingBuffersFastPath(arrow::RecordBatch const& batch,
   return false;
 }
 
-inline void StringViewToDSValue(std::string_view sv, DSValue& value) {
-  value.resize(sv.size());
-  if (!sv.empty()) {
-    std::memcpy(value.data(), sv.data(), sv.size());
-  }
-}
-
 }  // namespace
 
 StatusRecordOr<std::shared_ptr<arrow::RecordBatch>> GetArrowRecordBatch(
     ::google::cloud::bigquery::storage::v1::ArrowRecordBatch const&
         record_batch_in,
-    std::shared_ptr<arrow::Schema> const& schema) {
+    std::shared_ptr<arrow::Schema> const& schema, bool validate_record_batch) {
   if (!schema) {
     return StatusRecord{SQLStates::k_HY000(),
                         "Internal Error: Null Arrow schema"};
@@ -623,84 +614,118 @@ StatusRecordOr<std::shared_ptr<arrow::RecordBatch>> GetArrowRecordBatch(
   arrow::ipc::IpcReadOptions read_options;
   auto result = arrow::ipc::ReadRecordBatch(schema, &dictionary_memo,
                                             read_options, &buffer_reader);
-  if (!result.ok() || !*result) {
+  if (!result.ok()) {
     return StatusRecord{SQLStates::k_HY000(),
                         "Internal Error: Unable to parse record batch"};
   }
-  std::shared_ptr<arrow::RecordBatch> record_batch = std::move(*result);
-  StatusRecord validation_status =
-      ValidateRecordBatchMemorySafety(*record_batch);
-  if (!validation_status.ok()) {
-    return validation_status;
-  }
-  return record_batch;
-}
-
-namespace {
-
-StatusRecord ProcessRecordBatchImpl(
-    std::shared_ptr<arrow::Schema> const& schema,
-    std::shared_ptr<arrow::RecordBatch> const& record_batch,
-    ResultSet& result_set, bool already_validated) {
-  if (!schema || !record_batch ||
-      (record_batch->schema().get() != schema.get() &&
-       !record_batch->schema()->Equals(*schema))) {
-    return StatusRecord{SQLStates::k_HY000(),
-                        "Internal Error: Invalid arrow schema or record batch"};
-  }
-  int64_t const num_rows = record_batch->num_rows();
-  int const num_columns = record_batch->num_columns();
-  if (num_rows < 0 ||
-      num_rows > static_cast<int64_t>(std::numeric_limits<int>::max()) ||
-      num_columns < 0) {
-    return StatusRecord{
-        SQLStates::k_HY000(),
-        "Internal Error: Record batch row count is out of valid range"};
-  }
-  if (!already_validated) {
+  std::shared_ptr<arrow::RecordBatch> record_batch = result.ValueOrDie();
+  if (validate_record_batch) {
+    if (!record_batch) {
+      return StatusRecord{SQLStates::k_HY000(),
+                          "Internal Error: Unable to parse record batch"};
+    }
     StatusRecord validation_status =
         ValidateRecordBatchMemorySafety(*record_batch);
     if (!validation_status.ok()) {
       return validation_status;
     }
   }
-  if (num_rows > 0) {
-    int64_t const effective_columns =
-        std::max<int64_t>(static_cast<int64_t>(num_columns), 1);
-    if (num_rows > std::numeric_limits<int64_t>::max() / effective_columns) {
+  return record_batch;
+}
+
+namespace {
+
+enum class RecordBatchValidationMode {
+  kNone,
+  kBoundsOnly,
+  kFull,
+};
+
+StatusRecord ProcessRecordBatchImpl(
+    std::shared_ptr<arrow::Schema> const& schema,
+    std::shared_ptr<arrow::RecordBatch> const& record_batch,
+    ResultSet& result_set, RecordBatchValidationMode validation_mode) {
+  int num_rows = 0;
+  int num_columns = 0;
+
+  if (validation_mode != RecordBatchValidationMode::kNone) {
+    if (!schema || !record_batch ||
+        (record_batch->schema().get() != schema.get() &&
+         !record_batch->schema()->Equals(*schema))) {
       return StatusRecord{
           SQLStates::k_HY000(),
-          "Internal Error: Record batch dimensions exceed limits"};
+          "Internal Error: Invalid arrow schema or record batch"};
     }
-    int64_t const required_cells = num_rows * effective_columns;
-    if (required_cells > kMaxRecordBatchCells) {
+    int64_t const num_rows_64 = record_batch->num_rows();
+    int const num_columns_val = record_batch->num_columns();
+    if (num_rows_64 < 0 ||
+        num_rows_64 > static_cast<int64_t>(std::numeric_limits<int>::max()) ||
+        num_columns_val < 0) {
       return StatusRecord{
           SQLStates::k_HY000(),
-          "Internal Error: Record batch dimensions exceed buffer bounds"};
+          "Internal Error: Record batch row count is out of valid range"};
     }
-    int64_t const min_bytes_exclusive = (required_cells - 1) / 8;
-    if (!HasBackingBuffersFastPath(*record_batch, min_bytes_exclusive)) {
-      int64_t const total_buffer_bytes =
-          arrow::util::TotalBufferSize(*record_batch);
-      if (total_buffer_bytes <= 0 ||
-          min_bytes_exclusive >= total_buffer_bytes) {
+    if (validation_mode == RecordBatchValidationMode::kFull) {
+      StatusRecord validation_status =
+          ValidateRecordBatchMemorySafety(*record_batch);
+      if (!validation_status.ok()) {
+        return validation_status;
+      }
+    }
+    if (num_rows_64 > 0) {
+      int64_t const effective_columns =
+          std::max<int64_t>(static_cast<int64_t>(num_columns_val), 1);
+      if (num_rows_64 >
+          std::numeric_limits<int64_t>::max() / effective_columns) {
+        return StatusRecord{
+            SQLStates::k_HY000(),
+            "Internal Error: Record batch dimensions exceed limits"};
+      }
+      int64_t const required_cells = num_rows_64 * effective_columns;
+      if (required_cells > kMaxRecordBatchCells) {
         return StatusRecord{
             SQLStates::k_HY000(),
             "Internal Error: Record batch dimensions exceed buffer bounds"};
       }
+      int64_t const min_bytes_exclusive = (required_cells - 1) / 8;
+      if (!HasBackingBuffersFastPath(*record_batch, min_bytes_exclusive)) {
+        int64_t const total_buffer_bytes =
+            arrow::util::TotalBufferSize(*record_batch);
+        if (total_buffer_bytes <= 0 ||
+            min_bytes_exclusive >= total_buffer_bytes) {
+          return StatusRecord{
+              SQLStates::k_HY000(),
+              "Internal Error: Record batch dimensions exceed buffer bounds"};
+        }
+      }
     }
-  }
 
-  auto const target_rows = static_cast<size_t>(num_rows);
-  auto const target_cols = static_cast<size_t>(num_columns);
-  size_t const old_row_count = result_set.rows.size();
-  bool const same_col_width =
-      old_row_count > 0 && result_set.rows[0].size() == target_cols &&
-      result_set.rows[old_row_count - 1].size() == target_cols;
-  result_set.rows.resize(target_rows);
-  size_t const resize_start = same_col_width ? old_row_count : 0;
-  for (size_t i = resize_start; i < target_rows; ++i) {
-    result_set.rows[i].resize(target_cols);
+    num_rows = static_cast<int>(num_rows_64);
+    num_columns = num_columns_val;
+
+    auto const target_rows = static_cast<size_t>(num_rows);
+    auto const target_cols = static_cast<size_t>(num_columns);
+    size_t const old_row_count = result_set.rows.size();
+    bool const same_col_width =
+        old_row_count > 0 && result_set.rows[0].size() == target_cols &&
+        result_set.rows[old_row_count - 1].size() == target_cols;
+    result_set.rows.resize(target_rows);
+    size_t const resize_start = same_col_width ? old_row_count : 0;
+    for (size_t i = resize_start; i < target_rows; ++i) {
+      result_set.rows[i].resize(target_cols);
+    }
+  } else {
+    num_rows = record_batch->num_rows();
+    num_columns = record_batch->num_columns();
+
+    int old_row_count = result_set.rows.size();
+    result_set.rows.resize(num_rows);
+    // Resize inner column vectors ONLY for new rows.
+    // Existing rows (indices 0 to old_row_count-1) retain their capacity and
+    // size.
+    for (int i = old_row_count; i < num_rows; ++i) {
+      result_set.rows[i].resize(num_columns);
+    }
   }
 
   // Column-Oriented Processing:
@@ -745,8 +770,8 @@ StatusRecord ProcessRecordBatchImpl(
           if (str_arr->IsNull(row)) {
             result_set.rows[row][col_i] = kNullValue;
           } else {
-            StringViewToDSValue(str_arr->GetView(row),
-                                result_set.rows[row][col_i]);
+            StringToDSValue(str_arr->GetString(row),
+                            result_set.rows[row][col_i]);
           }
         }
         break;
@@ -768,8 +793,8 @@ StatusRecord ProcessRecordBatchImpl(
           if (bin_arr->IsNull(row)) {
             result_set.rows[row][col_i] = kNullValue;
           } else {
-            StringViewToDSValue(bin_arr->GetView(row),
-                                result_set.rows[row][col_i]);
+            StringToDSValue(bin_arr->GetString(row),
+                            result_set.rows[row][col_i]);
           }
         }
         break;
@@ -1020,9 +1045,11 @@ StatusRecord ProcessRecordBatchImpl(
 StatusRecord ProcessRecordBatch(
     std::shared_ptr<arrow::Schema> const& schema,
     std::shared_ptr<arrow::RecordBatch> const& record_batch,
-    ResultSet& result_set) {
+    ResultSet& result_set, bool validate_record_batch) {
   return ProcessRecordBatchImpl(schema, record_batch, result_set,
-                                /*already_validated=*/false);
+                                validate_record_batch
+                                    ? RecordBatchValidationMode::kFull
+                                    : RecordBatchValidationMode::kNone);
 }
 
 bool IsTransientStreamError(google::cloud::Status const& status) {
@@ -1107,10 +1134,15 @@ StatusRecord ReadNextResultsFromStream(StatementHandle& stmt_handle) {
       ClearReadRowsStreamState(stmt_handle);
       return error_status;
     }
-    ReadRowsResponse const& row = *read_row_status;
+    ReadRowsResponse row = *read_row_status;
     if (row.has_arrow_record_batch()) {
+      ConnectionHandle const* conn_handle = stmt_handle.GetConnectionHandle();
+      bool const validate_record_batch =
+          conn_handle != nullptr &&
+          conn_handle->ShouldValidateHtapiArrowBatches();
       StatusRecordOr<std::shared_ptr<arrow::RecordBatch>> record_batch_status =
-          GetArrowRecordBatch(row.arrow_record_batch(), schema);
+          GetArrowRecordBatch(row.arrow_record_batch(), schema,
+                              validate_record_batch);
       if (!record_batch_status) {
         ClearReadRowsStreamState(stmt_handle);
         return record_batch_status.GetStatusRecord();
@@ -1122,7 +1154,9 @@ StatusRecord ReadNextResultsFromStream(StatementHandle& stmt_handle) {
       // cursor to default.
       result_set.cursor = -1;
       StatusRecord process_status = ProcessRecordBatchImpl(
-          schema, *record_batch_status, result_set, /*already_validated=*/true);
+          schema, *record_batch_status, result_set,
+          validate_record_batch ? RecordBatchValidationMode::kBoundsOnly
+                                : RecordBatchValidationMode::kNone);
       if (!process_status.ok()) {
         ClearReadRowsStreamState(stmt_handle);
         return process_status;

@@ -180,6 +180,8 @@ bool ConfigDSNInternal(HWND hwnd_parent, WORD f_request, LPCSTR lpsz_driver,
   std::string enable_session = GetValueOrDefault(section, enable_session_key);
   std::string allow_htapi_for_large_results =
       GetValueOrDefault(section, allow_htapi_for_large_results_key);
+  std::string skip_htapi_arrow_validation =
+      GetValueOrDefault(section, skip_htapi_arrow_validation_key);
   std::string allow_large_results =
       GetValueOrDefault(section, allow_large_results_key);
   std::string use_default_large_results_dataset =
@@ -239,6 +241,7 @@ bool ConfigDSNInternal(HWND hwnd_parent, WORD f_request, LPCSTR lpsz_driver,
         {max_threads_key, max_threads},
         {max_retries_key, max_retries},
         {allow_htapi_for_large_results_key, allow_htapi_for_large_results},
+        {skip_htapi_arrow_validation_key, skip_htapi_arrow_validation},
         {allow_large_results_key, allow_large_results},
         {use_default_large_results_dataset_key,
          use_default_large_results_dataset},
@@ -312,6 +315,7 @@ bool ConfigDSNInternal(HWND hwnd_parent, WORD f_request, LPCSTR lpsz_driver,
     max_retries = advance_form.GetMaxRetries();
     allow_htapi_for_large_results =
         advance_form.GetAllowHtapiForLargeResultsCheckbox();
+    skip_htapi_arrow_validation = advance_form.GetSkipHtapiArrowValidation();
     allow_large_results = advance_form.GetAllowLargeResults();
     use_default_large_results_dataset =
         advance_form.GetUseDefaultLargeResults();

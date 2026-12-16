@@ -232,6 +232,8 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
       {"ALLOWEDPROJECTS", form.GetAdvanceOptions()->GetAllowedProjects()},
       {"PRIVATESERVICECONNECTURIS",
        form.GetAdvanceOptions()->GetPrivateServiceConnectUris()},
+      {"SKIPHTAPIARROWVALIDATION",
+       form.GetAdvanceOptions()->GetSkipHtapiArrowValidation()},
       {"ENABLEGCD", form.GetAdvanceOptions()->GetEnableGcd()},
       {"UNIVERSEDOMAIN", form.GetAdvanceOptions()->GetUniverseDomain()},
   };

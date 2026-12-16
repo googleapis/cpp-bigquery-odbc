@@ -79,6 +79,25 @@ StatusRecord ValidateConnection(bool isConnected, std::string& err_msg,
 
 }  // namespace
 
+bool ShouldValidateHtapiArrowBatches(Dsn const& dsn) {
+  if (dsn.skip_htapi_arrow_validation) {
+    return false;
+  }
+  if (dsn.psc.empty()) {
+    return false;
+  }
+  std::string const readapi_endpoint = ExtractPscReadApiEndpoint(dsn.psc);
+  if (!readapi_endpoint.empty()) {
+    return !IsGoogleApisEndpoint(readapi_endpoint);
+  }
+  // PSC is enabled without an explicit READ_API override, so HTAPI targets
+  // bigquerystorage.<universe_domain> when GCD is enabled.
+  if (dsn.enable_gcd && !dsn.universe_domain.empty()) {
+    return !IsGoogleApisEndpoint(dsn.universe_domain);
+  }
+  return false;
+}
+
 void ConnectionHandle::SetUp(Section& dsn_section,
                              std::string const& dsn_name) {
   LOG(INFO) << "ConnectionHandle::SetUp:: Setting up connection handle from "
@@ -192,6 +211,11 @@ void ConnectionHandle::SetUp(Section& dsn_section,
   }
   std::string allow_htapi = dsn_section["ALLOWHTAPIFORLARGERESULTS"];
   dsn_.allow_htapi = (allow_htapi == "1");
+  std::string skip_htapi_arrow_validation =
+      dsn_section["SKIPHTAPIARROWVALIDATION"];
+  GetUpperStr(skip_htapi_arrow_validation);
+  dsn_.skip_htapi_arrow_validation = (skip_htapi_arrow_validation == "1" ||
+                                      skip_htapi_arrow_validation == "TRUE");
 
   dsn_.large_table_expiration_time =
       dsn_section["LARGERESULTSTEMPTABLEEXPIRATIONTIME"];
@@ -224,6 +248,9 @@ void ConnectionHandle::SetUp(Section& dsn_section,
   if (dsn_.byoid_token_url.empty()) {
     dsn_.byoid_token_url = kDefaultTokenUrl;
   }
+
+  validate_htapi_arrow_batches_ =
+      odbc_bq_driver_internal::ShouldValidateHtapiArrowBatches(dsn_);
 }
 
 ConnectionHandle::ConnectionHandle(ConnectionHandle const& connectionHandle)
@@ -238,6 +265,8 @@ ConnectionHandle::ConnectionHandle(ConnectionHandle const& connectionHandle)
   attribute_values_ = connectionHandle.attribute_values_;
   stmt_handles_ = connectionHandle.stmt_handles_;
   desc_handles_ = connectionHandle.desc_handles_;
+  validate_htapi_arrow_batches_ =
+      connectionHandle.validate_htapi_arrow_batches_;
 }
 
 ConnectionHandle& ConnectionHandle::operator=(
@@ -253,6 +282,8 @@ ConnectionHandle& ConnectionHandle::operator=(
     attribute_values_ = connectionHandle.attribute_values_;
     stmt_handles_ = connectionHandle.stmt_handles_;
     desc_handles_ = connectionHandle.desc_handles_;
+    validate_htapi_arrow_batches_ =
+        connectionHandle.validate_htapi_arrow_batches_;
     return *this;
   }
 }
@@ -268,6 +299,8 @@ ConnectionHandle::ConnectionHandle(
   stmt_handles_ = std::move(connectionHandle.stmt_handles_);
   desc_handles_ = std::move(connectionHandle.desc_handles_);
   is_connected_ = std::move(connectionHandle.is_connected_);
+  validate_htapi_arrow_batches_ =
+      connectionHandle.validate_htapi_arrow_batches_;
 }
 
 ConnectionHandle& ConnectionHandle::operator=(
@@ -281,6 +314,8 @@ ConnectionHandle& ConnectionHandle::operator=(
   stmt_handles_ = std::move(connectionHandle.stmt_handles_);
   desc_handles_ = std::move(connectionHandle.desc_handles_);
   is_connected_ = std::move(connectionHandle.is_connected_);
+  validate_htapi_arrow_batches_ =
+      connectionHandle.validate_htapi_arrow_batches_;
   return *this;
 }
 
