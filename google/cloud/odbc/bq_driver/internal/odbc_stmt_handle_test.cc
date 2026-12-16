@@ -23,6 +23,11 @@
 #include <arrow/type.h>
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 #include <gtest/gtest.h>
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <memory>
+#include <thread>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -531,6 +536,79 @@ TEST(BuildPrepareJobRequest, DoesNotAttachSessionIdWhenSessionsDisabled) {
 
   EXPECT_FALSE(req.configuration.query.create_session);
   EXPECT_TRUE(req.configuration.query.connection_properties.empty());
+}
+
+TEST(AsyncFutures, GettersReturnReferencesWithoutMoving) {
+  StatementHandle handle;
+  std::promise<StatusRecord> prepare_promise;
+  std::promise<StatusRecord> execute_promise;
+  std::promise<StatusRecord> exec_direct_promise;
+  std::promise<StatusRecord> more_results_promise;
+
+  handle.SetFuturePrepareQuery(prepare_promise.get_future());
+  handle.SetFutureExecuteQuery(execute_promise.get_future());
+  handle.SetFutureExecDirectQuery(exec_direct_promise.get_future());
+  handle.SetFutureMoreResultsQuery(more_results_promise.get_future());
+
+  EXPECT_EQ(&handle.GetPossibleFuturePrepareQuery(),
+            &handle.GetPossibleFuturePrepareQuery());
+  EXPECT_EQ(&handle.GetPossibleFutureExecuteQuery(),
+            &handle.GetPossibleFutureExecuteQuery());
+  EXPECT_EQ(&handle.GetPossibleFutureExecDirectQuery(),
+            &handle.GetPossibleFutureExecDirectQuery());
+  EXPECT_EQ(&handle.GetPossibleFutureMoreResults(),
+            &handle.GetPossibleFutureMoreResults());
+
+  ASSERT_TRUE(handle.GetPossibleFuturePrepareQuery().has_value());
+  EXPECT_TRUE(handle.GetPossibleFuturePrepareQuery()->valid());
+  ASSERT_TRUE(handle.GetPossibleFutureExecuteQuery().has_value());
+  EXPECT_TRUE(handle.GetPossibleFutureExecuteQuery()->valid());
+  ASSERT_TRUE(handle.GetPossibleFutureExecDirectQuery().has_value());
+  EXPECT_TRUE(handle.GetPossibleFutureExecDirectQuery()->valid());
+  ASSERT_TRUE(handle.GetPossibleFutureMoreResults().has_value());
+  EXPECT_TRUE(handle.GetPossibleFutureMoreResults()->valid());
+}
+
+TEST(AsyncFutures, DestructorJoinsInFlightTaskBeforeDestroyingOtherMembers) {
+  std::atomic<bool> worker_observed_intact_members{false};
+  std::promise<void> worker_started;
+  std::promise<void> allow_worker_finish;
+  std::shared_future<void> finish_gate =
+      allow_worker_finish.get_future().share();
+
+  std::thread releaser;
+  {
+    auto handle = std::make_unique<StatementHandle>();
+    handle->SetJobData("job-123", "SELECT");
+    handle->GetPagingInfo().job_id = "job-123";
+    handle->GetPagingInfo().page_token = "page-token-1";
+
+    StatementHandle* raw_handle = handle.get();
+    handle->SetFutureExecDirectQuery(std::async(
+        std::launch::async, [&worker_started, &finish_gate,
+                             &worker_observed_intact_members, raw_handle]() {
+          worker_started.set_value();
+          finish_gate.wait();
+          auto job_data = raw_handle->GetNextJobData();
+          bool intact =
+              job_data.Ok() && job_data.GetValue().first == "job-123" &&
+              raw_handle->GetPagingInfo().job_id == "job-123" &&
+              raw_handle->GetPagingInfo().page_token == "page-token-1";
+          worker_observed_intact_members.store(intact);
+          return StatusRecord::Ok();
+        }));
+
+    worker_started.get_future().wait();
+    // Unblock the worker shortly after ~StatementHandle() begins destroying
+    // members; the futures must be destroyed first so they join before
+    // job_data_ and paging_info_ are destroyed.
+    releaser = std::thread([&allow_worker_finish]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      allow_worker_finish.set_value();
+    });
+  }
+  releaser.join();
+  EXPECT_TRUE(worker_observed_intact_members.load());
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal

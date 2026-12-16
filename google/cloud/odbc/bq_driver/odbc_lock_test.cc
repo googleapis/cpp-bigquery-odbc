@@ -14,13 +14,23 @@
 
 #include "google/cloud/odbc/bq_driver/odbc_lock.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
+#include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/status_utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <thread>
 
 namespace google::cloud::odbc_bq_driver {
 
+using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
+using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::EnvironmentHandle;
+using google::cloud::odbc_bq_driver_internal::HandleType;
+using google::cloud::odbc_bq_driver_internal::StatementHandle;
+using google::cloud::odbc_internal::SQLStates;
 
 TEST(OdbcHandleLock, SuccessAcquireReleaseLock) {
   EnvironmentHandle env_handle;
@@ -48,6 +58,112 @@ TEST(OdbcHandleLock, NULLSqlhandleReleaseLock) {
   SQLHDBC conn_handle = nullptr;
   SQLRETURN status = ReleaseHandleMutex(conn_handle, SQL_HANDLE_DBC);
   EXPECT_EQ(status, SQL_NULL_HANDLE);
+}
+
+TEST(OdbcHandleLock, GlobalEnvLockWithNullHandleAcquiresDriverMutex) {
+  std::promise<void> thread_started;
+  std::atomic<bool> second_lock_acquired{false};
+  std::thread contender;
+
+  {
+    HandleLock lock(nullptr, SQL_HANDLE_ENV, /*lock_parent=*/true);
+    ASSERT_TRUE(lock.isLocked());
+
+    contender = std::thread([&]() {
+      thread_started.set_value();
+      HandleLock second_lock(nullptr, SQL_HANDLE_ENV, /*lock_parent=*/true);
+      EXPECT_TRUE(second_lock.isLocked());
+      second_lock_acquired.store(true);
+    });
+
+    thread_started.get_future().wait();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_FALSE(second_lock_acquired.load());
+  }
+
+  contender.join();
+  EXPECT_TRUE(second_lock_acquired.load());
+}
+
+TEST(OdbcHandleLock, HandleLockErrorRejectsMismatchedHandleTypes) {
+  EnvironmentHandle env_handle;
+  ConnectionHandle conn_handle;
+  StatementHandle stmt_handle;
+  DescriptorHandle desc_handle;
+
+  HandleLockError(SQL_HANDLE_DBC, &env_handle, "test");
+  HandleLockError(SQL_HANDLE_STMT, &conn_handle, "test");
+  HandleLockError(SQL_HANDLE_DESC, &stmt_handle, "test");
+  HandleLockError(SQL_HANDLE_ENV, &desc_handle, "test");
+
+  EXPECT_TRUE(env_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_TRUE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_TRUE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_TRUE(desc_handle.GetDiagnostics().GetStatusRecords().empty());
+
+  // A handle whose kType has been invalidated must also be ignored.
+  conn_handle.kType = HandleType::kUnspecified;
+  HandleLockError(SQL_HANDLE_DBC, &conn_handle, "test");
+  EXPECT_TRUE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+}
+
+TEST(OdbcHandleLock, HandleLockErrorRecordsOnMatchingHandleTypes) {
+  EnvironmentHandle env_handle;
+  ConnectionHandle conn_handle;
+  StatementHandle stmt_handle;
+  DescriptorHandle desc_handle;
+
+  HandleLockError(SQL_HANDLE_ENV, &env_handle, "test");
+  HandleLockError(SQL_HANDLE_DBC, &conn_handle, "test");
+  HandleLockError(SQL_HANDLE_STMT, &stmt_handle, "test");
+  HandleLockError(SQL_HANDLE_DESC, &desc_handle, "test");
+
+  ASSERT_EQ(1, env_handle.GetDiagnostics().GetStatusRecords().size());
+  EXPECT_EQ(SQLStates::k_HY000(),
+            env_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  ASSERT_EQ(1, conn_handle.GetDiagnostics().GetStatusRecords().size());
+  EXPECT_EQ(SQLStates::k_HY000(),
+            conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  ASSERT_EQ(1, stmt_handle.GetDiagnostics().GetStatusRecords().size());
+  EXPECT_EQ(SQLStates::k_HY000(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  ASSERT_EQ(1, desc_handle.GetDiagnostics().GetStatusRecords().size());
+  EXPECT_EQ(SQLStates::k_HY000(),
+            desc_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
+TEST(OdbcHandleLock, SQLAllocHandleUsesCorrectParentHandleType) {
+  SQLHENV env_out = nullptr;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &env_out));
+  ASSERT_NE(nullptr, env_out);
+
+  // Passing mismatched parent handles (including handles of the child type)
+  // must fail cleanly without mutating the mismatched handle's diagnostics.
+  ConnectionHandle conn_handle;
+  StatementHandle stmt_handle;
+  DescriptorHandle desc_handle;
+  SQLHANDLE out_handle = nullptr;
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLAllocHandle(SQL_HANDLE_DBC, &conn_handle, &out_handle));
+  EXPECT_TRUE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLAllocHandle(SQL_HANDLE_STMT, &stmt_handle, &out_handle));
+  EXPECT_TRUE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+
+  EXPECT_EQ(SQL_ERROR,
+            SQLAllocHandle(SQL_HANDLE_DESC, &desc_handle, &out_handle));
+  EXPECT_TRUE(desc_handle.GetDiagnostics().GetStatusRecords().empty());
+
+  EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_ENV, env_out));
+}
+
+TEST(OdbcHandleLock, SQLFreeHandleEnvWithMismatchedHandleReturnsInvalidHandle) {
+  ConnectionHandle conn_handle;
+  EXPECT_EQ(SQL_INVALID_HANDLE, SQLFreeHandle(SQL_HANDLE_ENV, &conn_handle));
+  EXPECT_TRUE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
 }
 
 #ifdef BQ_DRIVER_INTEGRATION_TESTS
