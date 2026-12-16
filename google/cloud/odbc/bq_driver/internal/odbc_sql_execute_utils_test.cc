@@ -589,7 +589,8 @@ TEST(ReadNextResultsFromStream, InvalidRecordBatchClearsStream) {
 
 TEST(CreateLargeDatasetIfNeeded, RejectsUriInjectionInProjectId) {
   for (std::string const& project_id :
-       {"proj/../../other", "proj?foo=bar", "proj#frag", "..", ""}) {
+       {"proj/../../other", "proj?foo=bar", "proj#frag", "%2e%2e",
+        "proj\\other", "proj name", "proj\r\n", "..", ""}) {
     StatusRecord status = CreateLargeDatasetIfNeeded(
         /*bq_client=*/nullptr, project_id, "_bqodbc_temp_tables", "US",
         "3600000", ::google::cloud::Options{});
@@ -602,7 +603,7 @@ TEST(CreateLargeDatasetIfNeeded, RejectsUriInjectionInProjectId) {
 TEST(CreateLargeDatasetIfNeeded, RejectsUriInjectionInDatasetId) {
   for (std::string const& dataset_id :
        {"temp_ds`;SELECT(1);--/../missing_ds_404", "ds?foo=bar", "ds#frag",
-        "..", ""}) {
+        "%2e%2e", "ds%2Fother", "ds\\other", "ds name", "ds\x7f", "..", ""}) {
     StatusRecord status = CreateLargeDatasetIfNeeded(
         /*bq_client=*/nullptr, "valid-project-123", dataset_id, "US", "3600000",
         ::google::cloud::Options{});
@@ -631,7 +632,8 @@ TEST(CreateLargeDatasetIfNeeded, AcceptsSafeIdentifiersAndReachesClient) {
 
 TEST(FetchBQDataRead, RejectsUriInjectionInCatalog) {
   for (std::string const& catalog :
-       {"proj/../../other", "proj?foo=bar", "proj#frag"}) {
+       {"proj/../../other", "proj?foo=bar", "proj#frag", "%2e%2e",
+        "proj\\other", "proj name"}) {
     auto conn_handle = CreateConnectionHandle(true);
     Section dsn_section;
     dsn_section["CATALOG"] = catalog;
@@ -649,7 +651,8 @@ TEST(FetchBQDataRead, RejectsUriInjectionInCatalog) {
 
 TEST(FetchBQDataRead, RejectsUriInjectionInLargeResultsDataSetId) {
   for (std::string const& dataset_id :
-       {"temp_ds`;SELECT(1);--/../missing_ds_404", "ds?foo=bar", "ds#frag"}) {
+       {"temp_ds`;SELECT(1);--/../missing_ds_404", "ds?foo=bar", "ds#frag",
+        "%2e%2e", "ds%2Fother", "ds\\other", "ds name"}) {
     auto conn_handle = CreateConnectionHandle(true);
     Section dsn_section;
     dsn_section["CATALOG"] = "valid-project-123";

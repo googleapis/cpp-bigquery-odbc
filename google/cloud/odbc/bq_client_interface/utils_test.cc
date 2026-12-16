@@ -281,7 +281,7 @@ TEST(IsSafeUriPathSegment, AcceptsValuesWithoutUriInjectionChars) {
   EXPECT_TRUE(IsSafeUriPathSegment("catalog>namespace"));
   // Non-URI-injection strings are deferred to backend validation.
   EXPECT_TRUE(IsSafeUriPathSegment("has-hyphen"));
-  EXPECT_TRUE(IsSafeUriPathSegment("proj`;SELECT 1;--"));
+  EXPECT_TRUE(IsSafeUriPathSegment("proj`;SELECT(1);--"));
 }
 
 TEST(IsSafeUriPathSegment, RejectsEmptyDotSegmentsAndUriInjectionChars) {
@@ -297,6 +297,24 @@ TEST(IsSafeUriPathSegment, RejectsEmptyDotSegmentsAndUriInjectionChars) {
   EXPECT_FALSE(IsSafeUriPathSegment("?query"));
   EXPECT_FALSE(IsSafeUriPathSegment("proj#frag"));
   EXPECT_FALSE(IsSafeUriPathSegment("#fragment"));
+  // Percent-encoded delimiters and dot-segments.
+  EXPECT_FALSE(IsSafeUriPathSegment("%2e%2e"));
+  EXPECT_FALSE(IsSafeUriPathSegment("%2E%2E"));
+  EXPECT_FALSE(IsSafeUriPathSegment(".%2e"));
+  EXPECT_FALSE(IsSafeUriPathSegment("ds%2Fother"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj%3Ffoo=bar"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj%23frag"));
+  EXPECT_FALSE(IsSafeUriPathSegment("100%pure"));
+  // Backslashes, whitespace, and ASCII control characters.
+  EXPECT_FALSE(IsSafeUriPathSegment("ds\\other"));
+  EXPECT_FALSE(IsSafeUriPathSegment("my dataset"));
+  EXPECT_FALSE(IsSafeUriPathSegment(" leading"));
+  EXPECT_FALSE(IsSafeUriPathSegment("ds\tname"));
+  EXPECT_FALSE(IsSafeUriPathSegment("ds\r\nname"));
+  EXPECT_FALSE(IsSafeUriPathSegment(std::string("ds\0name", 7)));
+  EXPECT_FALSE(IsSafeUriPathSegment("\x01"));
+  EXPECT_FALSE(IsSafeUriPathSegment("\x1f"));
+  EXPECT_FALSE(IsSafeUriPathSegment("\x7f"));
 }
 
 TEST(QuoteGoogleSqlIdentifier, QuotesAndEscapesSafely) {
