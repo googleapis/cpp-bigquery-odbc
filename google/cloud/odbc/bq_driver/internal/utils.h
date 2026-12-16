@@ -59,11 +59,11 @@ using google::cloud::bigquery_v2_minimal_internal::ConnectionProperty;
 #ifdef _WIN64
 // 64-bit
 inline std::string k_trace_reg_path =
-    "SOFTWARE\\Google\\ODBC Driver for BigQuery";
+    R"(SOFTWARE\Google\ODBC Driver for BigQuery)";
 #else
 // 32-bit
 inline std::string k_trace_reg_path =
-    "SOFTWARE\\WOW6432Node\\Google\\ODBC Driver for BigQuery";
+    R"(SOFTWARE\WOW6432Node\Google\ODBC Driver for BigQuery)";
 #endif  // _WIN64
 
 static std::string const kBase64Chars =
