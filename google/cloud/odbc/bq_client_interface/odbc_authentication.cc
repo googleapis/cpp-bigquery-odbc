@@ -334,18 +334,20 @@ Options MakeTokenValidationOptions(Options options) {
 
 StatusRecordOr<AccessToken> GetOAuth2Token(
     std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator> const&
-        generator) {
+        generator,
+    bool redact_error_details) {
   StatusOr<AccessToken> access_token = generator->GetToken();
-  if (!access_token) {
-    // Redact upstream auth error details so subject-token prefixes, local file
-    // snippets, and internal HTTP error bodies are never surfaced via ODBC
-    // diagnostic records (SQLGetDiagRec) or driver logs.
+  if (!access_token && redact_error_details) {
+    // Redact upstream auth error details for External Account / BYOID so
+    // subject-token prefixes, local file snippets, and internal HTTP error
+    // bodies are never surfaced via ODBC diagnostic records (SQLGetDiagRec) or
+    // driver logs.
     StatusRecord record = StatusRecord::ConvertFrom(access_token.status());
     record.message = "[BigQuery] Failed to obtain OAuth2 access token (" +
                      StatusCodeToString(access_token.status().code()) + ")";
     return record;
   }
-  return *access_token;
+  return StatusRecordOr<AccessToken>::ConvertFromStatusOr(access_token);
 }
 
 }  // namespace google::cloud::odbc_bigquery_client_interface

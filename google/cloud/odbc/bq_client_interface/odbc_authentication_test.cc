@@ -281,10 +281,27 @@ TEST(GetOAuth2Token, GetToken) {
   EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
 }
 
-TEST(GetOAuth2Token, UnauthenticatedRedactsUpstreamDetails) {
+TEST(GetOAuth2Token, UnauthenticatedPreservesDetailsByDefault) {
   std::string const env_var = "something";
   ScopedEnvVar env_guard(kSelfSignedJwtEnvVar, env_var);
 
+  auto mock_generator = std::make_shared<MockAccessTokenGenerator>();
+  EXPECT_CALL(*mock_generator, GetToken()).Times(1).WillOnce([&env_var]() {
+    EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
+    return Status(StatusCode::kUnauthenticated, "no access");
+  });
+
+  odbc_internal::StatusRecordOr<AccessToken> token =
+      GetOAuth2Token(mock_generator);
+
+  EXPECT_THAT(token, StatusRecordIs(odbc_internal::SQLStates::k_28000(),
+                                    HasSubstr("no access")));
+  EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
+}
+
+TEST(GetOAuth2Token, UnauthenticatedRedactsUpstreamDetailsWhenEnabled) {
+  std::string const env_var = "something";
+  ScopedEnvVar env_guard(kSelfSignedJwtEnvVar, env_var);
   auto mock_generator = std::make_shared<MockAccessTokenGenerator>();
   google::cloud::ErrorInfo error_info(
       "TOKEN_EXCHANGE_FAILED", "sts.googleapis.com",
@@ -302,7 +319,7 @@ TEST(GetOAuth2Token, UnauthenticatedRedactsUpstreamDetails) {
       });
 
   odbc_internal::StatusRecordOr<AccessToken> token =
-      GetOAuth2Token(mock_generator);
+      GetOAuth2Token(mock_generator, /*redact_error_details=*/true);
 
   EXPECT_THAT(
       token, StatusRecordIs(odbc_internal::SQLStates::k_28000(),
@@ -698,7 +715,7 @@ TEST(GetOAuth2Token, PreservesSqlStateAndScrubsHttpAndFileSnippets) {
             "HTTP 500 raw-internal-secret-body /etc/shadow secret-prefix")));
 
     odbc_internal::StatusRecordOr<AccessToken> token =
-        GetOAuth2Token(mock_generator);
+        GetOAuth2Token(mock_generator, /*redact_error_details=*/true);
 
     EXPECT_THAT(token, StatusRecordIs(c.expected_sql_state,
                                       HasSubstr(c.expected_code_name)));

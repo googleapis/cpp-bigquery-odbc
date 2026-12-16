@@ -1297,12 +1297,9 @@ StatusRecord ValidateByoidHostPolicy(Section const& conn_str_upper_params,
     return it != section.end() && IsExternalAuthMechanismValue(it->second);
   };
   auto has_byoid_attr = [](Section const& section) {
-    for (auto const& [key, val] : section) {
-      if (IsByoidAttributeKey(key) && !val.empty()) {
-        return true;
-      }
-    }
-    return false;
+    return std::any_of(section.begin(), section.end(), [](auto const& entry) {
+      return IsByoidAttributeKey(entry.first) && !entry.second.empty();
+    });
   };
   auto has_non_empty_key = [](Section const& section, std::string const& key) {
     auto it = section.find(key);

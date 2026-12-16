@@ -386,6 +386,8 @@ StatusRecordOr<std::shared_ptr<ODBCBQClient>> ODBCBQClient::CreateBQClient(
   if (!connections) {
     return connections.GetStatusRecord();
   }
+  bool const redact_auth_errors =
+      (conn_props.auth_mechanism == OauthMechanism::kExternalUser);
   return std::shared_ptr<ODBCBQClient>(new ODBCBQClient(
       DatasetClient(std::move(connections->dataset_connection)),
       JobClient(std::move(connections->job_connection)),
@@ -395,12 +397,13 @@ StatusRecordOr<std::shared_ptr<ODBCBQClient>> ODBCBQClient::CreateBQClient(
       ServiceUsageClient(std::move(connections->service_usage_connection)),
       TableClient(std::move(connections->table_connection)),
       std::move(connections->access_token_generator),
-      BigQueryReadClient(std::move(connections->bigquery_read_connection))));
+      BigQueryReadClient(std::move(connections->bigquery_read_connection)),
+      redact_auth_errors));
 }
 
 StatusRecordOr<AccessToken> ODBCBQClient::GetOAuth2Token() {
   return ::google::cloud::odbc_bigquery_client_interface::GetOAuth2Token(
-      access_token_generator_);
+      access_token_generator_, redact_auth_errors_);
 }
 
 StatusRecordOr<Project> ODBCBQClient::GetProject(std::string const& project_id,
