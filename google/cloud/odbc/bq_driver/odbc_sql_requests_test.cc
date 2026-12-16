@@ -864,9 +864,11 @@ TEST(SQLMoreResultsInternal, AsyncSuccess) {
   stmt_handle.SetFutureMoreResultsQuery(std::move(future));
 
   // Unfulfilled future must report SQL_STILL_EXECUTING across repeated polls
-  // without moving/invalidating the stored future.
+  // without moving/invalidating the stored future or recording diagnostics.
   EXPECT_EQ(SQL_STILL_EXECUTING, SQLMoreResultsInternal(&stmt_handle));
+  EXPECT_TRUE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
   EXPECT_EQ(SQL_STILL_EXECUTING, SQLMoreResultsInternal(&stmt_handle));
+  EXPECT_TRUE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
   ASSERT_TRUE(stmt_handle.GetPossibleFutureMoreResults().has_value());
   EXPECT_TRUE(stmt_handle.GetPossibleFutureMoreResults()->valid());
 
@@ -1405,6 +1407,38 @@ TEST(SQLExecuteInternal, AsyncErrorPropagationAndCancelLifecycle) {
   }
 }
 
+TEST(SQLExecuteInternal, AsyncNonErrorStatusesPreserveExecutedState) {
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementExecutedWithoutRs);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureExecuteQuery(promise.get_future());
+    promise.set_value(
+        StatusRecord{SQLStates::k_SQL_NO_DATA(), "No data found"});
+
+    EXPECT_EQ(SQL_NO_DATA, SQLExecuteInternal(&handle));
+    EXPECT_FALSE(handle.GetPossibleFutureExecuteQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementExecutedWithoutRs);
+    EXPECT_TRUE(handle.GetDiagnostics().GetStatusRecords().empty());
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementExecutedWithRs);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureExecuteQuery(promise.get_future());
+    promise.set_value(StatusRecord{SQLStates::k_01S01(), "Error in row"});
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, SQLExecuteInternal(&handle));
+    EXPECT_FALSE(handle.GetPossibleFutureExecuteQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementExecutedWithRs);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_01S01(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+}
+
 TEST(SQLExecDirectInternal, AsyncMultiPollDoesNotRewriteQueryOrDropError) {
   StatementHandle handle =
       CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
@@ -1434,6 +1468,42 @@ TEST(SQLExecDirectInternal, AsyncMultiPollDoesNotRewriteQueryOrDropError) {
   ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
   EXPECT_EQ(SQLStates::k_42000(),
             handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+}
+
+TEST(SQLExecDirectInternal, AsyncNonErrorStatusesPreserveExecutedState) {
+  std::string query_str = "SELECT 1";
+  auto* query = ToSqlChar(query_str.c_str());
+  auto len = static_cast<SQLINTEGER>(query_str.length());
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementExecutedWithoutRs);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureExecDirectQuery(promise.get_future());
+    promise.set_value(
+        StatusRecord{SQLStates::k_SQL_NO_DATA(), "No data found"});
+
+    EXPECT_EQ(SQL_NO_DATA, SQLExecDirectInternal(&handle, query, len));
+    EXPECT_FALSE(handle.GetPossibleFutureExecDirectQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementExecutedWithoutRs);
+    EXPECT_TRUE(handle.GetDiagnostics().GetStatusRecords().empty());
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementExecutedWithRs);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureExecDirectQuery(promise.get_future());
+    promise.set_value(StatusRecord{SQLStates::k_01S01(), "Error in row"});
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+              SQLExecDirectInternal(&handle, query, len));
+    EXPECT_FALSE(handle.GetPossibleFutureExecDirectQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementExecutedWithRs);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_01S01(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
 }
 
 TEST(SQLExecDirectInternal, AsyncCancelWaitsForWorkerBeforeReturningHY008) {

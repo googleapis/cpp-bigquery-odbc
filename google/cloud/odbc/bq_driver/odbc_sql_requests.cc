@@ -162,11 +162,12 @@ SQLRETURN HandleAsyncExecDirect(StatementHandle& stmt_handle,
   // wait synchronously for completion).
   StatusRecord execute_status = future_query->get();
   stmt_handle.SetNullFutureExecDirectQuery();
-  if (!execute_status.ok()) {
+  SQLRETURN rc = LogAndReturnCode(stmt_handle, execute_status);
+  if (rc == SQL_ERROR) {
     // Reset the state to not prepared so it can be executed again.
     stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
   }
-  return LogAndReturnCode(stmt_handle, execute_status);
+  return rc;
 }
 
 // Check if previous execute operation is still executing, if so do the
@@ -192,12 +193,13 @@ SQLRETURN HandleAsyncExecute(StatementHandle& handle_ref) {
         // Once the execute future is executed, reset it regardless of status so
         // we don't try to execute it again.
         handle_ref.SetNullFutureExecuteQuery();
-        if (!status.ok()) {
+        SQLRETURN rc = LogAndReturnCode(handle_ref, status);
+        if (rc == SQL_ERROR) {
           // Reset the state to prepared so it can be executed again in future
           // requests synchronously or asynchronously.
           handle_ref.SetStmtState(StmtStates::kStatementPrepared);
         }
-        return LogAndReturnCode(handle_ref, status);
+        return rc;
       }
       // return that we are still executing
       return SQL_STILL_EXECUTING;
