@@ -23,6 +23,7 @@
 // SQLGetDiagFieldStringInternal
 // SQLGetDiagRecInternal
 // SQLGetDiagRecStringInternal
+// ReportApiException
 ///////////////////////////////////////////////////////////
 
 #include "google/cloud/odbc/internal/odbc_includes.h"
@@ -56,6 +57,14 @@ SQLRETURN SQLGetDiagRecStringInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
                                       std::string* out_sql_state,
                                       SQLINTEGER* native_error,
                                       std::string* out_message_text);
+
+// Logs the currently active C++ exception and returns SQL_ERROR. When
+// attach_diagnostic is true and handle is a valid handle matching handle_type,
+// records a diagnostic with SQLSTATE HY001 (for std::bad_alloc) or HY000 (for
+// all other exceptions) on that handle under its HandleLock. Never throws.
+SQLRETURN ReportApiException(SQLSMALLINT handle_type, SQLHANDLE handle,
+                             char const* api_name,
+                             bool attach_diagnostic = true) noexcept;
 
 }  // namespace google::cloud::odbc_bq_driver
 

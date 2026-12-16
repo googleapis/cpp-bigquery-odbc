@@ -17,9 +17,12 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
+#include "google/cloud/odbc/bq_driver/odbc_lock.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include <algorithm>
+#include <exception>
+#include <new>
 #include <string>
 #include <utility>
 
@@ -164,6 +167,75 @@ SQLRETURN ExtractDiagStringField(Diagnostics& diagnostics,
     *out_value = std::move(value);
   }
   return SQL_SUCCESS;
+}
+
+StatusRecord CurrentExceptionToStatusRecord(char const* api_name) {
+  char const* name = api_name != nullptr ? api_name : "ODBC API";
+  if (!std::current_exception()) {
+    LOG(ERROR) << name
+               << ":: ReportApiException called without active exception";
+    return StatusRecord{SQLStates::k_HY000(),
+                        std::string("Unhandled exception in ") + name};
+  }
+  try {
+    throw;
+  } catch (std::bad_alloc const&) {
+    LOG(ERROR) << name << ":: Memory allocation failure (std::bad_alloc)";
+    return StatusRecord{SQLStates::k_HY001(),
+                        std::string("Memory allocation error in ") + name};
+  } catch (std::exception const& ex) {
+    LOG(ERROR) << name << ":: Unhandled C++ exception: " << ex.what();
+    return StatusRecord{
+        SQLStates::k_HY000(),
+        std::string("Unhandled exception in ") + name + ": " + ex.what()};
+  } catch (...) {
+    LOG(ERROR) << name << ":: Unhandled unknown C++ exception";
+    return StatusRecord{SQLStates::k_HY000(),
+                        std::string("Unhandled unknown exception in ") + name};
+  }
+}
+
+void AttachDiagnosticToHandle(SQLSMALLINT handle_type, SQLHANDLE handle,
+                              StatusRecord const& record) {
+  if (handle == nullptr) {
+    return;
+  }
+  HandleLock lock(handle, handle_type);
+  if (!lock.isLocked()) {
+    return;
+  }
+  switch (handle_type) {
+    case SQL_HANDLE_ENV: {
+      auto* env_handle = reinterpret_cast<EnvironmentHandle*>(handle);
+      if (env_handle->kType == HandleType::kEnvHandle) {
+        env_handle->GetDiagnostics().AddStatusRecord(record);
+      }
+      break;
+    }
+    case SQL_HANDLE_DBC: {
+      auto* conn_handle = reinterpret_cast<ConnectionHandle*>(handle);
+      if (conn_handle->kType == HandleType::kConnHandle) {
+        conn_handle->GetDiagnostics().AddStatusRecord(record);
+      }
+      break;
+    }
+    case SQL_HANDLE_STMT: {
+      auto* stmt_handle = reinterpret_cast<StatementHandle*>(handle);
+      if (stmt_handle->kType == HandleType::kStmtHandle) {
+        stmt_handle->GetDiagnostics().AddStatusRecord(record);
+      }
+      break;
+    }
+    case SQL_HANDLE_DESC: {
+      auto* desc_handle = reinterpret_cast<DescriptorHandle*>(handle);
+      if (desc_handle->kType == HandleType::kDescHandle) {
+        desc_handle->GetDiagnostics().AddStatusRecord(record);
+      }
+      break;
+    }
+    default:
+      break;
+  }
 }
 
 }  // namespace
@@ -367,6 +439,22 @@ SQLRETURN SQLGetDiagRecStringInternal(SQLSMALLINT handle_type, SQLHANDLE handle,
     *out_message_text = kPrefix + status_record.message;
   }
   return SQL_SUCCESS;
+}
+
+SQLRETURN ReportApiException(SQLSMALLINT handle_type, SQLHANDLE handle,
+                             char const* api_name,
+                             bool attach_diagnostic) noexcept {
+  try {
+    StatusRecord record = CurrentExceptionToStatusRecord(api_name);
+    if (attach_diagnostic) {
+      AttachDiagnosticToHandle(handle_type, handle, record);
+    }
+    return SQL_ERROR;
+  } catch (...) {
+    // Never allow a secondary exception (e.g., std::bad_alloc during logging or
+    // diagnostic recording) to escape across an extern "C" boundary.
+    return SQL_ERROR;
+  }
 }
 
 }  // namespace google::cloud::odbc_bq_driver

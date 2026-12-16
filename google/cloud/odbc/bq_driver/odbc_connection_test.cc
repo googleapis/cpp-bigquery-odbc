@@ -18,6 +18,8 @@
 #endif
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_env_handle.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_commons.h"
 #include "google/cloud/odbc/bq_driver/odbc_environment.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
@@ -30,6 +32,9 @@
 #include <fstream>
 #endif
 #include <gtest/gtest.h>
+#include <cstdint>
+#include <string>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -707,4 +712,102 @@ TEST(SQLDriverConnectInternal,
   EXPECT_EQ(conn_handle.GetDsn().o_auth_mechanism, "4");
 }
 #endif  // !_WIN32
+
+namespace {
+
+class ScopedEnvAndDbc {
+ public:
+  ScopedEnvAndDbc() = default;
+  ScopedEnvAndDbc(ScopedEnvAndDbc const&) = delete;
+  ScopedEnvAndDbc& operator=(ScopedEnvAndDbc const&) = delete;
+  ~ScopedEnvAndDbc() {
+    if (dbc_ != SQL_NULL_HDBC) {
+      ::SQLFreeHandle(SQL_HANDLE_DBC, dbc_);
+    }
+    if (env_ != SQL_NULL_HENV) {
+      ::SQLFreeHandle(SQL_HANDLE_ENV, env_);
+    }
+  }
+
+  void Allocate() {
+    using google::cloud::odbc_bq_driver_internal::ToSqlPointer;
+    ASSERT_EQ(::SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &env_),
+              SQL_SUCCESS);
+    ASSERT_EQ(::SQLSetEnvAttr(env_, SQL_ATTR_ODBC_VERSION,
+                              ToSqlPointer(SQL_OV_ODBC3), 0),
+              SQL_SUCCESS);
+    ASSERT_EQ(::SQLAllocHandle(SQL_HANDLE_DBC, env_, &dbc_), SQL_SUCCESS);
+  }
+
+  [[nodiscard]] SQLHDBC dbc() const { return dbc_; }
+
+ private:
+  SQLHENV env_ = SQL_NULL_HENV;
+  SQLHDBC dbc_ = SQL_NULL_HDBC;
+};
+
+}  // namespace
+
+TEST(SQLDriverConnectApi, MalformedNumericInputReturnsErrorAndHY000) {
+  ScopedEnvAndDbc handles;
+  ASSERT_NO_FATAL_FAILURE(handles.Allocate());
+
+  std::string conn_str =
+      "Driver={Google BigQuery ODBC Driver};MaxRetries=invalid;";
+  SQLRETURN rc =
+      ::SQLDriverConnect(handles.dbc(), nullptr, ToSqlChar(conn_str.c_str()),
+                         SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
+  EXPECT_EQ(rc, SQL_ERROR);
+
+  SQLCHAR sql_state[6] = {0};
+  SQLINTEGER native_error = 0;
+  SQLCHAR message[512] = {0};
+  SQLSMALLINT message_len = 0;
+  ASSERT_EQ(
+      ::SQLGetDiagRec(SQL_HANDLE_DBC, handles.dbc(), 1, sql_state,
+                      &native_error, message, sizeof(message), &message_len),
+      SQL_SUCCESS);
+  EXPECT_STREQ(reinterpret_cast<char const*>(sql_state), "HY000");
+  EXPECT_NE(std::string(reinterpret_cast<char const*>(message))
+                .find("SQLDriverConnect"),
+            std::string::npos);
+}
+
+TEST(SQLDriverConnectWApi, MalformedNumericInputReturnsErrorAndHY000) {
+  using google::cloud::odbc_bq_driver_internal::OutputBuffer;
+  using google::cloud::odbc_bq_driver_internal::Utf8ToUtf16;
+  using google::cloud::odbc_bq_driver_internal::WireCharsToBytes;
+  using google::cloud::odbc_bq_driver_internal::WriteWideToWireBufferTruncating;
+
+  ScopedEnvAndDbc handles;
+  ASSERT_NO_FATAL_FAILURE(handles.Allocate());
+
+  std::string const conn_utf8 =
+      "Driver={Google BigQuery ODBC Driver};MaxRetries=invalid;";
+  auto conn_wide = Utf8ToUtf16(conn_utf8);
+  ASSERT_TRUE(conn_wide.Ok());
+  std::vector<std::uint8_t> conn_buf(WireCharsToBytes(conn_utf8.size() + 2U),
+                                     0);
+  ASSERT_TRUE(WriteWideToWireBufferTruncating(
+                  *conn_wide, OutputBuffer{conn_buf.data(), conn_buf.size()})
+                  .ok());
+
+  SQLRETURN rc = ::SQLDriverConnectW(
+      handles.dbc(), nullptr, reinterpret_cast<SQLWCHAR*>(conn_buf.data()),
+      SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
+  EXPECT_EQ(rc, SQL_ERROR);
+
+  SQLCHAR sql_state[6] = {0};
+  SQLINTEGER native_error = 0;
+  SQLCHAR message[512] = {0};
+  SQLSMALLINT message_len = 0;
+  ASSERT_EQ(
+      ::SQLGetDiagRec(SQL_HANDLE_DBC, handles.dbc(), 1, sql_state,
+                      &native_error, message, sizeof(message), &message_len),
+      SQL_SUCCESS);
+  EXPECT_STREQ(reinterpret_cast<char const*>(sql_state), "HY000");
+  EXPECT_NE(std::string(reinterpret_cast<char const*>(message))
+                .find("SQLDriverConnectW"),
+            std::string::npos);
+}
 }  // namespace google::cloud::odbc_bq_driver

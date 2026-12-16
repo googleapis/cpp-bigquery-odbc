@@ -14,6 +14,7 @@
 
 #include "google/cloud/odbc/bq_driver/odbc_diagnostics.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_handle.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_desc_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_env_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
@@ -22,6 +23,8 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -1011,5 +1014,118 @@ TEST(SQLGetDiagW, Utf8WireEncodingMultibyteTruncation) {
   EXPECT_EQ(1U, handle.GetDiagnostics().GetStatusRecords().size());
 }
 #endif
+
+TEST(ReportApiException, StdExceptionRecordsHY000OnDbc) {
+  ConnectionHandle handle;
+  SQLRETURN rc = SQL_SUCCESS;
+  try {
+    throw std::runtime_error("boom");
+  } catch (...) {
+    rc = ReportApiException(SQL_HANDLE_DBC, &handle, "SQLDriverConnect");
+  }
+  EXPECT_EQ(rc, SQL_ERROR);
+  auto const& records = handle.GetDiagnostics().GetStatusRecords();
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_EQ(records[0].sql_state, SQLStates::k_HY000());
+  EXPECT_NE(records[0].message.find("SQLDriverConnect"), std::string::npos);
+  EXPECT_NE(records[0].message.find("boom"), std::string::npos);
+}
+
+TEST(ReportApiException, BadAllocRecordsHY001OnStmt) {
+  StatementHandle handle;
+  SQLRETURN rc = SQL_SUCCESS;
+  try {
+    throw std::bad_alloc();
+  } catch (...) {
+    rc = ReportApiException(SQL_HANDLE_STMT, &handle, "SQLExecDirect");
+  }
+  EXPECT_EQ(rc, SQL_ERROR);
+  auto const& records = handle.GetDiagnostics().GetStatusRecords();
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_EQ(records[0].sql_state, SQLStates::k_HY001());
+  EXPECT_NE(records[0].message.find("SQLExecDirect"), std::string::npos);
+}
+
+TEST(ReportApiException, UnknownExceptionRecordsHY000OnDesc) {
+  odbc_bq_driver_internal::DescriptorHandle handle;
+  SQLRETURN rc = SQL_SUCCESS;
+  try {
+    throw 42;
+  } catch (...) {
+    rc = ReportApiException(SQL_HANDLE_DESC, &handle, "SQLCopyDesc");
+  }
+  EXPECT_EQ(rc, SQL_ERROR);
+  auto const& records = handle.GetDiagnostics().GetStatusRecords();
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_EQ(records[0].sql_state, SQLStates::k_HY000());
+  EXPECT_NE(records[0].message.find("SQLCopyDesc"), std::string::npos);
+}
+
+TEST(ReportApiException, RecordsOnEnvHandle) {
+  EnvironmentHandle handle;
+  SQLRETURN rc = SQL_SUCCESS;
+  try {
+    throw std::invalid_argument("bad arg");
+  } catch (...) {
+    rc = ReportApiException(SQL_HANDLE_ENV, &handle, "SQLSetEnvAttr");
+  }
+  EXPECT_EQ(rc, SQL_ERROR);
+  auto const& records = handle.GetDiagnostics().GetStatusRecords();
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_EQ(records[0].sql_state, SQLStates::k_HY000());
+  EXPECT_NE(records[0].message.find("bad arg"), std::string::npos);
+}
+
+TEST(ReportApiException, AttachDiagnosticFalseDoesNotMutateHandle) {
+  ConnectionHandle handle;
+  SQLRETURN rc = SQL_SUCCESS;
+  try {
+    throw std::runtime_error("should only log");
+  } catch (...) {
+    rc = ReportApiException(SQL_HANDLE_DBC, &handle, "SQLFreeHandle",
+                            /*attach_diagnostic=*/false);
+  }
+  EXPECT_EQ(rc, SQL_ERROR);
+  EXPECT_TRUE(handle.GetDiagnostics().GetStatusRecords().empty());
+}
+
+TEST(ReportApiException, NullAndMismatchedHandlesAreSafe) {
+  ConnectionHandle handle;
+  try {
+    throw std::runtime_error("null handle");
+  } catch (...) {
+    EXPECT_EQ(ReportApiException(SQL_HANDLE_DBC, nullptr, "SQLConnect"),
+              SQL_ERROR);
+    EXPECT_EQ(ReportApiException(SQL_HANDLE_STMT, &handle, "SQLExecute"),
+              SQL_ERROR);
+    EXPECT_EQ(ReportApiException(999, &handle, "SQLUnknown"), SQL_ERROR);
+  }
+  EXPECT_TRUE(handle.GetDiagnostics().GetStatusRecords().empty());
+}
+
+TEST(ReportApiException, WithoutActiveExceptionDoesNotTerminate) {
+  ConnectionHandle handle;
+  EXPECT_EQ(ReportApiException(SQL_HANDLE_DBC, &handle, "SQLConnect"),
+            SQL_ERROR);
+  auto const& records = handle.GetDiagnostics().GetStatusRecords();
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_EQ(records[0].sql_state, SQLStates::k_HY000());
+}
+
+TEST(ReportApiException, NullApiNameFallsBackToOdbcApi) {
+  ConnectionHandle handle;
+  SQLRETURN rc = SQL_SUCCESS;
+  try {
+    throw std::runtime_error("null name");
+  } catch (...) {
+    rc = ReportApiException(SQL_HANDLE_DBC, &handle, nullptr);
+  }
+  EXPECT_EQ(rc, SQL_ERROR);
+  auto const& records = handle.GetDiagnostics().GetStatusRecords();
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_EQ(records[0].sql_state, SQLStates::k_HY000());
+  EXPECT_NE(records[0].message.find("ODBC API"), std::string::npos);
+  EXPECT_NE(records[0].message.find("null name"), std::string::npos);
+}
 
 }  // namespace google::cloud::odbc_bq_driver

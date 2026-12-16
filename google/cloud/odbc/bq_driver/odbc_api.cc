@@ -79,6 +79,7 @@ using ::google::cloud::odbc_internal::StatusRecordOr;
 
 using ::google::cloud::odbc_bq_driver::HandleLock;
 using ::google::cloud::odbc_bq_driver::HandleLockError;
+using ::google::cloud::odbc_bq_driver::ReportApiException;
 
 using google::cloud::odbc_bq_driver::ToCharStr;
 using google::cloud::odbc_bq_driver::ToSqlChar;
@@ -169,7 +170,7 @@ SQLRETURN WriteUtf8AsWideOutput(SQLHANDLE handle, std::string const& utf8_value,
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlallochandle-function
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLAllocHandle(SQLSMALLINT handleType, SQLHANDLE inputHandle,
-                                 SQLHANDLE* outputHandle) {
+                                 SQLHANDLE* outputHandle) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLAllocHandle");
 
@@ -233,6 +234,18 @@ SQLRETURN SQL_API SQLAllocHandle(SQLSMALLINT handleType, SQLHANDLE inputHandle,
   }
 
   return rc;
+} catch (...) {
+  if (outputHandle != nullptr) {
+    *outputHandle = SQL_NULL_HANDLE;
+  }
+  SQLSMALLINT parent_type = 0;
+  if (handleType == SQL_HANDLE_DBC) {
+    parent_type = SQL_HANDLE_ENV;
+  } else if (handleType == SQL_HANDLE_STMT || handleType == SQL_HANDLE_DESC) {
+    parent_type = SQL_HANDLE_DBC;
+  }
+  return ReportApiException(parent_type, inputHandle, "SQLAllocHandle",
+                            /*attach_diagnostic=*/parent_type != 0);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -256,7 +269,7 @@ SQLRETURN SQL_API SQLDriverConnect(
     SQLHDBC connectionHandle, SQLHWND windowHandle, SQLCHAR* inConnectionString,
     SQLSMALLINT inConnectionStringLen, SQLCHAR* outConnectionString,
     SQLSMALLINT outConnectionStringBufferLen,
-    SQLSMALLINT* outConnectionStringLen, SQLUSMALLINT driverCompletion) {
+    SQLSMALLINT* outConnectionStringLen, SQLUSMALLINT driverCompletion) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLDriverConnect");
@@ -276,6 +289,9 @@ SQLRETURN SQL_API SQLDriverConnect(
       driverCompletion);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
+                            "SQLDriverConnect");
 }
 
 //////////////////////////////////////
@@ -286,7 +302,7 @@ SQLRETURN SQL_API SQLDriverConnectW(
     SQLHDBC connectionHandle, SQLHWND windowHandle,
     SQLWCHAR* inConnectionString, SQLSMALLINT inConnectionStringLen,
     SQLWCHAR* outConnectionString, SQLSMALLINT outConnectionStringBufferLen,
-    SQLSMALLINT* outConnectionStringLen, SQLUSMALLINT driverCompletion) {
+    SQLSMALLINT* outConnectionStringLen, SQLUSMALLINT driverCompletion) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLDriverConnectW");
@@ -343,6 +359,9 @@ SQLRETURN SQL_API SQLDriverConnectW(
   // Call to Release mutex for connection handle in odbc_lock.h.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
+                            "SQLDriverConnectW");
 }
 ////////////////////////////////////////////////////////////////////////////////////////
 // Establishes connection to a driver and data source.
@@ -366,7 +385,7 @@ SQLRETURN SQL_API SQLBrowseConnect(SQLHDBC connectionHandle,
                                    SQLSMALLINT inConnectionStringLen,
                                    SQLCHAR* outConnectionString,
                                    SQLSMALLINT outConnectionStringBufferLen,
-                                   SQLSMALLINT* outConnectionStringLen) {
+                                   SQLSMALLINT* outConnectionStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLBrowseConnect");
@@ -385,6 +404,9 @@ SQLRETURN SQL_API SQLBrowseConnect(SQLHDBC connectionHandle,
       outConnectionStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
+                            "SQLBrowseConnect");
 }
 //////////////////////////////////////
 // Unicode version of SQLBrowseConnect.
@@ -395,7 +417,7 @@ SQLRETURN SQL_API SQLBrowseConnectW(SQLHDBC connectionHandle,
                                     SQLSMALLINT inConnectionStringLen,
                                     SQLWCHAR* outConnectionString,
                                     SQLSMALLINT outConnectionStringBufferLen,
-                                    SQLSMALLINT* outConnectionStringLen) {
+                                    SQLSMALLINT* outConnectionStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLBrowseConnectW");
@@ -450,6 +472,9 @@ SQLRETURN SQL_API SQLBrowseConnectW(SQLHDBC connectionHandle,
   }
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
+                            "SQLBrowseConnectW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -469,7 +494,7 @@ SQLRETURN SQL_API SQLConnectA(SQLHDBC connectionHandle, SQLCHAR* serverName,
 SQLRETURN SQL_API SQLConnect(SQLHDBC connectionHandle, SQLCHAR* serverName,
                              SQLSMALLINT serverNameLen, SQLCHAR* userName,
                              SQLSMALLINT userNameLen, SQLCHAR* authString,
-                             SQLSMALLINT authStringLen) {
+                             SQLSMALLINT authStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLConnect");
@@ -487,6 +512,8 @@ SQLRETURN SQL_API SQLConnect(SQLHDBC connectionHandle, SQLCHAR* serverName,
       authString, authStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle, "SQLConnect");
 }
 //////////////////////////////////////
 // Unicode version of SQLConnect.
@@ -495,7 +522,7 @@ SQLRETURN SQL_API SQLConnect(SQLHDBC connectionHandle, SQLCHAR* serverName,
 SQLRETURN SQL_API SQLConnectW(SQLHDBC connectionHandle, SQLWCHAR* serverName,
                               SQLSMALLINT serverNameLen, SQLWCHAR* userName,
                               SQLSMALLINT userNameLen, SQLWCHAR* authString,
-                              SQLSMALLINT authStringLen) {
+                              SQLSMALLINT authStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLConnectW");
@@ -614,6 +641,8 @@ SQLRETURN SQL_API SQLConnectW(SQLHDBC connectionHandle, SQLWCHAR* serverName,
   }
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle, "SQLConnectW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -634,7 +663,7 @@ SQLRETURN SQL_API SQLGetInfoA(SQLHDBC connectionHandle, SQLUSMALLINT infoType,
 SQLRETURN SQL_API SQLGetInfo(SQLHDBC connectionHandle, SQLUSMALLINT infoType,
                              SQLPOINTER infoValue,
                              SQLSMALLINT infoValueBufferLen,
-                             SQLSMALLINT* infoValueStringLen) {
+                             SQLSMALLINT* infoValueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLGetInfo");
@@ -652,6 +681,8 @@ SQLRETURN SQL_API SQLGetInfo(SQLHDBC connectionHandle, SQLUSMALLINT infoType,
       infoValueStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle, "SQLGetInfo");
 }
 //////////////////////////////////////
 // Unicode version of SQLGetInfo.
@@ -660,7 +691,7 @@ SQLRETURN SQL_API SQLGetInfo(SQLHDBC connectionHandle, SQLUSMALLINT infoType,
 SQLRETURN SQL_API SQLGetInfoW(SQLHDBC connectionHandle, SQLUSMALLINT infoType,
                               SQLPOINTER infoValue,
                               SQLSMALLINT infoValueBufferLen,
-                              SQLSMALLINT* infoValueStringLen) {
+                              SQLSMALLINT* infoValueStringLen) try {
   InitializeTracing("SQLGetInfoW");
 
   HandleLock lock(connectionHandle, SQL_HANDLE_DBC);
@@ -694,6 +725,8 @@ SQLRETURN SQL_API SQLGetInfoW(SQLHDBC connectionHandle, SQLUSMALLINT infoType,
     *infoValueStringLen = SaturatingLength<SQLSMALLINT>(wire_bytes);
   }
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle, "SQLGetInfoW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -704,7 +737,7 @@ SQLRETURN SQL_API SQLGetInfoW(SQLHDBC connectionHandle, SQLUSMALLINT infoType,
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLGetFunctions(SQLHDBC connectionHandle,
                                   SQLUSMALLINT functionId,
-                                  SQLUSMALLINT* supportedFunction) {
+                                  SQLUSMALLINT* supportedFunction) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLGetFunctions");
@@ -720,6 +753,9 @@ SQLRETURN SQL_API SQLGetFunctions(SQLHDBC connectionHandle,
       connectionHandle, functionId, supportedFunction);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
+                            "SQLGetFunctions");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -734,7 +770,7 @@ SQLRETURN SQL_API SQLGetTypeInfoA(SQLHSTMT statementHandle,
 }
 
 SQLRETURN SQL_API SQLGetTypeInfo(SQLHSTMT statementHandle,
-                                 SQLSMALLINT dataType) {
+                                 SQLSMALLINT dataType) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLGetTypeInfo");
@@ -751,6 +787,8 @@ SQLRETURN SQL_API SQLGetTypeInfo(SQLHSTMT statementHandle,
                                                                dataType);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLGetTypeInfo");
 }
 
 ////////////////////////////////////////
@@ -758,7 +796,7 @@ SQLRETURN SQL_API SQLGetTypeInfo(SQLHSTMT statementHandle,
 ////////////////////////////////////////
 // TODO(b/361047481): Add Integration Testcase for Unicode Support.
 SQLRETURN SQL_API SQLGetTypeInfoW(SQLHSTMT statementHandle,
-                                  SQLSMALLINT dataType) {
+                                  SQLSMALLINT dataType) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLGetTypeInfoW");
@@ -776,6 +814,9 @@ SQLRETURN SQL_API SQLGetTypeInfoW(SQLHSTMT statementHandle,
   // Handle Unicode conversion of  output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLGetTypeInfoW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -792,7 +833,7 @@ SQLRETURN SQL_API SQLSetConnectAttrA(SQLHDBC connectionHandle,
 
 SQLRETURN SQL_API SQLSetConnectAttr(SQLHDBC connectionHandle,
                                     SQLINTEGER attribute, SQLPOINTER value,
-                                    SQLINTEGER valueStringLen) {
+                                    SQLINTEGER valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLSetConnectAttr");
@@ -808,6 +849,9 @@ SQLRETURN SQL_API SQLSetConnectAttr(SQLHDBC connectionHandle,
       connectionHandle, attribute, value, valueStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
+                            "SQLSetConnectAttr");
 }
 ////////////////////////////////////////
 // Unicode version of SQLSetConnectAttr.
@@ -815,7 +859,7 @@ SQLRETURN SQL_API SQLSetConnectAttr(SQLHDBC connectionHandle,
 // TODO(b/361047481): Add Integration Testcase for Unicode Support.
 SQLRETURN SQL_API SQLSetConnectAttrW(SQLHDBC connectionHandle,
                                      SQLINTEGER attribute, SQLPOINTER value,
-                                     SQLINTEGER valueStringLen) {
+                                     SQLINTEGER valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLSetConnectAttrW");
@@ -859,6 +903,9 @@ SQLRETURN SQL_API SQLSetConnectAttrW(SQLHDBC connectionHandle,
       updated_value_string_len);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
+                            "SQLSetConnectAttrW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -878,7 +925,7 @@ SQLRETURN SQL_API SQLGetConnectAttrA(SQLHDBC connectionHandle,
 SQLRETURN SQL_API SQLGetConnectAttr(SQLHDBC connectionHandle,
                                     SQLINTEGER attribute, SQLPOINTER value,
                                     SQLINTEGER valueBufferLen,
-                                    SQLINTEGER* valueStringLen) {
+                                    SQLINTEGER* valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLGetConnectAttr");
@@ -894,6 +941,9 @@ SQLRETURN SQL_API SQLGetConnectAttr(SQLHDBC connectionHandle,
       connectionHandle, attribute, value, valueBufferLen, valueStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
+                            "SQLGetConnectAttr");
 }
 
 ////////////////////////////////////////
@@ -903,7 +953,7 @@ SQLRETURN SQL_API SQLGetConnectAttr(SQLHDBC connectionHandle,
 SQLRETURN SQL_API SQLGetConnectAttrW(SQLHDBC connectionHandle,
                                      SQLINTEGER attribute, SQLPOINTER value,
                                      SQLINTEGER valueBufferLen,
-                                     SQLINTEGER* valueStringLen) {
+                                     SQLINTEGER* valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLGetConnectAttrW");
@@ -957,6 +1007,9 @@ SQLRETURN SQL_API SQLGetConnectAttrW(SQLHDBC connectionHandle,
   }
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle,
+                            "SQLGetConnectAttrW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -972,7 +1025,8 @@ SQLRETURN SQL_API SQLSetStmtAttrA(SQLHSTMT statementHandle,
 }
 
 SQLRETURN SQL_API SQLSetStmtAttr(SQLHSTMT statementHandle, SQLINTEGER attribute,
-                                 SQLPOINTER value, SQLINTEGER valueStringLen) {
+                                 SQLPOINTER value,
+                                 SQLINTEGER valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLSetStmtAttr");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -986,6 +1040,8 @@ SQLRETURN SQL_API SQLSetStmtAttr(SQLHSTMT statementHandle, SQLINTEGER attribute,
       statementHandle, attribute, value, valueStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLSetStmtAttr");
 }
 ////////////////////////////////////////
 // Unicode version of SQLSetStmtAttr.
@@ -993,7 +1049,7 @@ SQLRETURN SQL_API SQLSetStmtAttr(SQLHSTMT statementHandle, SQLINTEGER attribute,
 // TODO(b/361047481): Add Integration Testcase for Unicode Support.
 SQLRETURN SQL_API SQLSetStmtAttrW(SQLHSTMT statementHandle,
                                   SQLINTEGER attribute, SQLPOINTER value,
-                                  SQLINTEGER valueStringLen) {
+                                  SQLINTEGER valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLSetStmtAttrW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1011,6 +1067,9 @@ SQLRETURN SQL_API SQLSetStmtAttrW(SQLHSTMT statementHandle,
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLSetStmtAttrW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1029,7 +1088,7 @@ SQLRETURN SQL_API SQLGetStmtAttrA(SQLHSTMT statementHandle,
 
 SQLRETURN SQL_API SQLGetStmtAttr(SQLHSTMT statementHandle, SQLINTEGER attribute,
                                  SQLPOINTER value, SQLINTEGER valueBufferLen,
-                                 SQLINTEGER* valueStringLen) {
+                                 SQLINTEGER* valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLGetStmtAttr");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1043,6 +1102,8 @@ SQLRETURN SQL_API SQLGetStmtAttr(SQLHSTMT statementHandle, SQLINTEGER attribute,
       statementHandle, attribute, value, valueBufferLen, valueStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLGetStmtAttr");
 }
 ////////////////////////////////////////
 // Unicode version of SQLSetStmtAttr.
@@ -1051,7 +1112,7 @@ SQLRETURN SQL_API SQLGetStmtAttr(SQLHSTMT statementHandle, SQLINTEGER attribute,
 SQLRETURN SQL_API SQLGetStmtAttrW(SQLHSTMT statementHandle,
                                   SQLINTEGER attribute, SQLPOINTER value,
                                   SQLINTEGER valueBufferLen,
-                                  SQLINTEGER* valueStringLen) {
+                                  SQLINTEGER* valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -1067,6 +1128,9 @@ SQLRETURN SQL_API SQLGetStmtAttrW(SQLHSTMT statementHandle,
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLGetStmtAttrW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1076,7 +1140,8 @@ SQLRETURN SQL_API SQLGetStmtAttrW(SQLHSTMT statementHandle,
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetenvattr-function
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLSetEnvAttr(SQLHENV environmentHandle, SQLINTEGER attribute,
-                                SQLPOINTER value, SQLINTEGER valueStringLen) {
+                                SQLPOINTER value,
+                                SQLINTEGER valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLSetEnvAttr");
@@ -1090,6 +1155,8 @@ SQLRETURN SQL_API SQLSetEnvAttr(SQLHENV environmentHandle, SQLINTEGER attribute,
       environmentHandle, attribute, value, valueStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_ENV, environmentHandle, "SQLSetEnvAttr");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1100,7 +1167,7 @@ SQLRETURN SQL_API SQLSetEnvAttr(SQLHENV environmentHandle, SQLINTEGER attribute,
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLGetEnvAttr(SQLHENV environmentHandle, SQLINTEGER attribute,
                                 SQLPOINTER value, SQLINTEGER valueBufferLen,
-                                SQLINTEGER* valueStringLen) {
+                                SQLINTEGER* valueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLGetEnvAttr");
@@ -1114,6 +1181,8 @@ SQLRETURN SQL_API SQLGetEnvAttr(SQLHENV environmentHandle, SQLINTEGER attribute,
       environmentHandle, attribute, value, valueBufferLen, valueStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_ENV, environmentHandle, "SQLGetEnvAttr");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1136,7 +1205,7 @@ SQLRETURN SQL_API SQLGetDescField(SQLHDESC descriptorHandle,
                                   SQLSMALLINT recNumber, SQLSMALLINT fieldId,
                                   SQLPOINTER outDescValue,
                                   SQLINTEGER outDescValueBufferLen,
-                                  SQLINTEGER* outDescValueStringLen) {
+                                  SQLINTEGER* outDescValueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLGetDescField");
   HandleLock lock(descriptorHandle, SQL_HANDLE_DESC);
@@ -1149,6 +1218,9 @@ SQLRETURN SQL_API SQLGetDescField(SQLHDESC descriptorHandle,
       outDescValueStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DESC, descriptorHandle,
+                            "SQLGetDescField");
 }
 ////////////////////////////////////////
 // Unicode version of SQLGetDescField.
@@ -1158,7 +1230,7 @@ SQLRETURN SQL_API SQLGetDescFieldW(SQLHDESC descriptorHandle,
                                    SQLSMALLINT recNumber, SQLSMALLINT fieldId,
                                    SQLPOINTER outDescValue,
                                    SQLINTEGER outDescValueBufferLen,
-                                   SQLINTEGER* outDescValueStringLen) {
+                                   SQLINTEGER* outDescValueStringLen) try {
   InitializeTracing("SQLGetDescFieldW");
   HandleLock lock(descriptorHandle, SQL_HANDLE_DESC);
   if (!lock.isLocked()) {
@@ -1193,6 +1265,9 @@ SQLRETURN SQL_API SQLGetDescFieldW(SQLHDESC descriptorHandle,
     *outDescValueStringLen = SaturatingLength<SQLINTEGER>(wire_bytes);
   }
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DESC, descriptorHandle,
+                            "SQLGetDescFieldW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1212,11 +1287,12 @@ SQLRETURN SQL_API SQLGetDescRecA(
                        descPrecision, descScale, nullable);
 }
 
-SQLRETURN SQL_API SQLGetDescRec(
-    SQLHDESC descriptorHandle, SQLSMALLINT recNumber, SQLCHAR* name,
-    SQLSMALLINT nameBufferLen, SQLSMALLINT* nameStringLen,
-    SQLSMALLINT* descType, SQLSMALLINT* descSubType, SQLLEN* descOctetLen,
-    SQLSMALLINT* descPrecision, SQLSMALLINT* descScale, SQLSMALLINT* nullable) {
+SQLRETURN SQL_API
+SQLGetDescRec(SQLHDESC descriptorHandle, SQLSMALLINT recNumber, SQLCHAR* name,
+              SQLSMALLINT nameBufferLen, SQLSMALLINT* nameStringLen,
+              SQLSMALLINT* descType, SQLSMALLINT* descSubType,
+              SQLLEN* descOctetLen, SQLSMALLINT* descPrecision,
+              SQLSMALLINT* descScale, SQLSMALLINT* nullable) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLGetDescRec");
   HandleLock lock(descriptorHandle, SQL_HANDLE_DESC);
@@ -1232,16 +1308,19 @@ SQLRETURN SQL_API SQLGetDescRec(
   // Call to Trace function exit in odbc_trace.h if tracing is enabled.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DESC, descriptorHandle, "SQLGetDescRec");
 }
 ////////////////////////////////////////
 // Unicode version of SQLGetDescRec.
 ////////////////////////////////////////
 // TODO(b/361047481): Add Integration Testcase for Unicode Support.
-SQLRETURN SQL_API SQLGetDescRecW(
-    SQLHDESC descriptorHandle, SQLSMALLINT recNumber, SQLWCHAR* name,
-    SQLSMALLINT nameBufferLen, SQLSMALLINT* nameStringLen,
-    SQLSMALLINT* descType, SQLSMALLINT* descSubType, SQLLEN* descOctetLen,
-    SQLSMALLINT* descPrecision, SQLSMALLINT* descScale, SQLSMALLINT* nullable) {
+SQLRETURN SQL_API
+SQLGetDescRecW(SQLHDESC descriptorHandle, SQLSMALLINT recNumber, SQLWCHAR* name,
+               SQLSMALLINT nameBufferLen, SQLSMALLINT* nameStringLen,
+               SQLSMALLINT* descType, SQLSMALLINT* descSubType,
+               SQLLEN* descOctetLen, SQLSMALLINT* descPrecision,
+               SQLSMALLINT* descScale, SQLSMALLINT* nullable) try {
   InitializeTracing("SQLGetDescRecW");
   HandleLock lock(descriptorHandle, SQL_HANDLE_DESC);
   if (!lock.isLocked()) {
@@ -1269,6 +1348,9 @@ SQLRETURN SQL_API SQLGetDescRecW(
         SaturatingLength<SQLSMALLINT>(wire_bytes / WireWcharSize());
   }
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DESC, descriptorHandle,
+                            "SQLGetDescRecW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1290,7 +1372,7 @@ SQLRETURN SQL_API SQLSetDescField(SQLHDESC descriptorHandle,
                                   SQLSMALLINT recNumber,
                                   SQLSMALLINT fieldIdentifier,
                                   SQLPOINTER descValue,
-                                  SQLINTEGER descValueBufferLen) {
+                                  SQLINTEGER descValueBufferLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLSetDescField");
   HandleLock lock(descriptorHandle, SQL_HANDLE_DESC);
@@ -1304,6 +1386,9 @@ SQLRETURN SQL_API SQLSetDescField(SQLHDESC descriptorHandle,
       descValueBufferLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DESC, descriptorHandle,
+                            "SQLSetDescField");
 }
 ////////////////////////////////////////
 // Unicode version of SQLSetDescField.
@@ -1313,7 +1398,7 @@ SQLRETURN SQL_API SQLSetDescFieldW(SQLHDESC descriptorHandle,
                                    SQLSMALLINT recNumber,
                                    SQLSMALLINT fieldIdentifier,
                                    SQLPOINTER descValue,
-                                   SQLINTEGER descValueBufferLen) {
+                                   SQLINTEGER descValueBufferLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLSetDescFieldW");
   HandleLock lock(descriptorHandle, SQL_HANDLE_DESC);
@@ -1360,6 +1445,9 @@ SQLRETURN SQL_API SQLSetDescFieldW(SQLHDESC descriptorHandle,
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DESC, descriptorHandle,
+                            "SQLSetDescFieldW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1375,7 +1463,7 @@ SQLRETURN SQL_API SQLSetDescRec(SQLHDESC descriptorHandle,
                                 SQLSMALLINT descPrecision,
                                 SQLSMALLINT descScale, SQLPOINTER descData,
                                 SQLLEN* descOctetLenPtr,
-                                SQLLEN* descIndicator) {
+                                SQLLEN* descIndicator) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLSetDescRec");
   HandleLock lock(descriptorHandle, SQL_HANDLE_DESC);
@@ -1389,6 +1477,8 @@ SQLRETURN SQL_API SQLSetDescRec(SQLHDESC descriptorHandle,
       descPrecision, descScale, descData, descOctetLenPtr, descIndicator);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DESC, descriptorHandle, "SQLSetDescRec");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1398,7 +1488,7 @@ SQLRETURN SQL_API SQLSetDescRec(SQLHDESC descriptorHandle,
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcopydesc-function
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLCopyDesc(SQLHDESC sourceDescHandle,
-                              SQLHDESC targetDescHandle) {
+                              SQLHDESC targetDescHandle) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLCopyDesc");
   HandleLock lock(sourceDescHandle, SQL_HANDLE_DESC);
@@ -1410,6 +1500,8 @@ SQLRETURN SQL_API SQLCopyDesc(SQLHDESC sourceDescHandle,
                                                           targetDescHandle);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DESC, targetDescHandle, "SQLCopyDesc");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1424,7 +1516,7 @@ SQLRETURN SQL_API SQLPrepareA(SQLHSTMT statementHandle, SQLCHAR* statementText,
 }
 
 SQLRETURN SQL_API SQLPrepare(SQLHSTMT statementHandle, SQLCHAR* statementText,
-                             SQLINTEGER statementTextLen) {
+                             SQLINTEGER statementTextLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLPrepare");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1439,13 +1531,15 @@ SQLRETURN SQL_API SQLPrepare(SQLHSTMT statementHandle, SQLCHAR* statementText,
       statementHandle, statementText, statementTextLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLPrepare");
 }
 ////////////////////////////////////////
 // Unicode version of SQLPrepare.
 ////////////////////////////////////////
 // TODO(b/361047481): Add Integration Testcase for Unicode Support.
 SQLRETURN SQL_API SQLPrepareW(SQLHSTMT statementHandle, SQLWCHAR* statementText,
-                              SQLINTEGER statementTextLen) {
+                              SQLINTEGER statementTextLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLPrepareW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1472,6 +1566,8 @@ SQLRETURN SQL_API SQLPrepareW(SQLHSTMT statementHandle, SQLWCHAR* statementText,
       statementHandle, sqlchar_stmt_txt, statementTextLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLPrepareW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1485,7 +1581,7 @@ SQLBindParameter(SQLHSTMT statementHandle, SQLUSMALLINT parameterNumber,
                  SQLSMALLINT inputOutputType, SQLSMALLINT valueType,
                  SQLSMALLINT parameterType, SQLULEN columnSize,
                  SQLSMALLINT decimalDigits, SQLPOINTER parameterValuePtr,
-                 SQLLEN bufferLength, SQLLEN* strLen_or_IndPtr) {
+                 SQLLEN bufferLength, SQLLEN* strLen_or_IndPtr) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLBindParameter");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1501,6 +1597,9 @@ SQLBindParameter(SQLHSTMT statementHandle, SQLUSMALLINT parameterNumber,
       strLen_or_IndPtr);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLBindParameter");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1520,7 +1619,7 @@ SQLRETURN SQL_API SQLGetCursorNameA(SQLHSTMT statementHandle,
 SQLRETURN SQL_API SQLGetCursorName(SQLHSTMT statementHandle,
                                    SQLCHAR* cursorName,
                                    SQLSMALLINT cursorNameBufferLen,
-                                   SQLSMALLINT* cursorNameStringLen) {
+                                   SQLSMALLINT* cursorNameStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLGetCursorName");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1535,6 +1634,9 @@ SQLRETURN SQL_API SQLGetCursorName(SQLHSTMT statementHandle,
       statementHandle, cursorName, cursorNameBufferLen, cursorNameStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLGetCursorName");
 }
 ////////////////////////////////////////
 // Unicode version of SQLGetCursorName.
@@ -1543,7 +1645,7 @@ SQLRETURN SQL_API SQLGetCursorName(SQLHSTMT statementHandle,
 SQLRETURN SQL_API SQLGetCursorNameW(SQLHSTMT statementHandle,
                                     SQLWCHAR* cursorName,
                                     SQLSMALLINT cursorNameBufferLen,
-                                    SQLSMALLINT* cursorNameStringLen) {
+                                    SQLSMALLINT* cursorNameStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -1573,6 +1675,9 @@ SQLRETURN SQL_API SQLGetCursorNameW(SQLHSTMT statementHandle,
   if (cursorNameStringLen) *cursorNameStringLen = cursor_name_len;
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLGetCursorNameW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1589,7 +1694,7 @@ SQLRETURN SQL_API SQLSetCursorNameA(SQLHSTMT statementHandle,
 
 SQLRETURN SQL_API SQLSetCursorName(SQLHSTMT statementHandle,
                                    SQLCHAR* cursorName,
-                                   SQLSMALLINT cursorNameLen) {
+                                   SQLSMALLINT cursorNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLSetCursorName");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1604,6 +1709,9 @@ SQLRETURN SQL_API SQLSetCursorName(SQLHSTMT statementHandle,
       statementHandle, cursorName, cursorNameLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLSetCursorName");
 }
 ////////////////////////////////////////
 // Unicode version of SQLSetCursorName.
@@ -1611,7 +1719,7 @@ SQLRETURN SQL_API SQLSetCursorName(SQLHSTMT statementHandle,
 // TODO(b/361047481): Add Integration Testcase for Unicode Support.
 SQLRETURN SQL_API SQLSetCursorNameW(SQLHSTMT statementHandle,
                                     SQLWCHAR* cursorName,
-                                    SQLSMALLINT cursorNameLen) {
+                                    SQLSMALLINT cursorNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLSetCursorNameW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1645,6 +1753,9 @@ SQLRETURN SQL_API SQLSetCursorNameW(SQLHSTMT statementHandle,
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLSetCursorNameW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1654,7 +1765,7 @@ SQLRETURN SQL_API SQLSetCursorNameW(SQLHSTMT statementHandle,
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function
 ////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQL_API SQLExecute(SQLHSTMT statementHandle) {
+SQLRETURN SQL_API SQLExecute(SQLHSTMT statementHandle) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLExecute");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1672,6 +1783,8 @@ SQLRETURN SQL_API SQLExecute(SQLHSTMT statementHandle) {
   // Call to Release mutex for statement handle in odbc_lock.h.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLExecute");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1691,7 +1804,7 @@ SQLRETURN SQL_API SQLExecDirectA(SQLHSTMT statementHandle,
 
 SQLRETURN SQL_API SQLExecDirect(SQLHSTMT statementHandle,
                                 SQLCHAR* statementText,
-                                SQLINTEGER statementTextLen) {
+                                SQLINTEGER statementTextLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLExecDirect");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1706,6 +1819,8 @@ SQLRETURN SQL_API SQLExecDirect(SQLHSTMT statementHandle,
       statementHandle, statementText, statementTextLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLExecDirect");
 }
 
 ////////////////////////////////////////
@@ -1714,7 +1829,7 @@ SQLRETURN SQL_API SQLExecDirect(SQLHSTMT statementHandle,
 // TODO(b/361047481): Add Integration Testcase for Unicode Support.
 SQLRETURN SQL_API SQLExecDirectW(SQLHSTMT statementHandle,
                                  SQLWCHAR* statementText,
-                                 SQLINTEGER statementTextLen) {
+                                 SQLINTEGER statementTextLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLExecDirectW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1743,6 +1858,8 @@ SQLRETURN SQL_API SQLExecDirectW(SQLHSTMT statementHandle,
       statementHandle, sqlchar_stmt_txt, statementTextLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLExecDirectW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1768,7 +1885,7 @@ SQLRETURN SQL_API SQLNativeSql(SQLHDBC connectionHandle,
                                SQLINTEGER inStatementTextLen,
                                SQLCHAR* outStatementText,
                                SQLINTEGER outStatementTextBufferLen,
-                               SQLINTEGER* outStatementTextLen) {
+                               SQLINTEGER* outStatementTextLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLNativeSql");
 
@@ -1785,6 +1902,8 @@ SQLRETURN SQL_API SQLNativeSql(SQLHDBC connectionHandle,
       outStatementTextBufferLen, outStatementTextLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle, "SQLNativeSql");
 }
 ////////////////////////////////////////
 // Unicode version of SQLNativeSql.
@@ -1795,7 +1914,7 @@ SQLRETURN SQL_API SQLNativeSqlW(SQLHDBC connectionHandle,
                                 SQLINTEGER inStatementTextLen,
                                 SQLWCHAR* outStatementText,
                                 SQLINTEGER outStatementTextBufferLen,
-                                SQLINTEGER* outStatementTextLen) {
+                                SQLINTEGER* outStatementTextLen) try {
   InitializeTracing("SQLNativeSqlW");
 
   HandleLock lock(connectionHandle, SQL_HANDLE_DBC);
@@ -1876,6 +1995,8 @@ SQLRETURN SQL_API SQLNativeSqlW(SQLHDBC connectionHandle,
   }
 
   return SQL_SUCCESS;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle, "SQLNativeSqlW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1885,7 +2006,7 @@ SQLRETURN SQL_API SQLNativeSqlW(SQLHDBC connectionHandle,
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLNumParams(SQLHSTMT statementHandle,
-                               SQLSMALLINT* paramCount) {
+                               SQLSMALLINT* paramCount) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLNumParams");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1899,6 +2020,8 @@ SQLRETURN SQL_API SQLNumParams(SQLHSTMT statementHandle,
                                                            paramCount);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLNumParams");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1909,7 +2032,7 @@ SQLRETURN SQL_API SQLNumParams(SQLHSTMT statementHandle,
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlparamdata-function
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLParamData(SQLHSTMT statementHandle,
-                               SQLPOINTER* paramOrTargetValue) {
+                               SQLPOINTER* paramOrTargetValue) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLParamData");
 
@@ -1924,6 +2047,8 @@ SQLRETURN SQL_API SQLParamData(SQLHSTMT statementHandle,
                                                            paramOrTargetValue);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLParamData");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1934,7 +2059,7 @@ SQLRETURN SQL_API SQLParamData(SQLHSTMT statementHandle,
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlputdata-function
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLPutData(SQLHSTMT statementHandle, SQLPOINTER paramData,
-                             SQLLEN paramDataLen) {
+                             SQLLEN paramDataLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLPutData");
 
@@ -1949,6 +2074,8 @@ SQLRETURN SQL_API SQLPutData(SQLHSTMT statementHandle, SQLPOINTER paramData,
       statementHandle, paramData, paramDataLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLPutData");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1962,7 +2089,7 @@ SQLRETURN SQL_API SQLDescribeParam(SQLHSTMT statementHandle,
                                    SQLUSMALLINT paramNumber,
                                    SQLSMALLINT* paramSqlType,
                                    SQLULEN* paramSize, SQLSMALLINT* paramScale,
-                                   SQLSMALLINT* paramNullable) {
+                                   SQLSMALLINT* paramNullable) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLDescribeParam");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -1977,6 +2104,9 @@ SQLRETURN SQL_API SQLDescribeParam(SQLHSTMT statementHandle,
       paramNullable);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLDescribeParam");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1989,7 +2119,7 @@ SQLRETURN SQL_API SQLGetData(SQLHSTMT statementHandle,
                              SQLUSMALLINT columnNumber, SQLSMALLINT targetCType,
                              SQLPOINTER targetValue,
                              SQLLEN targetValueBufferLen,
-                             SQLLEN* targetValueStringLen) {
+                             SQLLEN* targetValueStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -2003,6 +2133,8 @@ SQLRETURN SQL_API SQLGetData(SQLHSTMT statementHandle,
       targetValueBufferLen, targetValueStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLGetData");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2012,7 +2144,7 @@ SQLRETURN SQL_API SQLGetData(SQLHSTMT statementHandle,
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumresultcols-function
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLNumResultCols(SQLHSTMT statementHandle,
-                                   SQLSMALLINT* columnCount) {
+                                   SQLSMALLINT* columnCount) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLNumResultCols");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -2025,6 +2157,9 @@ SQLRETURN SQL_API SQLNumResultCols(SQLHSTMT statementHandle,
                                                                columnCount);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLNumResultCols");
 }
 ////////////////////////////////////////////////////////////////////////////////////////
 // Fetches the next rowset of data from the result set and returns data for
@@ -2033,7 +2168,7 @@ SQLRETURN SQL_API SQLNumResultCols(SQLHSTMT statementHandle,
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function
 ////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQL_API SQLFetch(SQLHSTMT statementHandle) {
+SQLRETURN SQL_API SQLFetch(SQLHSTMT statementHandle) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLFetch");
@@ -2048,6 +2183,8 @@ SQLRETURN SQL_API SQLFetch(SQLHSTMT statementHandle) {
   rc = ::google::cloud::odbc_bq_driver::SQLFetchInternal(statementHandle);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLFetch");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2061,7 +2198,7 @@ SQLRETURN SQL_API SQLFetch(SQLHSTMT statementHandle) {
 SQLRETURN SQL_API SQLExtendedFetch(SQLHSTMT statementHandletmt,
                                    SQLUSMALLINT fetchOrientation,
                                    SQLLEN fetchOffset, SQLULEN* rowCount,
-                                   SQLUSMALLINT* rowStatusArray) {
+                                   SQLUSMALLINT* rowStatusArray) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandletmt, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -2075,6 +2212,9 @@ SQLRETURN SQL_API SQLExtendedFetch(SQLHSTMT statementHandletmt,
   // Call to Trace function exit in odbc_trace.h if tracing is enabled.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandletmt,
+                            "SQLExtendedFetch");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2107,7 +2247,7 @@ SQLRETURN SQL_API SQLColAttribute(SQLHSTMT statementHandle,
                                   SQLPOINTER characterAttribute,
                                   SQLSMALLINT characterAttributeBufferLen,
                                   SQLSMALLINT* characterAttributeStringLen,
-                                  SQLLEN* numericAttribute) {
+                                  SQLLEN* numericAttribute) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLColAttribute");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -2124,6 +2264,9 @@ SQLRETURN SQL_API SQLColAttribute(SQLHSTMT statementHandle,
       numericAttribute);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLColAttribute");
 }
 ////////////////////////////////////////
 // Unicode version of SQLColAttribute.
@@ -2135,7 +2278,7 @@ SQLRETURN SQL_API SQLColAttributeW(SQLHSTMT statementHandle,
                                    SQLPOINTER characterAttribute,
                                    SQLSMALLINT characterAttributeBufferLen,
                                    SQLSMALLINT* characterAttributeStringLen,
-                                   SQLLEN* numericAttribute) {
+                                   SQLLEN* numericAttribute) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLSMALLINT character_attribute_string_len = 0;
   InitializeTracing("SQLColAttributeW");
@@ -2195,6 +2338,9 @@ SQLRETURN SQL_API SQLColAttributeW(SQLHSTMT statementHandle,
   }
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLColAttributeW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2222,7 +2368,7 @@ SQLRETURN SQL_API SQLColAttributes(SQLHSTMT statementHandle,
                                    SQLPOINTER characterAttribute,
                                    SQLSMALLINT characterAttributeBufferLen,
                                    SQLSMALLINT* characterAttributeStringLen,
-                                   SQLLEN* numericAttribute) {
+                                   SQLLEN* numericAttribute) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -2237,6 +2383,9 @@ SQLRETURN SQL_API SQLColAttributes(SQLHSTMT statementHandle,
   // Call to Trace function exit in odbc_trace.h if tracing is enabled.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLColAttributes");
 }
 ////////////////////////////////////////
 // Unicode version of SQLColAttributes.
@@ -2248,7 +2397,7 @@ SQLRETURN SQL_API SQLColAttributesW(SQLHSTMT statementHandle,
                                     SQLPOINTER characterAttribute,
                                     SQLSMALLINT characterAttributeBufferLen,
                                     SQLSMALLINT* characterAttributeStringLen,
-                                    SQLLEN* numericAttribute) {
+                                    SQLLEN* numericAttribute) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLCHAR character_attribute_buffer[kBufferLength] = {0};
   SQLSMALLINT character_attribute_buffer_len = 0;
@@ -2281,6 +2430,9 @@ SQLRETURN SQL_API SQLColAttributesW(SQLHSTMT statementHandle,
     *characterAttributeStringLen = character_attribute_buffer_len;
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLColAttributesW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2303,7 +2455,7 @@ SQLRETURN SQL_API SQLDescribeCol(
     SQLHSTMT statementHandle, SQLUSMALLINT columnNumber, SQLCHAR* columnName,
     SQLSMALLINT columnNameBufferLen, SQLSMALLINT* columnNameLe,
     SQLSMALLINT* columnSQLdataType, SQLULEN* columnSize,
-    SQLSMALLINT* decimalDigits, SQLSMALLINT* columnNullable) {
+    SQLSMALLINT* decimalDigits, SQLSMALLINT* columnNullable) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLDescribeCol");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -2319,6 +2471,8 @@ SQLRETURN SQL_API SQLDescribeCol(
       columnNullable);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLDescribeCol");
 }
 ////////////////////////////////////////
 // Unicode version of SQLDescribeCol.
@@ -2328,7 +2482,7 @@ SQLRETURN SQL_API SQLDescribeColW(
     SQLHSTMT statementHandle, SQLUSMALLINT columnNumber, SQLWCHAR* columnName,
     SQLSMALLINT columnNameBufferLen, SQLSMALLINT* columnNameLen,
     SQLSMALLINT* columnSQLdataType, SQLULEN* columnSize,
-    SQLSMALLINT* decimalDigits, SQLSMALLINT* columnNullable) {
+    SQLSMALLINT* decimalDigits, SQLSMALLINT* columnNullable) try {
   InitializeTracing("SQLDescribeColW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -2359,6 +2513,9 @@ SQLRETURN SQL_API SQLDescribeColW(
         SaturatingLength<SQLSMALLINT>(wire_bytes / WireWcharSize());
   }
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLDescribeColW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2371,7 +2528,7 @@ SQLRETURN SQL_API SQLBindCol(SQLHSTMT statementHandle,
                              SQLUSMALLINT columnNumber, SQLSMALLINT targetCType,
                              SQLPOINTER targetValuePtr,
                              SQLLEN targetValueBufferLen,
-                             SQLLEN* targetValueStrLen) {
+                             SQLLEN* targetValueStrLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLBindCol");
@@ -2389,6 +2546,8 @@ SQLRETURN SQL_API SQLBindCol(SQLHSTMT statementHandle,
       targetValueBufferLen, targetValueStrLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLBindCol");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2398,7 +2557,7 @@ SQLRETURN SQL_API SQLBindCol(SQLHSTMT statementHandle,
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlrowcount-function.
 ////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQL_API SQLRowCount(SQLHSTMT statementHandle, SQLLEN* rowCount) {
+SQLRETURN SQL_API SQLRowCount(SQLHSTMT statementHandle, SQLLEN* rowCount) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLRowCount");
@@ -2414,6 +2573,8 @@ SQLRETURN SQL_API SQLRowCount(SQLHSTMT statementHandle, SQLLEN* rowCount) {
                                                             rowCount);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLRowCount");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2425,7 +2586,7 @@ SQLRETURN SQL_API SQLRowCount(SQLHSTMT statementHandle, SQLLEN* rowCount) {
 ////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLFetchScroll(SQLHSTMT statementHandle,
                                  SQLSMALLINT fetchOrientation,
-                                 SQLLEN fetchOffset) {
+                                 SQLLEN fetchOffset) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLFetchScroll");
@@ -2441,6 +2602,8 @@ SQLRETURN SQL_API SQLFetchScroll(SQLHSTMT statementHandle,
       statementHandle, fetchOrientation, fetchOffset);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLFetchScroll");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2451,7 +2614,7 @@ SQLRETURN SQL_API SQLFetchScroll(SQLHSTMT statementHandle,
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlmoreresults-function
 ////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQL_API SQLMoreResults(SQLHSTMT statementHandle) {
+SQLRETURN SQL_API SQLMoreResults(SQLHSTMT statementHandle) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLMoreResults");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -2467,6 +2630,8 @@ SQLRETURN SQL_API SQLMoreResults(SQLHSTMT statementHandle) {
   // Call to Release mutex for statement handle in odbc_lock.h.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLMoreResults");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2492,7 +2657,7 @@ SQLRETURN SQL_API SQLGetDiagField(SQLSMALLINT handleType, SQLHANDLE handle,
                                   SQLSMALLINT diagIdentifier,
                                   SQLPOINTER diagInfo,
                                   SQLSMALLINT diagInfoBufferLen,
-                                  SQLSMALLINT* diagInfoStringLen) {
+                                  SQLSMALLINT* diagInfoStringLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLGetDiagField");
@@ -2510,6 +2675,9 @@ SQLRETURN SQL_API SQLGetDiagField(SQLSMALLINT handleType, SQLHANDLE handle,
       diagInfoBufferLen, diagInfoStringLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(handleType, handle, "SQLGetDiagField",
+                            /*attach_diagnostic=*/false);
 }
 ////////////////////////////////////////
 // Unicode version of SQLGetDiagField.
@@ -2520,7 +2688,7 @@ SQLRETURN SQL_API SQLGetDiagFieldW(SQLSMALLINT handleType, SQLHANDLE handle,
                                    SQLSMALLINT diagIdentifier,
                                    SQLPOINTER diagInfo,
                                    SQLSMALLINT diagInfoBufferLen,
-                                   SQLSMALLINT* diagInfoStringLen) {
+                                   SQLSMALLINT* diagInfoStringLen) try {
   InitializeTracing("SQLGetDiagFieldW");
 
   HandleLock lock(handle, handleType);
@@ -2555,6 +2723,9 @@ SQLRETURN SQL_API SQLGetDiagFieldW(SQLSMALLINT handleType, SQLHANDLE handle,
     *diagInfoStringLen = SaturatingLength<SQLSMALLINT>(wire_bytes);
   }
   return rc;
+} catch (...) {
+  return ReportApiException(handleType, handle, "SQLGetDiagFieldW",
+                            /*attach_diagnostic=*/false);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2577,7 +2748,7 @@ SQLRETURN SQL_API SQLGetDiagRec(SQLSMALLINT handleType, SQLHANDLE handle,
                                 SQLSMALLINT recNumber, SQLCHAR* sqlState,
                                 SQLINTEGER* nativeError, SQLCHAR* messageText,
                                 SQLSMALLINT messageTextBufferLen,
-                                SQLSMALLINT* messageTextLen) {
+                                SQLSMALLINT* messageTextLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLGetDiagRec");
@@ -2595,6 +2766,9 @@ SQLRETURN SQL_API SQLGetDiagRec(SQLSMALLINT handleType, SQLHANDLE handle,
       messageTextBufferLen, messageTextLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(handleType, handle, "SQLGetDiagRec",
+                            /*attach_diagnostic=*/false);
 }
 ////////////////////////////////////////
 // Unicode version of SQLGetDiagRec.
@@ -2604,7 +2778,7 @@ SQLRETURN SQL_API SQLGetDiagRecW(SQLSMALLINT handleType, SQLHANDLE handle,
                                  SQLSMALLINT recNumber, SQLWCHAR* sqlState,
                                  SQLINTEGER* nativeError, SQLWCHAR* messageText,
                                  SQLSMALLINT messageTextBufferLen,
-                                 SQLSMALLINT* messageTextLen) {
+                                 SQLSMALLINT* messageTextLen) try {
   InitializeTracing("SQLGetDiagRecW");
 
   HandleLock lock(handle, handleType);
@@ -2647,6 +2821,9 @@ SQLRETURN SQL_API SQLGetDiagRecW(SQLSMALLINT handleType, SQLHANDLE handle,
         SaturatingLength<SQLSMALLINT>(wire_bytes / WireWcharSize());
   }
   return rc;
+} catch (...) {
+  return ReportApiException(handleType, handle, "SQLGetDiagRecW",
+                            /*attach_diagnostic=*/false);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2669,7 +2846,7 @@ SQLRETURN SQL_API SQLColumns(SQLHSTMT statementHandle, SQLCHAR* catalogName,
                              SQLSMALLINT catalogNameLen, SQLCHAR* schemaName,
                              SQLSMALLINT schemaNameLen, SQLCHAR* tableName,
                              SQLSMALLINT tableNameLen, SQLCHAR* columnName,
-                             SQLSMALLINT columnNameLen) {
+                             SQLSMALLINT columnNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLColumns");
@@ -2685,6 +2862,8 @@ SQLRETURN SQL_API SQLColumns(SQLHSTMT statementHandle, SQLCHAR* catalogName,
       tableName, tableNameLen, columnName, columnNameLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLColumns");
 }
 ////////////////////////////////////////
 // Unicode version of SQLColumns.
@@ -2694,7 +2873,7 @@ SQLRETURN SQL_API SQLColumnsW(SQLHSTMT statementHandle, SQLWCHAR* catalogName,
                               SQLSMALLINT catalogNameLen, SQLWCHAR* schemaName,
                               SQLSMALLINT schemaNameLen, SQLWCHAR* tableName,
                               SQLSMALLINT tableNameLen, SQLWCHAR* columnName,
-                              SQLSMALLINT columnNameLen) {
+                              SQLSMALLINT columnNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLColumnsW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -2760,6 +2939,8 @@ SQLRETURN SQL_API SQLColumnsW(SQLHSTMT statementHandle, SQLWCHAR* catalogName,
       sqlchar_column_name, columnNameLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLColumnsW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2783,7 +2964,7 @@ SQLRETURN SQL_API SQLTables(SQLHSTMT statementHandle, SQLCHAR* catalogName,
                             SQLSMALLINT catalogNameLen, SQLCHAR* schemaName,
                             SQLSMALLINT schemaNameLen, SQLCHAR* tableName,
                             SQLSMALLINT tableNameLen, SQLCHAR* tableType,
-                            SQLSMALLINT tableTypeLen) {
+                            SQLSMALLINT tableTypeLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLTables");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -2798,6 +2979,8 @@ SQLRETURN SQL_API SQLTables(SQLHSTMT statementHandle, SQLCHAR* catalogName,
       tableName, tableNameLen, tableType, tableTypeLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLTables");
 }
 ////////////////////////////////////////
 // Unicode version of SQLTables.
@@ -2807,7 +2990,7 @@ SQLRETURN SQL_API SQLTablesW(SQLHSTMT statementHandle, SQLWCHAR* catalogName,
                              SQLSMALLINT catalogNameLen, SQLWCHAR* schemaName,
                              SQLSMALLINT schemaNameLen, SQLWCHAR* tableName,
                              SQLSMALLINT tableNameLen, SQLWCHAR* tableType,
-                             SQLSMALLINT tableTypeLen) {
+                             SQLSMALLINT tableTypeLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLTablesW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -2875,6 +3058,8 @@ SQLRETURN SQL_API SQLTablesW(SQLHSTMT statementHandle, SQLWCHAR* catalogName,
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLTablesW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -2896,7 +3081,8 @@ SQLRETURN SQL_API SQLPrimaryKeysA(SQLHSTMT statementHandle,
 SQLRETURN SQL_API SQLPrimaryKeys(SQLHSTMT statementHandle, SQLCHAR* catalogName,
                                  SQLSMALLINT catalogNameLen,
                                  SQLCHAR* schemaName, SQLSMALLINT schemaNameLen,
-                                 SQLCHAR* tableName, SQLSMALLINT tableNameLen) {
+                                 SQLCHAR* tableName,
+                                 SQLSMALLINT tableNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLPrimaryKeys");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -2911,6 +3097,8 @@ SQLRETURN SQL_API SQLPrimaryKeys(SQLHSTMT statementHandle, SQLCHAR* catalogName,
       tableName, tableNameLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLPrimaryKeys");
 }
 ////////////////////////////////////////
 // Unicode version of SQLPrimaryKeys.
@@ -2919,7 +3107,7 @@ SQLRETURN SQL_API SQLPrimaryKeys(SQLHSTMT statementHandle, SQLCHAR* catalogName,
 SQLRETURN SQL_API SQLPrimaryKeysW(
     SQLHSTMT statementHandle, SQLWCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLWCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLWCHAR* tableName,
-    SQLSMALLINT tableNameLen) {
+    SQLSMALLINT tableNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
 
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -2973,6 +3161,9 @@ SQLRETURN SQL_API SQLPrimaryKeysW(
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLPrimaryKeysW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -2994,7 +3185,8 @@ SQLRETURN SQL_API SQLProcedureColumnsA(
 SQLRETURN SQL_API SQLProcedureColumns(
     SQLHSTMT statementHandle, SQLCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLCHAR* procName,
-    SQLSMALLINT procNameLen, SQLCHAR* columnName, SQLSMALLINT columnNameLen) {
+    SQLSMALLINT procNameLen, SQLCHAR* columnName,
+    SQLSMALLINT columnNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLProcedureColumns");
 
@@ -3012,6 +3204,9 @@ SQLRETURN SQL_API SQLProcedureColumns(
       procName, procNameLen, columnName, columnNameLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLProcedureColumns");
 }
 ////////////////////////////////////////
 // Unicode version of SQLProcedureColumns.
@@ -3020,7 +3215,8 @@ SQLRETURN SQL_API SQLProcedureColumns(
 SQLRETURN SQL_API SQLProcedureColumnsW(
     SQLHSTMT statementHandle, SQLWCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLWCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLWCHAR* procName,
-    SQLSMALLINT procNameLen, SQLWCHAR* columnName, SQLSMALLINT columnNameLen) {
+    SQLSMALLINT procNameLen, SQLWCHAR* columnName,
+    SQLSMALLINT columnNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLProcedureColumnsW");
 
@@ -3089,6 +3285,9 @@ SQLRETURN SQL_API SQLProcedureColumnsW(
       sqlchar_column_name, columnNameLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLProcedureColumnsW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3108,7 +3307,7 @@ SQLRETURN SQL_API SQLProceduresA(SQLHSTMT statementHandle, SQLCHAR* catalogName,
 SQLRETURN SQL_API SQLProcedures(SQLHSTMT statementHandle, SQLCHAR* catalogName,
                                 SQLSMALLINT catalogNameLen, SQLCHAR* schemaName,
                                 SQLSMALLINT schemaNameLen, SQLCHAR* procName,
-                                SQLSMALLINT procNameLen) {
+                                SQLSMALLINT procNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLProcedures");
 
@@ -3126,6 +3325,8 @@ SQLRETURN SQL_API SQLProcedures(SQLHSTMT statementHandle, SQLCHAR* catalogName,
       procName, procNameLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLProcedures");
 }
 ////////////////////////////////////////
 // Unicode version of SQLProcedures.
@@ -3136,7 +3337,7 @@ SQLRETURN SQL_API SQLProceduresW(SQLHSTMT statementHandle,
                                  SQLSMALLINT catalogNameLen,
                                  SQLWCHAR* schemaName,
                                  SQLSMALLINT schemaNameLen, SQLWCHAR* procName,
-                                 SQLSMALLINT procNameLen) {
+                                 SQLSMALLINT procNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLProceduresW");
 
@@ -3191,6 +3392,8 @@ SQLRETURN SQL_API SQLProceduresW(SQLHSTMT statementHandle,
       sqlchar_schema_name, schemaNameLen, sqlchar_proc_name, procNameLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLProceduresW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3216,7 +3419,7 @@ SQLRETURN SQL_API SQLSpecialColumns(
     SQLHSTMT statementHandle, SQLUSMALLINT identifierType, SQLCHAR* catalogName,
     SQLSMALLINT catalogNameLen, SQLCHAR* schemaName, SQLSMALLINT schemaNameLen,
     SQLCHAR* tableName, SQLSMALLINT tableNameLen, SQLUSMALLINT minRowIdScope,
-    SQLUSMALLINT colNullable) {
+    SQLUSMALLINT colNullable) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -3234,6 +3437,9 @@ SQLRETURN SQL_API SQLSpecialColumns(
   // Call to Trace function exit in odbc_trace.h if tracing is enabled.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLSpecialColumns");
 }
 ////////////////////////////////////////
 // Unicode version of SQLSpecialColumns.
@@ -3243,7 +3449,7 @@ SQLRETURN SQL_API SQLSpecialColumnsW(
     SQLHSTMT statementHandle, SQLUSMALLINT identifierType,
     SQLWCHAR* catalogName, SQLSMALLINT catalogNameLen, SQLWCHAR* schemaName,
     SQLSMALLINT schemaNameLen, SQLWCHAR* tableName, SQLSMALLINT tableNameLen,
-    SQLUSMALLINT minRowIdScope, SQLUSMALLINT colNullable) {
+    SQLUSMALLINT minRowIdScope, SQLUSMALLINT colNullable) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLSpecialColumnsW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -3296,6 +3502,9 @@ SQLRETURN SQL_API SQLSpecialColumnsW(
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLSpecialColumnsW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3321,7 +3530,8 @@ SQLRETURN SQL_API SQLStatistics(SQLHSTMT statementHandle, SQLCHAR* catalogName,
                                 SQLSMALLINT catalogNameLen, SQLCHAR* schemaName,
                                 SQLSMALLINT schemaNameLen, SQLCHAR* tableName,
                                 SQLSMALLINT tableNameLen,
-                                SQLUSMALLINT indexType, SQLUSMALLINT reserved) {
+                                SQLUSMALLINT indexType,
+                                SQLUSMALLINT reserved) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLStatistics");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -3337,6 +3547,8 @@ SQLRETURN SQL_API SQLStatistics(SQLHSTMT statementHandle, SQLCHAR* catalogName,
       tableName, tableNameLen, indexType, reserved);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLStatistics");
 }
 ////////////////////////////////////////
 // Unicode version of SQLStatistics.
@@ -3345,7 +3557,8 @@ SQLRETURN SQL_API SQLStatistics(SQLHSTMT statementHandle, SQLCHAR* catalogName,
 SQLRETURN SQL_API SQLStatisticsW(
     SQLHSTMT statementHandle, SQLWCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLWCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLWCHAR* tableName,
-    SQLSMALLINT tableNameLen, SQLUSMALLINT indexType, SQLUSMALLINT reserved) {
+    SQLSMALLINT tableNameLen, SQLUSMALLINT indexType,
+    SQLUSMALLINT reserved) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLStatisticsW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -3400,6 +3613,8 @@ SQLRETURN SQL_API SQLStatisticsW(
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLStatisticsW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3421,7 +3636,7 @@ SQLRETURN SQL_API SQLTablePrivilegesA(
 SQLRETURN SQL_API SQLTablePrivileges(
     SQLHSTMT statementHandle, SQLCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLCHAR* tableName,
-    SQLSMALLINT tableNameLen) {
+    SQLSMALLINT tableNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -3436,6 +3651,9 @@ SQLRETURN SQL_API SQLTablePrivileges(
   // Call to Trace function exit in odbc_trace.h if tracing is enabled.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLTablePrivileges");
 }
 ////////////////////////////////////////
 // Unicode version of SQLTablePrivileges.
@@ -3444,7 +3662,7 @@ SQLRETURN SQL_API SQLTablePrivileges(
 SQLRETURN SQL_API SQLTablePrivilegesW(
     SQLHSTMT statementHandle, SQLWCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLWCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLWCHAR* tableName,
-    SQLSMALLINT tableNameLen) {
+    SQLSMALLINT tableNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLTablePrivilegesW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -3495,6 +3713,9 @@ SQLRETURN SQL_API SQLTablePrivilegesW(
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLTablePrivilegesW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3531,7 +3752,7 @@ SQLForeignKeys(SQLHSTMT statementHandle, SQLCHAR* pkCatalogName,
                SQLSMALLINT pkTableNameLen, SQLCHAR* fkCatalogName,
                SQLSMALLINT fkCatalogNameLen, SQLCHAR* fkSchemaName,
                SQLSMALLINT fkSchemaNameLen, SQLCHAR* fkTableName,
-               SQLSMALLINT fkTableNameLen) {
+               SQLSMALLINT fkTableNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLForeignKeys");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -3549,6 +3770,8 @@ SQLForeignKeys(SQLHSTMT statementHandle, SQLCHAR* pkCatalogName,
       fkTableNameLen);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLForeignKeys");
 }
 ////////////////////////////////////////
 // Unicode version of SQLForeignKeys.
@@ -3561,7 +3784,7 @@ SQLForeignKeysW(SQLHSTMT statementHandle, SQLWCHAR* pkCatalogName,
                 SQLSMALLINT pkTableNameLen, SQLWCHAR* fkCatalogName,
                 SQLSMALLINT fkCatalogNameLen, SQLWCHAR* fkSchemaName,
                 SQLSMALLINT fkSchemaNameLen, SQLWCHAR* fkTableName,
-                SQLSMALLINT fkTableNameLen) {
+                SQLSMALLINT fkTableNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLForeignKeysW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -3660,6 +3883,9 @@ SQLForeignKeysW(SQLHSTMT statementHandle, SQLWCHAR* pkCatalogName,
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLForeignKeysW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3680,7 +3906,8 @@ SQLRETURN SQL_API SQLColumnPrivilegesA(
 SQLRETURN SQL_API SQLColumnPrivileges(
     SQLHSTMT statementHandle, SQLCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLCHAR* tableName,
-    SQLSMALLINT tableNameLen, SQLCHAR* columnName, SQLSMALLINT columnNameLen) {
+    SQLSMALLINT tableNameLen, SQLCHAR* columnName,
+    SQLSMALLINT columnNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -3696,6 +3923,9 @@ SQLRETURN SQL_API SQLColumnPrivileges(
   // Call to Trace function exit in odbc_trace.h if tracing is enabled.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLColumnPrivileges");
 }
 ////////////////////////////////////////
 // Unicode version of SQLColumnPrivileges.
@@ -3704,7 +3934,8 @@ SQLRETURN SQL_API SQLColumnPrivileges(
 SQLRETURN SQL_API SQLColumnPrivilegesW(
     SQLHSTMT statementHandle, SQLWCHAR* catalogName, SQLSMALLINT catalogNameLen,
     SQLWCHAR* schemaName, SQLSMALLINT schemaNameLen, SQLWCHAR* tableName,
-    SQLSMALLINT tableNameLen, SQLWCHAR* columnName, SQLSMALLINT columnNameLen) {
+    SQLSMALLINT tableNameLen, SQLWCHAR* columnName,
+    SQLSMALLINT columnNameLen) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLColumnPrivilegesW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -3767,6 +3998,9 @@ SQLRETURN SQL_API SQLColumnPrivilegesW(
   // Handle Unicode conversion of output parameters.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLColumnPrivilegesW");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3777,7 +4011,8 @@ SQLRETURN SQL_API SQLColumnPrivilegesW(
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreestmt-function.
 ////////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQL_API SQLFreeStmt(SQLHSTMT statementHandle, SQLUSMALLINT option) {
+SQLRETURN SQL_API SQLFreeStmt(SQLHSTMT statementHandle,
+                              SQLUSMALLINT option) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLFreeStmt");
@@ -3793,6 +4028,8 @@ SQLRETURN SQL_API SQLFreeStmt(SQLHSTMT statementHandle, SQLUSMALLINT option) {
                                                           option);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLFreeStmt");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3803,7 +4040,7 @@ SQLRETURN SQL_API SQLFreeStmt(SQLHSTMT statementHandle, SQLUSMALLINT option) {
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlendtran-function.
 ////////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLEndTran(SQLSMALLINT handleType, SQLHANDLE handle,
-                             SQLSMALLINT completionType) {
+                             SQLSMALLINT completionType) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLEndTran");
@@ -3819,6 +4056,8 @@ SQLRETURN SQL_API SQLEndTran(SQLSMALLINT handleType, SQLHANDLE handle,
                                                          completionType);
 
   return rc;
+} catch (...) {
+  return ReportApiException(handleType, handle, "SQLEndTran");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3827,7 +4066,7 @@ SQLRETURN SQL_API SQLEndTran(SQLSMALLINT handleType, SQLHANDLE handle,
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancel-function.
 ////////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQL_API SQLCancel(SQLHSTMT statementHandle) {
+SQLRETURN SQL_API SQLCancel(SQLHSTMT statementHandle) try {
   SQLRETURN status = SQL_SUCCESS;
   InitializeTracing("SQLCancel");
 
@@ -3841,6 +4080,8 @@ SQLRETURN SQL_API SQLCancel(SQLHSTMT statementHandle) {
   status = google::cloud::odbc_bq_driver::SQLCancelInternal(statementHandle);
 
   return status;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLCancel");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3850,7 +4091,7 @@ SQLRETURN SQL_API SQLCancel(SQLHSTMT statementHandle) {
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlclosecursor-function.
 ////////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQL_API SQLCloseCursor(SQLHSTMT statementHandle) {
+SQLRETURN SQL_API SQLCloseCursor(SQLHSTMT statementHandle) try {
   SQLRETURN rc = SQL_SUCCESS;
   InitializeTracing("SQLCloseCursor");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
@@ -3863,6 +4104,8 @@ SQLRETURN SQL_API SQLCloseCursor(SQLHSTMT statementHandle) {
   rc = google::cloud::odbc_bq_driver::SQLCloseCursorInternal(statementHandle);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLCloseCursor");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3871,7 +4114,7 @@ SQLRETURN SQL_API SQLCloseCursor(SQLHSTMT statementHandle) {
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldisconnect-function.
 ////////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQL_API SQLDisconnect(SQLHDBC connectionHandle) {
+SQLRETURN SQL_API SQLDisconnect(SQLHDBC connectionHandle) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLDisconnect");
@@ -3886,6 +4129,8 @@ SQLRETURN SQL_API SQLDisconnect(SQLHDBC connectionHandle) {
   rc = google::cloud::odbc_bq_driver::SQLDisconnectInternal(connectionHandle);
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_DBC, connectionHandle, "SQLDisconnect");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3895,7 +4140,7 @@ SQLRETURN SQL_API SQLDisconnect(SQLHDBC connectionHandle) {
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreehandle-function.
 ////////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQL_API SQLFreeHandle(SQLSMALLINT handleType, SQLHANDLE handle) {
+SQLRETURN SQL_API SQLFreeHandle(SQLSMALLINT handleType, SQLHANDLE handle) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
   InitializeTracing("SQLFreeHandle");
@@ -3910,6 +4155,9 @@ SQLRETURN SQL_API SQLFreeHandle(SQLSMALLINT handleType, SQLHANDLE handle) {
   rc = google::cloud::odbc_bq_driver::SQLFreeHandleInternal(handleType, handle);
 
   return rc;
+} catch (...) {
+  return ReportApiException(handleType, handle, "SQLFreeHandle",
+                            /*attach_diagnostic=*/false);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3926,7 +4174,7 @@ SQLRETURN SQL_API SQLFreeHandle(SQLSMALLINT handleType, SQLHANDLE handle) {
 // For more details see:
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancelhandle-function.
 ////////////////////////////////////////////////////////////////////////////////////////////
-SQLRETURN SQLCancelHandle(SQLSMALLINT handleType, SQLHANDLE handle) {
+SQLRETURN SQLCancelHandle(SQLSMALLINT handleType, SQLHANDLE handle) try {
   SQLRETURN rc = SQL_SUCCESS;
   SQLRETURN status;
 
@@ -3945,6 +4193,8 @@ SQLRETURN SQLCancelHandle(SQLSMALLINT handleType, SQLHANDLE handle) {
   // passed in.
 
   return rc;
+} catch (...) {
+  return ReportApiException(handleType, handle, "SQLCancelHandle");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -3955,7 +4205,7 @@ SQLRETURN SQLCancelHandle(SQLSMALLINT handleType, SQLHANDLE handle) {
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetpos-function.
 ////////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQLSetPos(SQLHSTMT statementHandle, SQLSETPOSIROW rowNumber,
-                    SQLUSMALLINT operation, SQLUSMALLINT lockType) {
+                    SQLUSMALLINT operation, SQLUSMALLINT lockType) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -3969,6 +4219,8 @@ SQLRETURN SQLSetPos(SQLHSTMT statementHandle, SQLSETPOSIROW rowNumber,
   // Call to Trace function exit in odbc_trace.h if tracing is enabled.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle, "SQLSetPos");
 }
 #endif  //_WIN32
 
@@ -3980,7 +4232,7 @@ SQLRETURN SQLSetPos(SQLHSTMT statementHandle, SQLSETPOSIROW rowNumber,
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbulkoperations-function.
 ////////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLBulkOperations(SQLHSTMT statementHandle,
-                                    SQLSMALLINT operation) {
+                                    SQLSMALLINT operation) try {
   SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -3995,6 +4247,9 @@ SQLRETURN SQL_API SQLBulkOperations(SQLHSTMT statementHandle,
   // Call to Trace function exit in odbc_trace.h if tracing is enabled.
 
   return rc;
+} catch (...) {
+  return ReportApiException(SQL_HANDLE_STMT, statementHandle,
+                            "SQLBulkOperations");
 }
 
 #ifdef _WIN32
@@ -4005,7 +4260,7 @@ SQLRETURN SQL_API SQLBulkOperations(SQLHSTMT statementHandle,
 // https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/configdsn-function?view=sql-server-ver16
 ////////////////////////////////////////////////////////////////////////////////////////////
 BOOL SQL_API ConfigDSN(HWND hwndParent, WORD fRequest, LPCSTR lpszDriver,
-                       LPCSTR lpszAttributes) {
+                       LPCSTR lpszAttributes) try {
   bool rc = TRUE;
   InitializeTracing("ConfigDSN");
 
@@ -4015,6 +4270,10 @@ BOOL SQL_API ConfigDSN(HWND hwndParent, WORD fRequest, LPCSTR lpszDriver,
       hwndParent, fRequest, lpszDriver, lpszAttributes);
 
   return rc;
+} catch (...) {
+  ReportApiException(0, SQL_NULL_HANDLE, "ConfigDSN",
+                     /*attach_diagnostic=*/false);
+  return FALSE;
 }
 #endif  // _WIN32
 // NOLINTEND
