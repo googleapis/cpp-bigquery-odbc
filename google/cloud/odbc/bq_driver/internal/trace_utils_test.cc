@@ -59,6 +59,72 @@ TEST(TraceLoggingFile, TraceOptionsEmptyConfigs) {
       opts, StatusRecordIs(SQLStates::k_HY000(), "Invalid ODBC Driver Config"));
 }
 
+TEST(TraceLoggingFile, DefaultsLogFileCountAndSizeWhenOmittedOrEmpty) {
+  auto existing = TraceOptions::GetTraceOption();
+  int const orig_log_level = existing ? existing->log_level : 0;
+  std::string const orig_log_path = existing ? existing->log_path : "";
+  int const orig_max_file_count =
+      existing ? existing->max_file_count : std::stoi(kDefaultMaxFiles);
+  int const orig_max_file_size =
+      existing ? existing->max_file_size : std::stoi(kDefaultMaxSize);
+  std::uint32_t const orig_max_threads =
+      existing ? existing->max_threads : kDefaultMaxThreads;
+
+  struct ScopedTraceOptionsRestore {
+    int log_level;
+    std::string log_path;
+    int max_file_count;
+    int max_file_size;
+    std::uint32_t max_threads;
+    ~ScopedTraceOptionsRestore() {
+      if (auto cur = TraceOptions::GetTraceOption()) {
+        cur->log_level = log_level;
+        cur->log_path = log_path;
+        cur->max_file_count = max_file_count;
+        cur->max_file_size = max_file_size;
+        cur->max_threads = max_threads;
+      }
+    }
+  } restore{orig_log_level, orig_log_path, orig_max_file_count,
+            orig_max_file_size, orig_max_threads};
+
+  {
+    auto sections = std::make_shared<Sections>(Sections{
+        {"Driver", {{"LogLevel", "1"}, {"LogPath", "/tmp"}}},
+    });
+    auto opts = TraceOptions::CreateTraceOptionsFile(sections);
+    ASSERT_STATUS_RECORD_OK(opts);
+    ASSERT_NE(*opts, nullptr);
+    EXPECT_EQ((*opts)->log_level, 1);
+    EXPECT_EQ((*opts)->max_file_count, std::stoi(kDefaultMaxFiles));
+    EXPECT_EQ((*opts)->max_file_size, std::stoi(kDefaultMaxSize));
+  }
+
+  {
+    auto sections = std::make_shared<Sections>(Sections{
+        {"Driver",
+         {{"LogLevel", "2"}, {"LogFileCount", "12"}, {"LogFileSize", "4096"}}},
+    });
+    auto opts = TraceOptions::CreateTraceOptionsFile(sections);
+    ASSERT_STATUS_RECORD_OK(opts);
+    ASSERT_NE(*opts, nullptr);
+    EXPECT_EQ((*opts)->max_file_count, 12);
+    EXPECT_EQ((*opts)->max_file_size, 4096);
+  }
+
+  {
+    auto sections = std::make_shared<Sections>(Sections{
+        {"Driver",
+         {{"LogLevel", "1"}, {"LogFileCount", ""}, {"LogFileSize", ""}}},
+    });
+    auto opts = TraceOptions::CreateTraceOptionsFile(sections);
+    ASSERT_STATUS_RECORD_OK(opts);
+    ASSERT_NE(*opts, nullptr);
+    EXPECT_EQ((*opts)->max_file_count, std::stoi(kDefaultMaxFiles));
+    EXPECT_EQ((*opts)->max_file_size, std::stoi(kDefaultMaxSize));
+  }
+}
+
 TEST(GetAbslSeverity, MapLogLevelWithAbslSeverity) {
   EXPECT_EQ(GetAbslSeverity(LogLevel::kLogInfo), absl::LogSeverity::kInfo);
   EXPECT_EQ(GetAbslSeverity(LogLevel::kLogWarning),

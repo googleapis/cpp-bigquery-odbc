@@ -14,8 +14,10 @@
 
 #include "google/cloud/odbc/bq_driver/odbc_windows.h"
 #include <gtest/gtest.h>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver {
+using google::cloud::odbc_bq_driver_internal::GetDsnSectionWin;
 using google::cloud::odbc_bq_driver_internal::GetSectionWin;
 using google::cloud::odbc_bq_driver_internal::Section;
 
@@ -75,6 +77,51 @@ TEST(ConfigDSNInternal, NullhandleSuccess) {
   result = ConfigDSNInternal(hwnd_parent, ODBC_REMOVE_DSN, lpsz_driver,
                              lpsz_attributes);
   EXPECT_EQ(result, true);
+}
+
+TEST(ConfigDSNInternal, KeylessAttributeReturnsFalseAndPostsInstallerError) {
+  LPCSTR lpsz_attributes = "DSN=InvalidAttrDsn\0KeylessToken\0\0";
+  bool result = ConfigDSNInternal(NULL, ODBC_ADD_DSN,
+                                  "ODBC Driver for BigQuery", lpsz_attributes);
+  EXPECT_FALSE(result);
+
+  DWORD error_code = 0;
+  char err_msg[512] = {};
+  WORD msg_len = 0;
+  RETCODE rc = SQLInstallerError(1, &error_code, err_msg,
+                                 static_cast<WORD>(sizeof(err_msg)), &msg_len);
+  EXPECT_EQ(rc, SQL_SUCCESS);
+  EXPECT_EQ(error_code, static_cast<DWORD>(ODBC_ERROR_INVALID_KEYWORD_VALUE));
+}
+
+TEST(ConfigDSNInternal, SingleNulEmptyAttributesReturnsFalseOnInvalidRequest) {
+  std::vector<char> single_nul(1, '\0');
+  EXPECT_FALSE(ConfigDSNInternal(NULL, 0, "ODBC Driver for BigQuery",
+                                 single_nul.data()));
+}
+
+TEST(ConfigDSNInternal, SemicolonInDescriptionSucceeds) {
+  LPCSTR lpsz_driver = "ODBC Driver for BigQuery";
+  LPCSTR lpsz_attributes =
+      "DSN=SemicolonTestDsn\0Description=Dept A; Dept B\0\0";
+  bool added =
+      ConfigDSNInternal(NULL, ODBC_ADD_DSN, lpsz_driver, lpsz_attributes);
+  ASSERT_TRUE(added);
+
+  struct ScopedDsnCleanup {
+    LPCSTR driver;
+    LPCSTR attributes;
+    ~ScopedDsnCleanup() {
+      EXPECT_TRUE(ConfigDSNInternal(NULL, ODBC_REMOVE_DSN, driver, attributes));
+    }
+  } cleanup{lpsz_driver, lpsz_attributes};
+
+  auto status = GetDsnSectionWin("SemicolonTestDsn");
+  ASSERT_TRUE(status.Ok());
+  ASSERT_NE(*status, nullptr);
+  auto const it = (*status)->find("Description");
+  ASSERT_NE(it, (*status)->end());
+  EXPECT_EQ(it->second, "Dept A; Dept B");
 }
 
 TEST(ConvertLogLevel, ValidateLogLevelConversion) {

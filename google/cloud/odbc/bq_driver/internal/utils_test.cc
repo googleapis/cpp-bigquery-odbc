@@ -291,6 +291,12 @@ TEST(GetDefaultPemFile, NonWinPemFile) {
 TEST(GetOdbcTraceConfigPath, GetWinRegpath_64bit) {
   std::string actual = GetOdbcTraceConfigPath();
   EXPECT_EQ(actual, k_trace_reg_path);
+  EXPECT_EQ(actual.find("\\\\"), std::string::npos);
+#ifdef _WIN64
+  EXPECT_EQ(actual, "SOFTWARE\\Google\\ODBC Driver for BigQuery");
+#else
+  EXPECT_EQ(actual, "SOFTWARE\\WOW6432Node\\Google\\ODBC Driver for BigQuery");
+#endif
 }
 
 TEST(GetDefaultPemFile, WinPemFilePath) {
@@ -1461,6 +1467,18 @@ TEST(ConvertLPCSTRToString, InvalidString) {
   EXPECT_EQ(result, "");
   EXPECT_EQ(result.length(), 0);
 }
+
+TEST(ConvertLPCSTRToString, EmptySingleAndDoubleNulStrings) {
+  std::vector<char> single_nul(1, '\0');
+  EXPECT_EQ(ConvertLPCSTRToString(single_nul.data()), "");
+  EXPECT_EQ(ConvertLPCSTRToString("\0"), "");
+}
+
+TEST(GetSectionWin, MissingKeyReturnsError) {
+  auto res = GetSectionWin("SOFTWARE\\GoogleTest_NonExistentKey_584896971",
+                           HKEY_CURRENT_USER, /*log_error=*/false);
+  EXPECT_FALSE(res.Ok());
+}
 TEST(ParseConnectionString, NullTerminatingString) {
   LPCSTR lpszAttributes =
       "DSN=Personnel Data\0UID=Smith\0PWD=Sesame\0DATABASE=Personnel\0\0";
@@ -2138,6 +2156,88 @@ TEST(ConnectionRedaction,
     std::string const logs = capture.JoinedMessages();
     EXPECT_THAT(logs, HasSubstr("Invalid connection string part."));
     EXPECT_THAT(logs, Not(HasSubstr("SecretInvalidPart")));
+  }
+}
+
+TEST(TraceRegPath, UsesSingleBackslashes) {
+  EXPECT_EQ(k_trace_reg_path.find("\\\\"), std::string::npos);
+#ifdef _WIN64
+  EXPECT_EQ(k_trace_reg_path, "SOFTWARE\\Google\\ODBC Driver for BigQuery");
+#else
+  EXPECT_EQ(k_trace_reg_path,
+            "SOFTWARE\\WOW6432Node\\Google\\ODBC Driver for BigQuery");
+#endif
+}
+
+TEST(ParseConfigDsnAttributes, NullAndEmptyInputs) {
+  auto null_status = ParseConfigDsnAttributes(nullptr);
+  ASSERT_STATUS_RECORD_OK(null_status);
+  EXPECT_TRUE(null_status->empty());
+
+  // Single-NUL 1-byte buffer: must not read past byte 0.
+  std::vector<char> single_nul(1, '\0');
+  auto single_nul_status = ParseConfigDsnAttributes(single_nul.data());
+  ASSERT_STATUS_RECORD_OK(single_nul_status);
+  EXPECT_TRUE(single_nul_status->empty());
+
+  // Doubly-NUL empty list.
+  auto double_nul_status = ParseConfigDsnAttributes("\0");
+  ASSERT_STATUS_RECORD_OK(double_nul_status);
+  EXPECT_TRUE(double_nul_status->empty());
+}
+
+TEST(ParseConfigDsnAttributes, PreservesSemicolonsAndMultipleEquals) {
+  char const attrs[] =
+      "DSN=TestDsn\0"
+      "Description=Dept A; Dept B\0"
+      "QueryProperties=k1=v1,k2=v2\0"
+      "ProxyPwd=p@ss;w0rd=1;\0";
+  auto status = ParseConfigDsnAttributes(attrs);
+  ASSERT_STATUS_RECORD_OK(status);
+  EXPECT_EQ(status->size(), 4);
+  EXPECT_EQ(status->at("DSN"), "TestDsn");
+  EXPECT_EQ(status->at("Description"), "Dept A; Dept B");
+  EXPECT_EQ(status->at("QueryProperties"), "k1=v1,k2=v2");
+  EXPECT_EQ(status->at("ProxyPwd"), "p@ss;w0rd=1;");
+}
+
+TEST(ParseConfigDsnAttributes, TrimsWhitespaceAndDeduplicatesCaseInsensitive) {
+  char const attrs[] =
+      "  DSN = My DSN \0"
+      "dsn=Shadowed\0"
+      "Description=\0"
+      "Description=Actual\0";
+  auto status = ParseConfigDsnAttributes(attrs);
+  ASSERT_STATUS_RECORD_OK(status);
+  EXPECT_EQ(status->size(), 2);
+  EXPECT_EQ(status->at("DSN"), "My DSN");
+  EXPECT_EQ(status->at("Description"), "Actual");
+}
+
+TEST(ParseConfigDsnAttributes, RejectsMissingEqualsOrEmptyKeyWithoutLeaking) {
+  {
+    ScopedLogCapture capture;
+    char const bad_attrs[] = "DSN=TestDsn\0SecretKeylessToken\0";
+    auto status = ParseConfigDsnAttributes(bad_attrs);
+    EXPECT_FALSE(status.Ok());
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, Not(HasSubstr("SecretKeylessToken")));
+  }
+  {
+    ScopedLogCapture capture;
+    char const empty_key[] = "=SecretValue\0";
+    auto status = ParseConfigDsnAttributes(empty_key);
+    EXPECT_FALSE(status.Ok());
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, Not(HasSubstr("SecretValue")));
+  }
+  {
+    char const whitespace_key[] = "   =Value\0";
+    EXPECT_FALSE(ParseConfigDsnAttributes(whitespace_key).Ok());
+  }
+  {
+    char const whitespace_only[] = "   \0";
+    EXPECT_FALSE(ParseConfigDsnAttributes(whitespace_only).Ok());
   }
 }
 

@@ -370,12 +370,26 @@ std::string Join(std::vector<std::string> v, std::string const& separator,
 
 #ifdef _WIN32
 
+namespace {
+struct ScopedRegKey {
+  HKEY handle = nullptr;
+  explicit ScopedRegKey(HKEY h) : handle(h) {}
+  ~ScopedRegKey() {
+    if (handle != nullptr) {
+      RegCloseKey(handle);
+    }
+  }
+  ScopedRegKey(ScopedRegKey const&) = delete;
+  ScopedRegKey& operator=(ScopedRegKey const&) = delete;
+};
+}  // namespace
+
 StatusRecordOr<std::shared_ptr<Section>> GetSectionWin(
     std::string const& registry_key, HKEY root_hive, bool log_error) {
   Section section;
-  HKEY key_handle;
+  HKEY raw_key_handle = nullptr;
   LONG status = RegOpenKeyEx(root_hive, LPCSTR(registry_key.c_str()), 0,
-                             KEY_READ, &key_handle);
+                             KEY_READ, &raw_key_handle);
   if (status != ERROR_SUCCESS) {
     std::string msg = "Can't open registry key with path: ";
     msg.append(registry_key);
@@ -384,36 +398,41 @@ StatusRecordOr<std::shared_ptr<Section>> GetSectionWin(
     }
     return StatusRecord{SQLStates::k_HY000(), msg};
   }
+  ScopedRegKey key_handle(raw_key_handle);
 
-  DWORD num_values;
-  DWORD longest_data_len;
-  status = RegQueryInfoKey(key_handle, NULL, NULL, NULL, NULL, NULL, NULL,
-                           &num_values, NULL, &longest_data_len, NULL, NULL);
+  DWORD num_values = 0;
+  status = RegQueryInfoKey(key_handle.handle, NULL, NULL, NULL, NULL, NULL,
+                           NULL, &num_values, NULL, NULL, NULL, NULL);
+  if (status != ERROR_SUCCESS) {
+    std::string msg = "RegQueryInfoKey failed for registry key: ";
+    msg.append(registry_key);
+    if (log_error) {
+      LOG(ERROR) << "GetSectionWin::RegQueryInfoKey:: " << msg;
+    }
+    return StatusRecord{SQLStates::k_HY000(), msg};
+  }
 
   BYTE buffer[kMaxValueNameLen];
   TCHAR property_name[kMaxValueNameLen];
-  DWORD buffer_len = kMaxValueNameLen;
 
-  for (int i = 0, status = ERROR_SUCCESS; i < num_values; i++) {
-    buffer_len = kMaxValueNameLen;
+  for (DWORD i = 0; i < num_values; ++i) {
+    DWORD buffer_len = kMaxValueNameLen;
     DWORD data_len = sizeof(buffer);
     property_name[0] = '\0';
-    status = RegEnumValue(key_handle, i, property_name, &buffer_len, NULL, NULL,
-                          NULL, NULL);
-    if (status == ERROR_SUCCESS) {
-      buffer_len = longest_data_len;
+    LONG enum_status = RegEnumValue(key_handle.handle, i, property_name,
+                                    &buffer_len, NULL, NULL, NULL, NULL);
+    if (enum_status == ERROR_SUCCESS) {
       buffer[0] = '\0';
-      LONG query_status = RegQueryValueEx(key_handle, property_name, 0, NULL,
-                                          buffer, &data_len);
+      LONG query_status = RegQueryValueEx(key_handle.handle, property_name, 0,
+                                          NULL, buffer, &data_len);
       if (query_status == ERROR_SUCCESS) {
         std::string value(reinterpret_cast<char*>(buffer), data_len);
         value.erase(std::find(value.begin(), value.end(), '\0'), value.end());
-        std::string property(property_name);
+        std::string property(property_name, buffer_len);
         section[property] = value;
       }
     }
   }
-  RegCloseKey(key_handle);
   return std::make_shared<Section>(section);
 }
 
@@ -441,22 +460,22 @@ StatusRecordOr<std::shared_ptr<Section>> GetDsnSection(
 
 StatusRecordOr<std::shared_ptr<Sections>> ParseConfig(
     std::string const& registry_key, HKEY root_hive) {
-  HKEY key_handle;
+  HKEY raw_key_handle = nullptr;
   LONG status = RegOpenKeyEx(root_hive, LPCSTR(registry_key.c_str()), 0,
-                             KEY_READ, &key_handle);
+                             KEY_READ, &raw_key_handle);
   if (status != ERROR_SUCCESS) {
     return std::make_shared<Sections>();
   }
+  ScopedRegKey key_handle(raw_key_handle);
 
   TCHAR subkey_name[kMaxKeyLength];
-  DWORD name_len;
+  DWORD name_len = 0;
   DWORD num_sub_keys = 0;
 
-  status = RegQueryInfoKey(key_handle, NULL, NULL, NULL, &num_sub_keys, NULL,
-                           NULL, NULL, NULL, NULL, NULL, NULL);
+  status = RegQueryInfoKey(key_handle.handle, NULL, NULL, NULL, &num_sub_keys,
+                           NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 
   if (status != ERROR_SUCCESS) {
-    RegCloseKey(key_handle);
     std::string msg = "RegQueryInfoKey failed with error code: ";
     msg.append(registry_key);
     LOG(ERROR) << "ParseConfig::RegQueryInfoKey:: " << msg;
@@ -465,23 +484,23 @@ StatusRecordOr<std::shared_ptr<Sections>> ParseConfig(
 
   Sections sections;
   // List all the sections
-  for (int i = 0; i < num_sub_keys; i++) {
+  for (DWORD i = 0; i < num_sub_keys; ++i) {
     name_len = kMaxKeyLength;
-    status = RegEnumKeyEx(key_handle, i, subkey_name, &name_len, NULL, NULL,
-                          NULL, NULL);
+    status = RegEnumKeyEx(key_handle.handle, i, subkey_name, &name_len, NULL,
+                          NULL, NULL, NULL);
     if (status == ERROR_SUCCESS) {
-      auto get_sections_response_status = GetSectionWin(
-          registry_key + "\\" + std::string(subkey_name), root_hive);
+      std::string const subkey(subkey_name, name_len);
+      auto get_sections_response_status =
+          GetSectionWin(registry_key + "\\" + subkey, root_hive);
       if (!get_sections_response_status) {
         LOG(ERROR) << "ParseConfig::GetSectionWin:: "
                    << get_sections_response_status.GetStatusRecord().message;
         return get_sections_response_status.GetStatusRecord();
       }
       auto get_sections_response = *get_sections_response_status;
-      sections[subkey_name] = *get_sections_response;
+      sections[subkey] = *get_sections_response;
     }
   }
-  RegCloseKey(key_handle);
   return std::make_shared<Sections>(sections);
 }
 
@@ -1034,6 +1053,48 @@ StatusRecordOr<Section> ParseConnectionString(std::string& str) {
       section[field] = value;
     }
   }
+  return section;
+}
+
+StatusRecordOr<Section> ParseConfigDsnAttributes(char const* attributes) {
+  Section section;
+  if (attributes == nullptr || *attributes == '\0') {
+    return section;
+  }
+
+  std::set<std::string> seen_upper_keys;
+  char const* cur = attributes;
+  while (*cur != '\0') {
+    std::string_view const entry(cur);
+    cur += entry.size() + 1;
+
+    std::size_t const eq_pos = entry.find('=');
+    if (eq_pos == std::string_view::npos) {
+      LOG(ERROR) << "ParseConfigDsnAttributes:: Invalid attribute entry: "
+                    "missing '='";
+      return StatusRecord{SQLStates::k_HY000(), "Invalid keyword-value pair"};
+    }
+
+    std::string_view const key_view =
+        absl::StripAsciiWhitespace(entry.substr(0, eq_pos));
+    if (key_view.empty()) {
+      LOG(ERROR) << "ParseConfigDsnAttributes:: Invalid attribute entry: "
+                    "empty keyword";
+      return StatusRecord{SQLStates::k_HY000(), "Invalid keyword-value pair"};
+    }
+
+    std::string_view const val_view =
+        absl::StripAsciiWhitespace(entry.substr(eq_pos + 1));
+    if (val_view.empty()) {
+      continue;
+    }
+
+    std::string upper_key = absl::AsciiStrToUpper(key_view);
+    if (seen_upper_keys.insert(std::move(upper_key)).second) {
+      section.emplace(std::string(key_view), std::string(val_view));
+    }
+  }
+
   return section;
 }
 
@@ -1700,7 +1761,7 @@ std::string Base64Encode(uint8_t const* data, size_t length) {
 
 #ifdef _WIN32
 std::string ConvertLPCSTRToString(LPCSTR lpszAttributes) {
-  if (lpszAttributes == nullptr) return "";
+  if (lpszAttributes == nullptr || *lpszAttributes == '\0') return "";
 
   std::string result;
   while (true) {

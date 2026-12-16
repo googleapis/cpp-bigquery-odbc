@@ -4291,15 +4291,14 @@ SQLRETURN SQL_API SQLBulkOperations(SQLHSTMT statementHandle,
 ////////////////////////////////////////////////////////////////////////////////////////////
 BOOL SQL_API ConfigDSN(HWND hwndParent, WORD fRequest, LPCSTR lpszDriver,
                        LPCSTR lpszAttributes) try {
-  bool rc = TRUE;
   InitializeTracing("ConfigDSN");
 
   // Call to common internal function for ConfigDSN
   // in odbc_windows.h.
-  rc = google::cloud::odbc_bq_driver::ConfigDSNInternal(
-      hwndParent, fRequest, lpszDriver, lpszAttributes);
-
-  return rc;
+  return google::cloud::odbc_bq_driver::ConfigDSNInternal(
+             hwndParent, fRequest, lpszDriver, lpszAttributes)
+             ? TRUE
+             : FALSE;
 } catch (...) {
   ReportApiException(0, SQL_NULL_HANDLE, "ConfigDSN",
                      /*attach_diagnostic=*/false);
