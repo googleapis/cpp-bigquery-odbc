@@ -232,10 +232,8 @@ void AdvanceOptions::CreateHighThroughputControls(HFONT h_font) {
                      : BST_UNCHECKED);
 
   HWND h_skip_htapi_arrow_validation_checkbox = CreateCheckBox(
-      adv_hwnd,
-      "Skip BigQuery Storage API Arrow validation (trusted PSC endpoints)",
-      kXAxis + 20, kYAxis + 175, kWidth * 9, kHeight,
-      kIdcSkipHtapiArrowValidationCheckbox);
+      adv_hwnd, "Skip Storage API Arrow results validation", kXAxis + 20,
+      kYAxis + 175, kWidth * 9, kHeight, kIdcSkipHtapiArrowValidationCheckbox);
   SendMessage(h_skip_htapi_arrow_validation_checkbox, WM_SETFONT,
               (WPARAM)h_font, TRUE);
   SetWindowSubclass(GetDlgItem(adv_hwnd, kIdcSkipHtapiArrowValidationCheckbox),
