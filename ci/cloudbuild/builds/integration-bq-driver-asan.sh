@@ -45,7 +45,7 @@ BUILD_DIR="/opt/odbc-driver"
 export ODBC_TESTS_DSN="SampleDSNGoogleDriver"
 export LSAN_OPTIONS="use_tls=0:suppressions=/opt/odbc-driver/lsan.supp:print_suppressions=0"
 
-export CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX=${TRIGGER_NAME//[-:;.,?\/]/_}_${BRANCH_NAME//[-:;.,?\/]/_}
+export CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX="${CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX:-${TRIGGER_NAME//[^a-zA-Z0-9_]/_}_${BRANCH_NAME//[^a-zA-Z0-9_]/_}${BUILD_ID:+_${BUILD_ID%%-*}}}"
 
 # Check if unixODBC is installed
 if command -v odbcinst &>/dev/null; then

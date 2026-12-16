@@ -44,7 +44,7 @@ mapfile -t cmake_args < <(cmake::common_args)
 
 BUILD_DIR="/opt/odbc-driver"
 export ODBC_TESTS_DSN="SampleDSNGoogleDriver"
-export CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX=${TRIGGER_NAME//[-:;.,?\/]/_}_${BRANCH_NAME//[-:;.,?\/]/_}
+export CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX="${CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX:-${TRIGGER_NAME//[^a-zA-Z0-9_]/_}_${BRANCH_NAME//[^a-zA-Z0-9_]/_}${BUILD_ID:+_${BUILD_ID%%-*}}}"
 export ODBCINSTINI=/opt/odbc-driver/odbcinst.ini
 export ODBCINI=/opt/odbc-driver/odbc.ini
 

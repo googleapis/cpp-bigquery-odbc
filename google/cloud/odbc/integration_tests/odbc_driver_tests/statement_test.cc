@@ -856,12 +856,17 @@ TEST(StatementTest, SQLExecDirect_column_metadata) {
   auto conn = std::make_shared<ODBCHandles>();
   std::string connection_string =
       kDefaultConnectionString +
-      ";AllowHtapiForLargeResults=1;UseDefaultLargeResultsDataset=0;";
+      ";AllowHtapiForLargeResults=1;UseDefaultLargeResultsDataset=0;"
+      "LargeResultsDataSetId=_bqodbc_temp_tables;";
   EXPECT_EQ(Connect(connection_string, conn), SQL_SUCCESS);
 
+  // Limit to 10,000 rows (~12.3 MB) so the result still exceeds BigQuery's
+  // 10 MB single-page limit and exercises HTAPI column metadata population
+  // without scanning the full 246 GB table (which times out on Simba and
+  // exceeds BigQuery's inline response limit on 32-bit non-HTAPI builds).
   std::string query =
       "SELECT * FROM "
-      "`bigquery-devtools-drivers`.`kirltest`.`random_string_data`";
+      "`bigquery-devtools-drivers`.`kirltest`.`random_string_data` LIMIT 10000";
 
   SQLRETURN status =
       SQLExecDirect(conn->hstmt, (SQLCHAR*)query.c_str(), SQL_NTS);
