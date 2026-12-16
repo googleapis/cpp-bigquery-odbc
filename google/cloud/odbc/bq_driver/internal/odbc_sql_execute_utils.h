@@ -136,8 +136,12 @@ odbc_internal::StatusRecordOr<std::shared_ptr<arrow::Schema>> GetArrowSchema(
     RowSchema& row_schema);
 
 /*
- * @brief Deserializes and optionally validates an Arrow RecordBatch from
- * BigQuery Storage Read API stream data.
+ * @brief Deserializes and optionally validates (memory-safety and offset
+ * bounds) an Arrow RecordBatch from BigQuery Storage Read API stream data.
+ *
+ * @pre The returned `arrow::RecordBatch` holds zero-copy slices backed by
+ * `record_batch_in.serialized_record_batch()`; `record_batch_in` (and its
+ * unmodified serialized buffer) must outlive the returned `RecordBatch`.
  */
 odbc_internal::StatusRecordOr<std::shared_ptr<arrow::RecordBatch>>
 GetArrowRecordBatch(
@@ -145,6 +149,11 @@ GetArrowRecordBatch(
         record_batch_in,
     std::shared_ptr<arrow::Schema> const& schema,
     bool validate_record_batch = true);
+
+odbc_internal::StatusRecordOr<std::shared_ptr<arrow::RecordBatch>>
+GetArrowRecordBatch(
+    ::google::cloud::bigquery::storage::v1::ArrowRecordBatch const&&,
+    std::shared_ptr<arrow::Schema> const&, bool = true) = delete;
 
 /*
  * @brief Converts an Arrow RecordBatch into the driver's ResultSet,

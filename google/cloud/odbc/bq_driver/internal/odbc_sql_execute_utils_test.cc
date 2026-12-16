@@ -724,7 +724,8 @@ TEST(HtapiArrowValidationTest, ValidRecordBatchRoundTrips) {
 
   auto batch = arrow::RecordBatch::Make(schema, 2,
                                         {int_arr, str_arr, bin_arr, bool_arr});
-  auto batch_or = GetArrowRecordBatch(SerializeBatchToProto(batch), schema);
+  auto const serialized = SerializeBatchToProto(batch);
+  auto batch_or = GetArrowRecordBatch(serialized, schema);
   ASSERT_TRUE(batch_or.Ok()) << batch_or.GetStatusRecord().message;
 
   ResultSet rs;
@@ -756,7 +757,8 @@ TEST(HtapiArrowValidationTest, RejectsOutOfBoundsOffsetsAndTruncatedBuffers) {
                                            /*null_count=*/0);
     auto batch = arrow::RecordBatch::Make(schema, 1, {col_data});
 
-    auto batch_or = GetArrowRecordBatch(SerializeBatchToProto(batch), schema);
+    auto const serialized = SerializeBatchToProto(batch);
+    auto batch_or = GetArrowRecordBatch(serialized, schema);
     EXPECT_FALSE(batch_or.Ok());
     EXPECT_EQ(batch_or.GetStatusRecord().sql_state, SQLStates::k_HY000());
   }
@@ -772,7 +774,8 @@ TEST(HtapiArrowValidationTest, RejectsOutOfBoundsOffsetsAndTruncatedBuffers) {
                                            /*null_count=*/0);
     auto batch = arrow::RecordBatch::Make(schema, 2, {col_data});
 
-    auto batch_or = GetArrowRecordBatch(SerializeBatchToProto(batch), schema);
+    auto const serialized = SerializeBatchToProto(batch);
+    auto batch_or = GetArrowRecordBatch(serialized, schema);
     EXPECT_FALSE(batch_or.Ok());
     EXPECT_EQ(batch_or.GetStatusRecord().sql_state, SQLStates::k_HY000());
   }
@@ -786,7 +789,8 @@ TEST(HtapiArrowValidationTest, RejectsOutOfBoundsOffsetsAndTruncatedBuffers) {
                                            /*null_count=*/0);
     auto batch = arrow::RecordBatch::Make(schema, 2, {col_data});
 
-    auto batch_or = GetArrowRecordBatch(SerializeBatchToProto(batch), schema);
+    auto const serialized = SerializeBatchToProto(batch);
+    auto batch_or = GetArrowRecordBatch(serialized, schema);
     EXPECT_FALSE(batch_or.Ok());
     EXPECT_EQ(batch_or.GetStatusRecord().sql_state, SQLStates::k_HY000());
   }
@@ -809,7 +813,8 @@ TEST(HtapiArrowValidationTest, RejectsOutOfBoundsOffsetsAndTruncatedBuffers) {
         /*null_count=*/0);
     auto batch = arrow::RecordBatch::Make(schema, 1, {list_data});
 
-    auto batch_or = GetArrowRecordBatch(SerializeBatchToProto(batch), schema);
+    auto const serialized = SerializeBatchToProto(batch);
+    auto batch_or = GetArrowRecordBatch(serialized, schema);
     EXPECT_FALSE(batch_or.Ok());
     EXPECT_EQ(batch_or.GetStatusRecord().sql_state, SQLStates::k_HY000());
   }
@@ -835,7 +840,8 @@ TEST(HtapiArrowValidationTest, RejectsOutOfBoundsOffsetsAndTruncatedBuffers) {
     auto batch = arrow::RecordBatch::Make(schema, 2, {list_data});
     ASSERT_TRUE(batch->Validate().ok());
 
-    auto batch_or = GetArrowRecordBatch(SerializeBatchToProto(batch), schema);
+    auto const serialized = SerializeBatchToProto(batch);
+    auto batch_or = GetArrowRecordBatch(serialized, schema);
     EXPECT_FALSE(batch_or.Ok());
     EXPECT_EQ(batch_or.GetStatusRecord().sql_state, SQLStates::k_HY000());
   }
@@ -870,7 +876,8 @@ TEST(HtapiArrowValidationTest, RejectsOutOfBoundsOffsetsAndTruncatedBuffers) {
     auto batch = arrow::RecordBatch::Make(schema, 2, {st_data});
     ASSERT_TRUE(batch->Validate().ok());
 
-    auto batch_or = GetArrowRecordBatch(SerializeBatchToProto(batch), schema);
+    auto const serialized = SerializeBatchToProto(batch);
+    auto batch_or = GetArrowRecordBatch(serialized, schema);
     EXPECT_FALSE(batch_or.Ok());
     EXPECT_EQ(batch_or.GetStatusRecord().sql_state, SQLStates::k_HY000());
   }
@@ -915,7 +922,8 @@ TEST(HtapiArrowValidationTest, Accepts77DigitBigNumericTopLevelAndNested) {
 
   auto batch =
       arrow::RecordBatch::Make(schema, 1, {dec_arr, list_arr, struct_arr});
-  auto batch_or = GetArrowRecordBatch(SerializeBatchToProto(batch), schema);
+  auto const serialized = SerializeBatchToProto(batch);
+  auto batch_or = GetArrowRecordBatch(serialized, schema);
   ASSERT_TRUE(batch_or.Ok()) << batch_or.GetStatusRecord().message;
 
   ResultSet rs;
@@ -1009,7 +1017,8 @@ TEST(HtapiArrowValidationTest, AcceptsBitPackedBoolAtTightBoundAndEmptyBatch) {
   ASSERT_TRUE(builder.Finish(&bool_arr).ok());
   auto batch = arrow::RecordBatch::Make(schema, 8, {bool_arr});
 
-  auto batch_or = GetArrowRecordBatch(SerializeBatchToProto(batch), schema);
+  auto const serialized = SerializeBatchToProto(batch);
+  auto batch_or = GetArrowRecordBatch(serialized, schema);
   ASSERT_TRUE(batch_or.Ok()) << batch_or.GetStatusRecord().message;
 
   ResultSet rs;
