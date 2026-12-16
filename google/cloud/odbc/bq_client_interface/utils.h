@@ -21,6 +21,7 @@
 #include "google/cloud/internal/backoff_policy.h"
 #include "absl/log/log.h"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +43,37 @@ struct MaxRetriesOption {
 // datasets.list, tables.list). When maxResults is unset the BigQuery REST API
 // returns small pages (50), which multiplies sequential HTTP round trips
 constexpr std::int32_t kMetadataPageSize = 1000;
+
+// Validates that a URI path segment is non-empty and does not contain bare
+// dot-segments ('.', '..'), URI delimiter/injection characters ('/', '#',
+// '?', '%', '\\'), whitespace, or ASCII control characters, deferring
+// project/dataset identifier format validation to the backend.
+inline bool IsSafeUriPathSegment(std::string const& value) {
+  if (value.empty() || value == "." || value == "..") {
+    return false;
+  }
+  return std::all_of(value.begin(), value.end(), [](char ch) {
+    auto const c = static_cast<unsigned char>(ch);
+    return c > 0x20 && c != 0x7F && c != '/' && c != '#' && c != '?' &&
+           c != '%' && c != '\\';
+  });
+}
+
+// Wraps an identifier in GoogleSQL backticks, escaping embedded backslashes
+// and backticks so the value cannot break out of identifier quoting.
+inline std::string QuoteGoogleSqlIdentifier(std::string const& identifier) {
+  std::string quoted;
+  quoted.reserve(identifier.size() + 2);
+  quoted.push_back('`');
+  for (char c : identifier) {
+    if (c == '\\' || c == '`') {
+      quoted.push_back('\\');
+    }
+    quoted.push_back(c);
+  }
+  quoted.push_back('`');
+  return quoted;
+}
 
 // URL-encodes a value for safe use as a single path segment.
 inline std::string UrlEncodeSegment(std::string const& value) {

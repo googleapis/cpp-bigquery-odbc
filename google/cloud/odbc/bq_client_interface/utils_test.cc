@@ -268,5 +268,69 @@ TEST(LogRedaction, LargeQueryResultsLogContainsOnlyMetadataAndRowCount) {
             1024 * 1024);
 }
 
+TEST(IsSafeUriPathSegment, AcceptsValuesWithoutUriInjectionChars) {
+  EXPECT_TRUE(IsSafeUriPathSegment("_bqodbc_temp_tables"));
+  EXPECT_TRUE(IsSafeUriPathSegment("my_dataset_123"));
+  EXPECT_TRUE(IsSafeUriPathSegment("my-project-123"));
+  EXPECT_TRUE(IsSafeUriPathSegment("123456789012"));
+  EXPECT_TRUE(IsSafeUriPathSegment("example.com:my-project"));
+  EXPECT_TRUE(IsSafeUriPathSegment("sub.example.com:api-project-123"));
+  // PCNT dataset IDs may contain dots, hyphens, and '>' query separators.
+  EXPECT_TRUE(IsSafeUriPathSegment("my-catalog.my-namespace"));
+  EXPECT_TRUE(IsSafeUriPathSegment("a1-a2.ns_1.nested-ns"));
+  EXPECT_TRUE(IsSafeUriPathSegment("catalog>namespace"));
+  // Non-URI-injection strings are deferred to backend validation.
+  EXPECT_TRUE(IsSafeUriPathSegment("has-hyphen"));
+  EXPECT_TRUE(IsSafeUriPathSegment("proj`;SELECT(1);--"));
+}
+
+TEST(IsSafeUriPathSegment, RejectsEmptyDotSegmentsAndUriInjectionChars) {
+  EXPECT_FALSE(IsSafeUriPathSegment(""));
+  EXPECT_FALSE(IsSafeUriPathSegment("."));
+  EXPECT_FALSE(IsSafeUriPathSegment(".."));
+  EXPECT_FALSE(IsSafeUriPathSegment("ds/other"));
+  EXPECT_FALSE(IsSafeUriPathSegment("/leading"));
+  EXPECT_FALSE(IsSafeUriPathSegment("trailing/"));
+  EXPECT_FALSE(IsSafeUriPathSegment("temp_ds`;SELECT(1);--/../missing_ds_404"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj/../../other"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj?foo=bar"));
+  EXPECT_FALSE(IsSafeUriPathSegment("?query"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj#frag"));
+  EXPECT_FALSE(IsSafeUriPathSegment("#fragment"));
+  // Percent-encoded delimiters and dot-segments.
+  EXPECT_FALSE(IsSafeUriPathSegment("%2e%2e"));
+  EXPECT_FALSE(IsSafeUriPathSegment("%2E%2E"));
+  EXPECT_FALSE(IsSafeUriPathSegment(".%2e"));
+  EXPECT_FALSE(IsSafeUriPathSegment("ds%2Fother"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj%3Ffoo=bar"));
+  EXPECT_FALSE(IsSafeUriPathSegment("proj%23frag"));
+  EXPECT_FALSE(IsSafeUriPathSegment("100%pure"));
+  // Backslashes, whitespace, and ASCII control characters.
+  EXPECT_FALSE(IsSafeUriPathSegment("ds\\other"));
+  EXPECT_FALSE(IsSafeUriPathSegment("my dataset"));
+  EXPECT_FALSE(IsSafeUriPathSegment(" leading"));
+  EXPECT_FALSE(IsSafeUriPathSegment("ds\tname"));
+  EXPECT_FALSE(IsSafeUriPathSegment("ds\r\nname"));
+  EXPECT_FALSE(IsSafeUriPathSegment(std::string("ds\0name", 7)));
+  EXPECT_FALSE(IsSafeUriPathSegment("\x01"));
+  EXPECT_FALSE(IsSafeUriPathSegment("\x1f"));
+  EXPECT_FALSE(IsSafeUriPathSegment("\x7f"));
+}
+
+TEST(QuoteGoogleSqlIdentifier, QuotesAndEscapesSafely) {
+  EXPECT_EQ(QuoteGoogleSqlIdentifier(""), "``");
+  EXPECT_EQ(QuoteGoogleSqlIdentifier("my-project._bqodbc_temp_tables"),
+            "`my-project._bqodbc_temp_tables`");
+  EXPECT_EQ(QuoteGoogleSqlIdentifier("example.com:my-project.my_dataset"),
+            "`example.com:my-project.my_dataset`");
+  EXPECT_EQ(QuoteGoogleSqlIdentifier("my-project.my-catalog.my-namespace"),
+            "`my-project.my-catalog.my-namespace`");
+  EXPECT_EQ(QuoteGoogleSqlIdentifier("a`b"), "`a\\`b`");
+  EXPECT_EQ(QuoteGoogleSqlIdentifier("a\\b"), "`a\\\\b`");
+  EXPECT_EQ(QuoteGoogleSqlIdentifier("a\\`b"), "`a\\\\\\`b`");
+  EXPECT_EQ(QuoteGoogleSqlIdentifier("temp_ds`;SELECT(1);--"),
+            "`temp_ds\\`;SELECT(1);--`");
+}
+
 }  // namespace
 }  // namespace google::cloud::odbc_bigquery_client_interface

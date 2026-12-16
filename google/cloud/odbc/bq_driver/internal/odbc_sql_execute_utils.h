@@ -20,6 +20,9 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
 #if (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 #include "google/cloud/bigquery/storage/v1/bigquery_read_options.h"
+#include "google/cloud/options.h"
+#include <memory>
+#include <string>
 #endif
 
 namespace google::cloud::odbc_bq_driver_internal {
@@ -129,6 +132,16 @@ class HtapiStreamRetryPolicy
  * handle
  */
 StatusRecord ReadNextResultsFromStream(StatementHandle& stmt_handle);
+
+odbc_internal::StatusRecord CreateLargeDatasetIfNeeded(
+    std::shared_ptr<ODBCBQClient> bq_client, std::string project_id,
+    std::string dataset_id, std::string location,
+    std::string large_table_expiration_time, ::google::cloud::Options opt);
+
+odbc_internal::StatusRecord FetchBQDataRead(
+    StatementHandle& stmt_handle,
+    google::cloud::bigquery_v2_minimal_internal::PostQueryRequest const&
+        post_query_request);
 
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 
