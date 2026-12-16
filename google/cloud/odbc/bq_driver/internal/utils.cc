@@ -22,6 +22,7 @@
 #include "google/cloud/internal/getenv.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
@@ -2004,6 +2005,163 @@ std::string GetLocationfromPSC(std::string const& psc) {
     }
   }
   return location;
+}
+
+namespace {
+
+bool IsAsciiAlpha(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
+
+bool IsAsciiAlnum(char c) { return IsAsciiAlpha(c) || IsAsciiDigit(c); }
+
+bool IsAsciiSpace(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' ||
+         c == '\f';
+}
+
+std::string_view TrimAsciiWhitespace(std::string_view s) {
+  while (!s.empty() && IsAsciiSpace(s.front())) {
+    s.remove_prefix(1);
+  }
+  while (!s.empty() && IsAsciiSpace(s.back())) {
+    s.remove_suffix(1);
+  }
+  return s;
+}
+
+std::string AsciiToLower(std::string_view s) {
+  std::string out(s.data(), s.size());
+  for (char& c : out) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return out;
+}
+
+bool IsValidDnsLabel(std::string_view label) {
+  if (label.empty() || label.size() > 63) {
+    return false;
+  }
+  if (!IsAsciiAlnum(label.front()) || !IsAsciiAlnum(label.back())) {
+    return false;
+  }
+  return std::all_of(label.begin(), label.end(),
+                     [](char c) { return IsAsciiAlnum(c) || c == '-'; });
+}
+
+bool IsValidDnsHostname(std::string_view host) {
+  if (host.empty() || host.size() > 253) {
+    return false;
+  }
+  size_t label_count = 0;
+  std::string_view last_label;
+  size_t start = 0;
+  while (start <= host.size()) {
+    size_t const dot = host.find('.', start);
+    std::string_view const label = (dot == std::string_view::npos)
+                                       ? host.substr(start)
+                                       : host.substr(start, dot - start);
+    if (!IsValidDnsLabel(label)) {
+      return false;
+    }
+    last_label = label;
+    ++label_count;
+    if (dot == std::string_view::npos) {
+      break;
+    }
+    start = dot + 1;
+  }
+  return label_count >= 2 && IsAsciiAlpha(last_label.front());
+}
+
+bool IsValidPort(std::string_view port_str) {
+  if (port_str.empty() || port_str.size() > 5 || port_str.front() == '0') {
+    return false;
+  }
+  int port = 0;
+  for (char c : port_str) {
+    if (!IsAsciiDigit(c)) {
+      return false;
+    }
+    port = port * 10 + (c - '0');
+  }
+  return port >= 1 && port <= 65535;
+}
+
+}  // namespace
+
+std::string ExtractPscReadApiEndpoint(std::string_view psc) {
+  std::string readapi_endpoint;
+  size_t start = 0;
+  while (start <= psc.size()) {
+    size_t const comma = psc.find(',', start);
+    std::string_view const token = (comma == std::string_view::npos)
+                                       ? psc.substr(start)
+                                       : psc.substr(start, comma - start);
+    size_t const eq = token.find('=');
+    if (eq != std::string_view::npos) {
+      std::string_view const key = TrimAsciiWhitespace(token.substr(0, eq));
+      if (key == "READ_API") {
+        readapi_endpoint = std::string(token.substr(eq + 1));
+      }
+    }
+    if (comma == std::string_view::npos) {
+      break;
+    }
+    start = comma + 1;
+  }
+  return readapi_endpoint;
+}
+
+bool IsGoogleApisEndpoint(std::string_view endpoint) {
+  if (endpoint.empty()) {
+    return false;
+  }
+  if (std::any_of(endpoint.begin(), endpoint.end(), [](char c) {
+        auto const uc = static_cast<unsigned char>(c);
+        return uc <= 0x20 || uc >= 0x7F;
+      })) {
+    return false;
+  }
+  std::string_view rest = endpoint;
+  constexpr std::string_view kHttpsScheme = "https://";
+  if (absl::StrContains(rest, "://")) {
+    if (rest.size() <= kHttpsScheme.size() ||
+        AsciiToLower(rest.substr(0, kHttpsScheme.size())) != kHttpsScheme) {
+      return false;
+    }
+    rest.remove_prefix(kHttpsScheme.size());
+    if (!rest.empty() && rest.back() == '/') {
+      rest.remove_suffix(1);
+    }
+  }
+  if (rest.empty()) {
+    return false;
+  }
+  std::string_view host = rest;
+  size_t const colon = rest.find(':');
+  if (colon != std::string_view::npos) {
+    host = rest.substr(0, colon);
+    std::string_view const port_str = rest.substr(colon + 1);
+    if (!IsValidPort(port_str)) {
+      return false;
+    }
+  }
+  if (!IsValidDnsHostname(host)) {
+    return false;
+  }
+  std::string const lower_host = AsciiToLower(host);
+  constexpr std::string_view kGoogleApisDomain = "googleapis.com";
+  constexpr std::string_view kGoogleApisSuffix = ".googleapis.com";
+  if (lower_host == kGoogleApisDomain) {
+    return true;
+  }
+  return lower_host.size() > kGoogleApisSuffix.size() &&
+         absl::EndsWith(lower_host, kGoogleApisSuffix);
 }
 #ifdef _WIN32
 std::string BuildConnectionString(Section const& section) {

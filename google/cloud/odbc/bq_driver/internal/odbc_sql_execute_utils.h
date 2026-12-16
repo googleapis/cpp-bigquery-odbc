@@ -128,6 +128,43 @@ class HtapiStreamRetryPolicy
 };
 
 /*
+ * @brief Deserializes and validates an Arrow Schema from BigQuery Storage Read
+ * API metadata and populates the driver's RowSchema.
+ */
+odbc_internal::StatusRecordOr<std::shared_ptr<arrow::Schema>> GetArrowSchema(
+    ::google::cloud::bigquery::storage::v1::ArrowSchema const& schema_in,
+    RowSchema& row_schema);
+
+/*
+ * @brief Deserializes and optionally validates (memory-safety and offset
+ * bounds) an Arrow RecordBatch from BigQuery Storage Read API stream data.
+ *
+ * @pre The returned `arrow::RecordBatch` holds zero-copy slices backed by
+ * `record_batch_in.serialized_record_batch()`; `record_batch_in` (and its
+ * unmodified serialized buffer) must outlive the returned `RecordBatch`.
+ */
+odbc_internal::StatusRecordOr<std::shared_ptr<arrow::RecordBatch>>
+GetArrowRecordBatch(
+    ::google::cloud::bigquery::storage::v1::ArrowRecordBatch const&
+        record_batch_in,
+    std::shared_ptr<arrow::Schema> const& schema,
+    bool validate_record_batch = true);
+
+odbc_internal::StatusRecordOr<std::shared_ptr<arrow::RecordBatch>>
+GetArrowRecordBatch(
+    ::google::cloud::bigquery::storage::v1::ArrowRecordBatch const&&,
+    std::shared_ptr<arrow::Schema> const&, bool = true) = delete;
+
+/*
+ * @brief Converts an Arrow RecordBatch into the driver's ResultSet,
+ * optionally validating memory safety and batch dimension bounds.
+ */
+odbc_internal::StatusRecord ProcessRecordBatch(
+    std::shared_ptr<arrow::Schema> const& schema,
+    std::shared_ptr<arrow::RecordBatch> const& record_batch,
+    ResultSet& result_set, bool validate_record_batch = true);
+
+/*
  * @brief Reads the next set of rows from the stream cached in the statement
  * handle
  */

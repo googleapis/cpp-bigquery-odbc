@@ -97,6 +97,80 @@ TEST_F(AdvanceOptionsTest, AllowedProjectsRoundTripsThroughOk) {
   EXPECT_EQ(advance_options->GetAllowedProjects(), "project-a");
 }
 
+TEST_F(AdvanceOptionsTest, SkipHtapiArrowValidationUncheckRoundTripsThroughOk) {
+  advance_options->SetValues(
+      {{"AllowHtapiForLargeResults", "1"}, {"SkipHtapiArrowValidation", "1"}});
+
+  PostQuitMessage(0);
+  advance_options->Show(nullptr);
+  HWND hwnd = advance_options->GetHwnd();
+  ASSERT_NE(hwnd, nullptr) << "Window should be created and displayed.";
+
+  EXPECT_TRUE(
+      IsWindowEnabled(GetDlgItem(hwnd, kIdcSkipHtapiArrowValidationCheckbox)));
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
+            BST_CHECKED);
+
+  CheckDlgButton(hwnd, kIdcSkipHtapiArrowValidationCheckbox, BST_UNCHECKED);
+  ClickButton(hwnd, kIdcOKButton);
+  EXPECT_EQ(advance_options->GetSkipHtapiArrowValidation(), "0");
+}
+
+TEST_F(AdvanceOptionsTest, SkipHtapiArrowValidationCheckRoundTripsThroughOk) {
+  advance_options->SetValues(
+      {{"AllowHtapiForLargeResults", "1"}, {"SkipHtapiArrowValidation", "0"}});
+
+  PostQuitMessage(0);
+  advance_options->Show(nullptr);
+  HWND hwnd = advance_options->GetHwnd();
+  ASSERT_NE(hwnd, nullptr) << "Window should be created and displayed.";
+
+  EXPECT_TRUE(
+      IsWindowEnabled(GetDlgItem(hwnd, kIdcSkipHtapiArrowValidationCheckbox)));
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
+            BST_UNCHECKED);
+
+  CheckDlgButton(hwnd, kIdcSkipHtapiArrowValidationCheckbox, BST_CHECKED);
+  ClickButton(hwnd, kIdcOKButton);
+  EXPECT_EQ(advance_options->GetSkipHtapiArrowValidation(), "1");
+}
+
+TEST_F(AdvanceOptionsTest, SkipHtapiArrowValidationDisabledUnlessHtapiEnabled) {
+  advance_options->SetValues(
+      {{"AllowHtapiForLargeResults", "0"}, {"SkipHtapiArrowValidation", "1"}});
+
+  PostQuitMessage(0);
+  advance_options->Show(nullptr);
+  HWND hwnd = advance_options->GetHwnd();
+  ASSERT_NE(hwnd, nullptr) << "Window should be created and displayed.";
+
+  HWND h_skip_checkbox = GetDlgItem(hwnd, kIdcSkipHtapiArrowValidationCheckbox);
+  ASSERT_NE(h_skip_checkbox, nullptr);
+  EXPECT_FALSE(IsWindowEnabled(h_skip_checkbox));
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
+            BST_UNCHECKED);
+
+  ClickButton(hwnd, kIdcAllowHighThroughputCheckbox);
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcAllowHighThroughputCheckbox),
+            BST_CHECKED);
+  EXPECT_TRUE(IsWindowEnabled(h_skip_checkbox));
+
+  ClickButton(hwnd, kIdcSkipHtapiArrowValidationCheckbox);
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
+            BST_CHECKED);
+
+  ClickButton(hwnd, kIdcAllowHighThroughputCheckbox);
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcAllowHighThroughputCheckbox),
+            BST_UNCHECKED);
+  EXPECT_FALSE(IsWindowEnabled(h_skip_checkbox));
+  EXPECT_EQ(IsDlgButtonChecked(hwnd, kIdcSkipHtapiArrowValidationCheckbox),
+            BST_UNCHECKED);
+
+  ClickButton(hwnd, kIdcOKButton);
+  EXPECT_EQ(advance_options->GetAllowHtapiForLargeResultsCheckbox(), "0");
+  EXPECT_EQ(advance_options->GetSkipHtapiArrowValidation(), "0");
+}
+
 TEST_F(AdvanceOptionsTest, SetValuesValidinput) {
   Section attribute_map = {{"SQLDialect", "1"},
                            {"LargeResultsDatasetId", "dataset1"},
@@ -109,7 +183,8 @@ TEST_F(AdvanceOptionsTest, SetValuesValidinput) {
                            {"AllowedProjects", "projectC,projectD"},
                            {"QueryProperties", "property1=value1"},
                            {"MaxThreads", "10"},
-                           {"MaxRetries", "9"}};
+                           {"MaxRetries", "9"},
+                           {"SkipHtapiArrowValidation", "1"}};
 
   AdvanceOptions options;
   options.SetValues(attribute_map);
@@ -126,6 +201,7 @@ TEST_F(AdvanceOptionsTest, SetValuesValidinput) {
   EXPECT_EQ(options.GetQueryProperties(), "property1=value1");
   EXPECT_EQ(options.GetMaxThreads(), "10");
   EXPECT_EQ(options.GetMaxRetries(), "9");
+  EXPECT_EQ(options.GetSkipHtapiArrowValidation(), "1");
 }
 TEST_F(AdvanceOptionsTest, SetValuesMissingkeys) {
   Section attribute_map = {
@@ -148,16 +224,20 @@ TEST_F(AdvanceOptionsTest, SetValuesMissingkeys) {
   EXPECT_EQ(options.GetAllowedProjects(), "");
   EXPECT_EQ(options.GetQueryProperties(), "");
   EXPECT_EQ(options.GetAllowHtapiForLargeResultsCheckbox(), "");
+  EXPECT_EQ(options.GetSkipHtapiArrowValidation(), "");
 }
 
 TEST_F(AdvanceOptionsTest, ResetToDefaultsClearsAllowedProjects) {
   AdvanceOptions options;
-  options.SetValues({{"AllowedProjects", "projectC,projectD"}});
+  options.SetValues({{"AllowedProjects", "projectC,projectD"},
+                     {"SkipHtapiArrowValidation", "1"}});
   ASSERT_EQ(options.GetAllowedProjects(), "projectC,projectD");
+  ASSERT_EQ(options.GetSkipHtapiArrowValidation(), "1");
 
   options.ResetToDefaults();
 
   EXPECT_EQ(options.GetAllowedProjects(), "");
+  EXPECT_EQ(options.GetSkipHtapiArrowValidation(), "");
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal

@@ -1605,6 +1605,76 @@ TEST(GetLocationfromPSC, HandlesExtraWhitespace) {
   EXPECT_EQ(GetLocationfromPSC(psc), "asia-northeast1");
 }
 
+TEST(ExtractPscReadApiEndpoint, ExtractsEndpointCorrectly) {
+  EXPECT_EQ(ExtractPscReadApiEndpoint(""), "");
+  EXPECT_EQ(ExtractPscReadApiEndpoint(
+                "BIGQUERY=https://bigquery.us-east1.rep.googleapis.com/"),
+            "");
+  EXPECT_EQ(ExtractPscReadApiEndpoint(
+                "BIGQUERY=https://bigquery.us-east1.rep.googleapis.com/,"
+                "READ_API=bigquerystorage.us-east1.rep.googleapis.com"),
+            "bigquerystorage.us-east1.rep.googleapis.com");
+  EXPECT_EQ(ExtractPscReadApiEndpoint("READ_API=custom-psc.corp.internal:443"),
+            "custom-psc.corp.internal:443");
+  EXPECT_EQ(ExtractPscReadApiEndpoint("BIGQUERY=https://custom.internal/, "
+                                      "READ_API=custom-psc.corp.internal"),
+            "custom-psc.corp.internal");
+  // Last READ_API entry wins, matching ODBCBQClient::CreateBQClient.
+  EXPECT_EQ(ExtractPscReadApiEndpoint("READ_API=bigquerystorage.googleapis.com,"
+                                      "READ_API=custom-psc.corp.internal"),
+            "custom-psc.corp.internal");
+  EXPECT_EQ(
+      ExtractPscReadApiEndpoint("READ_API=custom-psc.corp.internal,READ_API="),
+      "");
+  EXPECT_EQ(ExtractPscReadApiEndpoint("MALFORMED_TOKEN_WITHOUT_EQUALS"), "");
+}
+
+TEST(IsGoogleApisEndpoint, AcceptsGoogleApisHosts) {
+  EXPECT_TRUE(IsGoogleApisEndpoint("googleapis.com"));
+  EXPECT_TRUE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com"));
+  EXPECT_TRUE(
+      IsGoogleApisEndpoint("bigquerystorage.us-east1.rep.googleapis.com"));
+  EXPECT_TRUE(IsGoogleApisEndpoint("bigquerystorage-mypsc.p.googleapis.com"));
+  EXPECT_TRUE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:443"));
+  EXPECT_TRUE(IsGoogleApisEndpoint("https://bigquerystorage.googleapis.com"));
+  EXPECT_TRUE(IsGoogleApisEndpoint(
+      "https://bigquerystorage.us-east1.rep.googleapis.com:443/"));
+  EXPECT_TRUE(IsGoogleApisEndpoint("HTTPS://BigQueryStorage.GoogleApis.Com"));
+}
+
+TEST(IsGoogleApisEndpoint, RejectsNonGoogleApisAndMalformedEndpoints) {
+  EXPECT_FALSE(IsGoogleApisEndpoint(""));
+  EXPECT_FALSE(IsGoogleApisEndpoint("custom-psc.corp.internal"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("custom-psc.corp.internal:443"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("127.0.0.1:8443"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("[::1]:443"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("evilgoogleapis.com"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("evil-googleapis.com"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com.evil.com"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.de"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("http://bigquerystorage.googleapis.com"));
+  EXPECT_FALSE(
+      IsGoogleApisEndpoint("dns:///bigquerystorage.googleapis.com:443"));
+  EXPECT_FALSE(
+      IsGoogleApisEndpoint("dns://evil.com/bigquerystorage.googleapis.com"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("ipv4:127.0.0.1:443"));
+  EXPECT_FALSE(
+      IsGoogleApisEndpoint("https://bigquerystorage.googleapis.com@evil.com"));
+  EXPECT_FALSE(
+      IsGoogleApisEndpoint("https://evil.com#bigquerystorage.googleapis.com"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("https://evil.com?x=.googleapis.com"));
+  EXPECT_FALSE(
+      IsGoogleApisEndpoint("https://bigquerystorage.googleapis.com/extra"));
+  EXPECT_FALSE(
+      IsGoogleApisEndpoint("https://bigquerystorage.googleapis.com//"));
+  EXPECT_FALSE(IsGoogleApisEndpoint(".googleapis.com"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("bad-.googleapis.com"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:0"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:65536"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:abc"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com "));
+}
+
 TEST(ExecuteParallelTasksTest, SuccessWithMultipleThreads) {
   // Input: A list of integers
   std::vector<std::uint32_t> inputs = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};

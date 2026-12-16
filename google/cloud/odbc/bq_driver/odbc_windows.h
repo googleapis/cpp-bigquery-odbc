@@ -60,6 +60,7 @@ std::string const use_wchar_key = "UseWVarChar";
 std::string const enable_session_key = "EnableSession";
 std::string const allow_htapi_for_large_results_key =
     "AllowHtapiForLargeResults";
+std::string const skip_htapi_arrow_validation_key = "SkipHtapiArrowValidation";
 std::string const allow_large_results_key = "AllowLargeResults";
 std::string const encryption_type = "EncryptionType";
 std::string const use_default_large_results_dataset_key =

@@ -85,6 +85,9 @@ struct Dsn {
   bool use_default_large_results_dataset = true;
   std::string large_results_dataset_id;
   bool allow_htapi = false;
+  // When true, skips Arrow RecordBatch memory-safety validation on the HTAPI
+  // path for users with trusted custom PSC endpoints.
+  bool skip_htapi_arrow_validation = false;
   std::string large_table_expiration_time = kDefaultLargeResultsTableExpiration;
 
   /////////////////////////////////////////////////////////////////
@@ -110,11 +113,16 @@ struct Dsn {
   std::string additional_projects;
   std::string allowed_projects;
   std::string psc;
-  bool enable_gcd;
+  bool enable_gcd = false;
   std::string universe_domain;
   std::string impersonated_email;
   std::string partner_token;
 };
+
+// Returns true when HTAPI Arrow RecordBatch memory-safety validation should
+// run: PSC is enabled, the effective HTAPI endpoint is not under
+// googleapis.com, and SkipHtapiArrowValidation is not set.
+bool ShouldValidateHtapiArrowBatches(Dsn const& dsn);
 
 class EnvironmentHandle;
 class StatementHandle;
@@ -143,6 +151,10 @@ class ConnectionHandle : public Handle {
   void SetUp(Section& dsn_section, std::string const& dsn_name);
 
   Dsn GetDsn() const { return dsn_; }
+
+  [[nodiscard]] inline bool ShouldValidateHtapiArrowBatches() const {
+    return validate_htapi_arrow_batches_;
+  }
 
   std::shared_ptr<ODBCBQClient> GetClient() { return client_; }
 
@@ -220,6 +232,9 @@ class ConnectionHandle : public Handle {
   // True if transaction was begun within the session.
   // False otherwise.
   bool is_transaction_active_ = false;
+  // Cached result of ShouldValidateHtapiArrowBatches(dsn_) to avoid per-batch
+  // DSN copies and endpoint parsing on the HTAPI hot path.
+  bool validate_htapi_arrow_batches_ = false;
 };
 
 }  // namespace google::cloud::odbc_bq_driver_internal

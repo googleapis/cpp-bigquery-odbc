@@ -20,7 +20,7 @@
 #pragma comment(lib, "Comctl32.lib")  // Link with Comctl32.lib
 
 namespace google::cloud::odbc_bq_driver_internal {
-// NEXTID:155
+// NEXTID:156
 static int const kIdcUseDefaultCheckbox = 128;
 static int const kIdcDatasetNameEdit = 129;
 static int const kIdcTempExpirationEdit = 130;
@@ -47,6 +47,7 @@ static int const kIdcPrivateServiceNameEdit = 151;
 static int const kIdcUniverseDomainEdit = 152;
 static int const kIdcMaximumBytesBilledEdit = 153;
 static int const kIdcAllowedProjectsEdit = 154;
+static int const kIdcSkipHtapiArrowValidationCheckbox = 155;
 
 class AdvanceOptions {
  public:
@@ -92,6 +93,9 @@ class AdvanceOptions {
   inline std::string const& GetAllowHtapiForLargeResultsCheckbox() const {
     return allow_htapi_for_large_results_checkbox_;
   }
+  inline std::string const& GetSkipHtapiArrowValidation() const {
+    return skip_htapi_arrow_validation_;
+  }
   inline std::string const& GetAllowLargeResults() const {
     return allow_large_results_;
   }
@@ -136,6 +140,7 @@ class AdvanceOptions {
   static std::string use_wchar_;
   static std::string enable_session_;
   static std::string allow_htapi_for_large_results_checkbox_;
+  static std::string skip_htapi_arrow_validation_;
   static std::string allow_large_results_;
   static std::string use_default_large_results_;
   static std::string encryption_type_;
