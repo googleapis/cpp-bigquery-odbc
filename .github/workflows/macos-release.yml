@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ macos-14]
+        os: [ macos-15 ]
         shard: [ BqDriver ]
     steps:
       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
@@ -57,9 +57,10 @@ jobs:
 
       - name: Download cmake formula (3.29.0) and install
         run: |
-          brew unlink cmake
+          brew unlink cmake || true
           curl -L https://github.com/Kitware/CMake/releases/download/v3.29.0/cmake-3.29.0-macos-universal.tar.gz -o cmake.tar.gz
           tar -xzf cmake.tar.gz
+          sudo mkdir -p /usr/local/bin /usr/local/share
           sudo cp -r cmake-3.29.0-macos-universal/CMake.app/Contents/bin/* /usr/local/bin/
           sudo cp -r cmake-3.29.0-macos-universal/CMake.app/Contents/share/cmake-3.29 /usr/local/share/
           cmake --version
@@ -137,6 +138,7 @@ jobs:
           # Copy ODBC config files from repo
           cp -rv ci/gha/builds/release/odbc.ini release_package/odbc.ini
           cp -rv ci/gha/builds/release/odbcinst.ini release_package/odbcinst.ini
+          cp -rv ci/gha/builds/release/googlebigqueryodbc.ini release_package/googlebigqueryodbc.ini
 
           # Copy root certificates file form repo
           cp -rv ci/etc/roots.pem release_package/lib/roots.pem
