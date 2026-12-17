@@ -1682,9 +1682,16 @@ TEST(IsGoogleApisEndpoint, RejectsNonGoogleApisAndMalformedEndpoints) {
   EXPECT_FALSE(IsGoogleApisEndpoint(".googleapis.com"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bad-.googleapis.com"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:0"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:0443"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:65536"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:abc"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com "));
+  EXPECT_FALSE(IsGoogleApisEndpoint(" bigquerystorage.googleapis.com"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("googleapis.com."));
+  EXPECT_FALSE(IsGoogleApisEndpoint("https://"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("https:///"));
+  EXPECT_FALSE(
+      IsGoogleApisEndpoint("https://bigquerystorage.googleapis.com:443/extra"));
 }
 
 TEST(ExecuteParallelTasksTest, SuccessWithMultipleThreads) {

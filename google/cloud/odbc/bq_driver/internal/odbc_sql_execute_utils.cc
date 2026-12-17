@@ -645,26 +645,28 @@ StatusRecord ProcessRecordBatchImpl(
     std::shared_ptr<arrow::Schema> const& schema,
     std::shared_ptr<arrow::RecordBatch> const& record_batch,
     ResultSet& result_set, RecordBatchValidationMode validation_mode) {
-  int num_rows = 0;
-  int num_columns = 0;
+  if (!record_batch) {
+    return StatusRecord{SQLStates::k_HY000(),
+                        "Internal Error: Invalid arrow schema or record batch"};
+  }
+  if (validation_mode != RecordBatchValidationMode::kNone &&
+      (!schema || (record_batch->schema().get() != schema.get() &&
+                   !record_batch->schema()->Equals(*schema)))) {
+    return StatusRecord{SQLStates::k_HY000(),
+                        "Internal Error: Invalid arrow schema or record batch"};
+  }
+
+  int64_t const num_rows_64 = record_batch->num_rows();
+  int const num_columns_val = record_batch->num_columns();
+  if (num_rows_64 < 0 ||
+      num_rows_64 > static_cast<int64_t>(std::numeric_limits<int>::max()) ||
+      num_columns_val < 0) {
+    return StatusRecord{
+        SQLStates::k_HY000(),
+        "Internal Error: Record batch row count is out of valid range"};
+  }
 
   if (validation_mode != RecordBatchValidationMode::kNone) {
-    if (!schema || !record_batch ||
-        (record_batch->schema().get() != schema.get() &&
-         !record_batch->schema()->Equals(*schema))) {
-      return StatusRecord{
-          SQLStates::k_HY000(),
-          "Internal Error: Invalid arrow schema or record batch"};
-    }
-    int64_t const num_rows_64 = record_batch->num_rows();
-    int const num_columns_val = record_batch->num_columns();
-    if (num_rows_64 < 0 ||
-        num_rows_64 > static_cast<int64_t>(std::numeric_limits<int>::max()) ||
-        num_columns_val < 0) {
-      return StatusRecord{
-          SQLStates::k_HY000(),
-          "Internal Error: Record batch row count is out of valid range"};
-    }
     if (validation_mode == RecordBatchValidationMode::kFull) {
       StatusRecord validation_status =
           ValidateRecordBatchMemorySafety(*record_batch);
@@ -699,33 +701,21 @@ StatusRecord ProcessRecordBatchImpl(
         }
       }
     }
+  }
 
-    num_rows = static_cast<int>(num_rows_64);
-    num_columns = num_columns_val;
+  int const num_rows = static_cast<int>(num_rows_64);
+  int const num_columns = num_columns_val;
 
-    auto const target_rows = static_cast<size_t>(num_rows);
-    auto const target_cols = static_cast<size_t>(num_columns);
-    size_t const old_row_count = result_set.rows.size();
-    bool const same_col_width =
-        old_row_count > 0 && result_set.rows[0].size() == target_cols &&
-        result_set.rows[old_row_count - 1].size() == target_cols;
-    result_set.rows.resize(target_rows);
-    size_t const resize_start = same_col_width ? old_row_count : 0;
-    for (size_t i = resize_start; i < target_rows; ++i) {
-      result_set.rows[i].resize(target_cols);
-    }
-  } else {
-    num_rows = record_batch->num_rows();
-    num_columns = record_batch->num_columns();
-
-    int old_row_count = result_set.rows.size();
-    result_set.rows.resize(num_rows);
-    // Resize inner column vectors ONLY for new rows.
-    // Existing rows (indices 0 to old_row_count-1) retain their capacity and
-    // size.
-    for (int i = old_row_count; i < num_rows; ++i) {
-      result_set.rows[i].resize(num_columns);
-    }
+  auto const target_rows = static_cast<size_t>(num_rows);
+  auto const target_cols = static_cast<size_t>(num_columns);
+  size_t const old_row_count = result_set.rows.size();
+  bool const same_col_width =
+      old_row_count > 0 && result_set.rows[0].size() == target_cols &&
+      result_set.rows[old_row_count - 1].size() == target_cols;
+  result_set.rows.resize(target_rows);
+  size_t const resize_start = same_col_width ? old_row_count : 0;
+  for (size_t i = resize_start; i < target_rows; ++i) {
+    result_set.rows[i].resize(target_cols);
   }
 
   // Column-Oriented Processing:

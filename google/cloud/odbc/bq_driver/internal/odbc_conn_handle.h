@@ -87,7 +87,7 @@ struct Dsn {
   std::string large_results_dataset_id;
   bool allow_htapi = false;
   // When true, skips Arrow RecordBatch memory-safety validation on the HTAPI
-  // path for users with trusted custom PSC endpoints.
+  // path for users with trusted custom endpoints (DSN-only setting).
   bool skip_htapi_arrow_validation = false;
   std::string large_table_expiration_time = kDefaultLargeResultsTableExpiration;
 
@@ -121,8 +121,9 @@ struct Dsn {
 };
 
 // Returns true when HTAPI Arrow RecordBatch memory-safety validation should
-// run: PSC is enabled, the effective HTAPI endpoint is not under
-// googleapis.com, and SkipHtapiArrowValidation is not set.
+// run: the effective HTAPI endpoint (PSC READ_API override or configured
+// UniverseDomain) is not under googleapis.com, and SkipHtapiArrowValidation is
+// not set.
 bool ShouldValidateHtapiArrowBatches(Dsn const& dsn);
 
 class EnvironmentHandle;

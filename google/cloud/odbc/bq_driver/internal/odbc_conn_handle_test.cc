@@ -1331,5 +1331,54 @@ TEST(ConnectionHandle, ShouldValidateHtapiArrowBatchesPolicy) {
     handle.SetUp(dsn_section, "TestDSN");
     EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
   }
+
+  // Non-googleapis.com UniverseDomain with empty PSC and EnableGCD=0:
+  // validation enabled because BigQueryReadClient routes to
+  // bigquerystorage.<universe_domain>.
+  {
+    Section dsn_section;
+    dsn_section["UNIVERSEDOMAIN"] = "tpc.example.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+
+    dsn_section["ENABLEGCD"] = "1";
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+
+    dsn_section["SKIPHTAPIARROWVALIDATION"] = "1";
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // Default googleapis.com UniverseDomain with empty PSC: validation disabled.
+  for (std::string const& ud : {"googleapis.com", "GOOGLEAPIS.COM"}) {
+    Section dsn_section;
+    dsn_section["UNIVERSEDOMAIN"] = ud;
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches()) << "ud=" << ud;
+  }
+
+  // Spoofed UniverseDomain suffix with empty PSC: validation enabled.
+  {
+    Section dsn_section;
+    dsn_section["UNIVERSEDOMAIN"] = "evilgoogleapis.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // Explicit googleapis.com PSC READ_API overrides non-googleapis.com
+  // UniverseDomain: validation disabled.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "READ_API=bigquerystorage.us-east1.rep.googleapis.com";
+    dsn_section["UNIVERSEDOMAIN"] = "tpc.example.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
 }
 }  // namespace google::cloud::odbc_bq_driver_internal
