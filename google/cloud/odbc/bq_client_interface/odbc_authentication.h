@@ -18,6 +18,7 @@
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/credentials.h"
 #include "google/cloud/oauth2/access_token_generator.h"
+#include "google/cloud/options.h"
 #include "google/cloud/status_or.h"
 #include "absl/strings/string_view.h"
 #include <nlohmann/json.hpp>
@@ -105,7 +106,20 @@ odbc_internal::StatusRecordOr<std::shared_ptr<Credentials>> CreateCredentials(
     ConnProps const& conn_props,
     ::google::cloud::Options const& options = ::google::cloud::Options{});
 
-/// Creates OAuth2 access_token
+/// Returns options for credential validation token generation.
+///
+/// For the default universe domain, disables self-signed JWTs per-credential so
+/// service account keys are verified against Google Cloud without mutating
+/// process-global environment variables. Custom universe domains only support
+/// self-signed JWTs, so the option is left unset when a custom universe domain
+/// is configured.
+::google::cloud::Options MakeTokenValidationOptions(
+    ::google::cloud::Options options);
+
+/// Creates an OAuth2 access token using @p generator without mutating process
+/// environment variables. Callers expecting server-side validation of service
+/// account keys should construct @p generator from credentials created with
+/// MakeTokenValidationOptions().
 odbc_internal::StatusRecordOr<AccessToken> GetOAuth2Token(
     std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator> const&
         generator);

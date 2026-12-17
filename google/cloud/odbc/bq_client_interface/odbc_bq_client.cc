@@ -153,6 +153,39 @@ google::cloud::ProxyConfig CreateProxyConfig(std::string hostname,
   return proxy_config;
 }
 
+StatusRecordOr<std::shared_ptr<Credentials>> CreateConnectionCredentials(
+    ConnProps const& conn_props, google::cloud::Options const& options) {
+  StatusRecordOr<std::shared_ptr<Credentials>> credentials =
+      CreateCredentials(conn_props, options);
+  if (!credentials.Ok()) {
+    LOG(ERROR) << "CreateBQClient::CreateCredentials:: "
+               << credentials.GetStatusRecord().message;
+    return credentials.GetStatusRecord();
+  }
+  if (credentials.GetValue() == nullptr) {
+    LOG(ERROR)
+        << "CreateBQClient::CreateCredentials:: credentials pointer is null";
+    return google::cloud::odbc_internal::StatusRecord{
+        google::cloud::odbc_internal::SQLStates::k_HY000(),
+        "Failed to create credentials: null pointer returned"};
+  }
+
+  if (!conn_props.impersonated_email.empty()) {
+    credentials = google::cloud::MakeImpersonateServiceAccountCredentials(
+        credentials.GetValue(), conn_props.impersonated_email, options);
+    if (credentials.GetValue() == nullptr) {
+      LOG(ERROR)
+          << "CreateBQClient::MakeImpersonateServiceAccountCredentials:: "
+             "credentials pointer is null";
+      return google::cloud::odbc_internal::StatusRecord{
+          google::cloud::odbc_internal::SQLStates::k_HY000(),
+          "Failed to create impersonated credentials: null pointer returned"};
+    }
+  }
+
+  return credentials;
+}
+
 }  // namespace
 
 StatusRecordOr<ODBCBQClient::ClientConnections>
@@ -213,31 +246,19 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
   }
 
   StatusRecordOr<std::shared_ptr<Credentials>> credentials =
-      CreateCredentials(conn_props, options);
+      CreateConnectionCredentials(conn_props, options);
   if (!credentials.Ok()) {
-    LOG(ERROR) << "CreateBQClient::CreateCredentials:: "
-               << credentials.GetStatusRecord().message;
     return credentials.GetStatusRecord();
   }
-  if (credentials.GetValue() == nullptr) {
-    LOG(ERROR)
-        << "CreateBQClient::CreateCredentials:: credentials pointer is null";
-    return google::cloud::odbc_internal::StatusRecord{
-        google::cloud::odbc_internal::SQLStates::k_HY000(),
-        "Failed to create credentials: null pointer returned"};
-  }
 
-  if (!conn_props.impersonated_email.empty()) {
-    credentials = google::cloud::MakeImpersonateServiceAccountCredentials(
-        credentials.GetValue(), conn_props.impersonated_email, options);
-    if (credentials.GetValue() == nullptr) {
-      LOG(ERROR)
-          << "CreateBQClient::MakeImpersonateServiceAccountCredentials:: "
-             "credentials pointer is null";
-      return google::cloud::odbc_internal::StatusRecord{
-          google::cloud::odbc_internal::SQLStates::k_HY000(),
-          "Failed to create impersonated credentials: null pointer returned"};
-    }
+  // Create separate validation credentials for GetOAuth2Token() so service
+  // account keys are verified via OAuth without mutating process environment
+  // variables, while leaving API-call credentials unchanged.
+  StatusRecordOr<std::shared_ptr<Credentials>> validation_credentials =
+      CreateConnectionCredentials(conn_props,
+                                  MakeTokenValidationOptions(options));
+  if (!validation_credentials.Ok()) {
+    return validation_credentials.GetStatusRecord();
   }
 
   options.set<google::cloud::UnifiedCredentialsOption>(*credentials);
@@ -282,7 +303,8 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
   auto project_connection = MakeProjectConnection(catalog_options);
   auto table_connection = MakeTableConnection(catalog_options);
   std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator> generator =
-      ::google::cloud::oauth2::MakeAccessTokenGenerator(*(*credentials));
+      ::google::cloud::oauth2::MakeAccessTokenGenerator(
+          *(*validation_credentials));
 
   Options read_options = options;
 
