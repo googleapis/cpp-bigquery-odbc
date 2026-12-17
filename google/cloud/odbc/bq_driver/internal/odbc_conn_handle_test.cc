@@ -820,6 +820,28 @@ TEST(ConnectionHandle, ValidateExternalUserSuccessByoidSaml2Token) {
   EXPECT_TRUE(status.ok());
 }
 
+TEST(ConnectionHandle, ValidateExternalUserReusesProvidedHostPolicy) {
+  Authentication auth;
+  auth.conn_props.auth_mechanism = OauthMechanism::kExternalUser;
+  auth.conn_props.byoid_aud_url = "test-aud";
+  auth.conn_props.byoid_creds_src = R"({"file": "test-creds"})";
+  auth.conn_props.byoid_subj_token_type = kSubTokenTypeDefault;
+
+  // Explicit kDisabled blocks External User authentication.
+  StatusRecord disabled_status =
+      ConnectionHandle::ValidateExternalUser(auth, ByoidHostPolicy::kDisabled);
+  EXPECT_FALSE(disabled_status.ok());
+  EXPECT_EQ(disabled_status.sql_state, SQLStates::k_HY000());
+  EXPECT_NE(
+      disabled_status.message.find("disabled by host administrator policy"),
+      std::string::npos);
+
+  // Explicit kAllow is honored without re-evaluating GetByoidHostPolicy().
+  StatusRecord allow_status =
+      ConnectionHandle::ValidateExternalUser(auth, ByoidHostPolicy::kAllow);
+  EXPECT_TRUE(allow_status.ok());
+}
+
 TEST(ConnectionHandle, DsnSetupQueryPropertiesParsedCorrectly) {
   Section dsn_section;
   dsn_section["QUERYPROPERTIES"] = "key1=value1, key2=value2";

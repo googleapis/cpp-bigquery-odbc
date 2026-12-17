@@ -338,10 +338,13 @@ StatusRecordOr<AccessToken> GetOAuth2Token(
     bool redact_error_details) {
   StatusOr<AccessToken> access_token = generator->GetToken();
   if (!access_token && redact_error_details) {
-    // Redact upstream auth error details for External Account / BYOID so
-    // subject-token prefixes, local file snippets, and internal HTTP error
-    // bodies are never surfaced via ODBC diagnostic records (SQLGetDiagRec) or
-    // driver logs.
+    // Redact connect-time upstream auth error details for External Account /
+    // BYOID so subject-token prefixes, local file snippets, and internal HTTP
+    // error bodies are not surfaced via ODBC diagnostic records
+    // (SQLGetDiagRec) or driver logs during connection establishment.
+    // Note: mid-session token refreshes performed internally by
+    // google-cloud-cpp clients via UnifiedCredentialsOption are outside this
+    // path and tracked separately.
     StatusRecord record = StatusRecord::ConvertFrom(access_token.status());
     record.message = "[BigQuery] Failed to obtain OAuth2 access token (" +
                      StatusCodeToString(access_token.status().code()) + ")";

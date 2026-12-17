@@ -13,8 +13,10 @@
 // limitations under the License.
 
 #ifndef _WIN32
+#include <sys/stat.h>
+#include <cerrno>
 #include <iconv.h>
-#endif  // LINUX
+#endif  // !_WIN32
 
 #include "google/cloud/odbc/bq_client_interface/odbc_authentication.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
@@ -779,40 +781,88 @@ LRESULT CALLBACK CheckboxSubclassProc(HWND hwnd, UINT msg, WPARAM w_param,
 
 #else
 
+namespace {
+
+Sections ParseSectionsFromStream(std::istream& is) {
+  Sections sections;
+  std::string line;
+  std::string current_section_name;
+  while (std::getline(is, line)) {
+    Trim(line);
+    if (line.empty() || line.at(0) == ';' || line.at(0) == '#') {
+      // Blank lines and comment lines are ignored.
+    } else if (line.at(0) == '[' && line.back() == ']') {
+      // Section line.
+      line.erase(0, 1);
+      line.pop_back();
+      Trim(line);
+      current_section_name = line;
+    } else {
+      // Property line.
+      size_t pos = line.find_first_of('=');
+      std::string property = line.substr(0, pos);
+      Trim(property);
+      std::string value;
+      if (pos != std::string::npos) {
+        value = line.substr(pos + 1);
+        Trim(value);
+      }
+      if (!current_section_name.empty()) {
+        sections[current_section_name][property] = value;
+      }
+    }
+  }
+  return sections;
+}
+
+ByoidHostPolicy ReadByoidHostPolicyFromIniFile(std::string const& file_path) {
+  struct stat st {};
+  if (stat(file_path.c_str(), &st) != 0) {
+    int const err = errno;
+    if (err == ENOENT || err == ENOTDIR) {
+      return ByoidHostPolicy::kAllow;
+    }
+    LOG(ERROR) << "ReadByoidHostPolicyFromIniFile:: Failed to stat '"
+               << file_path << "' (errno=" << err
+               << "); failing closed to disabled";
+    return ByoidHostPolicy::kDisabled;
+  }
+  if (S_ISDIR(st.st_mode)) {
+    LOG(ERROR) << "ReadByoidHostPolicyFromIniFile:: Path '" << file_path
+               << "' is a directory; failing closed to disabled";
+    return ByoidHostPolicy::kDisabled;
+  }
+
+  errno = 0;
+  std::ifstream is(file_path);
+  if (!is.is_open()) {
+    int const err = errno;
+    if (err == ENOENT || err == ENOTDIR) {
+      return ByoidHostPolicy::kAllow;
+    }
+    LOG(ERROR) << "ReadByoidHostPolicyFromIniFile:: Failed to open '"
+               << file_path << "' (errno=" << err
+               << "); failing closed to disabled";
+    return ByoidHostPolicy::kDisabled;
+  }
+
+  Sections const sections = ParseSectionsFromStream(is);
+  if (is.bad() || (!is.eof() && is.fail())) {
+    LOG(ERROR) << "ReadByoidHostPolicyFromIniFile:: Failed while reading '"
+               << file_path << "'; failing closed to disabled";
+    return ByoidHostPolicy::kDisabled;
+  }
+  return GetByoidHostPolicyFromSections(sections);
+}
+
+}  // namespace
+
 StatusRecordOr<std::shared_ptr<Sections>> ParseConfig(
     std::string const& file_path) {
   std::ifstream is(file_path);
   is.exceptions(std::ios::badbit);  // Minimal error handling
-  Sections sections;
   if (is.is_open()) {
-    std::string line;
-    std::string current_section_name;
-    while (getline(is, line)) {
-      Trim(line);
-      if (line.empty() || line.at(0) == ';' || line.at(0) == '#') {
-        // Blank lines and comment lines are ignored.
-      } else if (line.at(0) == '[' && line.back() == ']') {
-        // Section line.
-        line.erase(0, 1);
-        line.pop_back();
-        Trim(line);
-        current_section_name = line;
-      } else {
-        // Property line.
-        size_t pos = line.find_first_of('=');
-        std::string property = line.substr(0, pos);
-        Trim(property);
-        std::string value;
-        if (pos != std::string::npos) {
-          value = line.substr(pos + 1);
-          Trim(value);
-        }
-        if (!current_section_name.empty()) {
-          sections[current_section_name][property] = value;
-        }
-      }
-    }
-    return std::make_shared<Sections>(sections);
+    return std::make_shared<Sections>(ParseSectionsFromStream(is));
   }
   return std::make_shared<Sections>();
 }
@@ -1220,17 +1270,74 @@ ByoidHostPolicy ResolveByoidHostPolicy(
     if (path.empty()) {
       continue;
     }
-    auto sections_status = ParseConfig(path);
-    if (sections_status.Ok() && *sections_status) {
-      policy =
-          std::max(policy, GetByoidHostPolicyFromSections(**sections_status));
-    }
+    policy = std::max(policy, ReadByoidHostPolicyFromIniFile(path));
   }
   if (env_value && !env_value->empty()) {
     policy = std::max(policy, ParseByoidHostPolicy(*env_value));
   }
   return policy;
 }
+#else
+namespace {
+ByoidHostPolicy ReadByoidHostPolicyFromRegistry(std::string const& registry_key,
+                                                HKEY root_hive) {
+  HKEY raw_key_handle = nullptr;
+  LONG status = RegOpenKeyEx(root_hive, LPCSTR(registry_key.c_str()), 0,
+                             KEY_READ, &raw_key_handle);
+  if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
+    return ByoidHostPolicy::kAllow;
+  }
+  if (status != ERROR_SUCCESS) {
+    LOG(ERROR) << "ReadByoidHostPolicyFromRegistry:: Failed to open registry "
+                  "key '"
+               << registry_key << "' (error=" << status
+               << "); failing closed to disabled";
+    return ByoidHostPolicy::kDisabled;
+  }
+  ScopedRegKey key_handle(raw_key_handle);
+
+  DWORD value_type = 0;
+  DWORD data_len = 0;
+  status = RegQueryValueEx(key_handle.handle, LPCSTR(kByoidPolicyKey.c_str()),
+                           nullptr, &value_type, nullptr, &data_len);
+  if (status == ERROR_FILE_NOT_FOUND) {
+    return ByoidHostPolicy::kAllow;
+  }
+  if (status != ERROR_SUCCESS) {
+    LOG(ERROR) << "ReadByoidHostPolicyFromRegistry:: Failed to query '"
+               << kByoidPolicyKey << "' in '" << registry_key
+               << "' (error=" << status << "); failing closed to disabled";
+    return ByoidHostPolicy::kDisabled;
+  }
+  if (value_type != REG_SZ && value_type != REG_EXPAND_SZ) {
+    LOG(ERROR) << "ReadByoidHostPolicyFromRegistry:: Unexpected registry value "
+                  "type ("
+               << value_type << ") for '" << kByoidPolicyKey
+               << "'; failing closed to disabled";
+    return ByoidHostPolicy::kDisabled;
+  }
+  if (data_len == 0) {
+    return ByoidHostPolicy::kAllow;
+  }
+  std::string buffer(data_len, '\0');
+  status = RegQueryValueEx(key_handle.handle, LPCSTR(kByoidPolicyKey.c_str()),
+                           nullptr, &value_type,
+                           reinterpret_cast<LPBYTE>(buffer.data()), &data_len);
+  if (status != ERROR_SUCCESS ||
+      (value_type != REG_SZ && value_type != REG_EXPAND_SZ)) {
+    LOG(ERROR) << "ReadByoidHostPolicyFromRegistry:: Failed to read '"
+               << kByoidPolicyKey << "' in '" << registry_key
+               << "' (error=" << status << "); failing closed to disabled";
+    return ByoidHostPolicy::kDisabled;
+  }
+  buffer.resize(std::min(static_cast<std::size_t>(data_len), buffer.size()));
+  auto nul_pos = buffer.find('\0');
+  if (nul_pos != std::string::npos) {
+    buffer.resize(nul_pos);
+  }
+  return ParseByoidHostPolicy(buffer);
+}
+}  // namespace
 #endif  // !_WIN32
 
 ByoidHostPolicy GetByoidHostPolicy() {
@@ -1249,16 +1356,8 @@ ByoidHostPolicy GetByoidHostPolicy() {
   }
   return ResolveByoidHostPolicy(config_paths, env_opt);
 #else
-  ByoidHostPolicy policy = ByoidHostPolicy::kAllow;
-  auto driver_section = GetSectionWin(GetOdbcTraceConfigPath() + "\\Driver",
-                                      HKEY_LOCAL_MACHINE, /*log_error=*/false);
-  if (driver_section.Ok() && *driver_section) {
-    for (auto const& [key, val] : **driver_section) {
-      if (absl::EqualsIgnoreCase(key, kByoidPolicyKey)) {
-        policy = std::max(policy, ParseByoidHostPolicy(val));
-      }
-    }
-  }
+  ByoidHostPolicy policy = ReadByoidHostPolicyFromRegistry(
+      GetOdbcTraceConfigPath() + "\\Driver", HKEY_LOCAL_MACHINE);
   if (env_opt && !env_opt->empty()) {
     policy = std::max(policy, ParseByoidHostPolicy(*env_opt));
   }
@@ -1284,6 +1383,33 @@ bool IsExternalAuthMechanismValue(std::string_view value) {
   }
 }
 
+namespace {
+
+bool SectionHasExternalAuth(Section const& section) {
+  auto it = section.find("OAUTHMECHANISM");
+  return it != section.end() && IsExternalAuthMechanismValue(it->second);
+}
+
+bool SectionHasByoidAttr(Section const& section) {
+  return std::any_of(section.begin(), section.end(), [](auto const& entry) {
+    return IsByoidAttributeKey(entry.first) && !entry.second.empty();
+  });
+}
+
+bool SectionHasNonEmptyKey(Section const& section, std::string const& key) {
+  auto it = section.find(key);
+  return it != section.end() && !it->second.empty();
+}
+
+}  // namespace
+
+bool RequiresByoidHostPolicyCheck(Section const& conn_str_upper_params,
+                                  Section const& effective_upper_section) {
+  return SectionHasExternalAuth(effective_upper_section) ||
+         SectionHasExternalAuth(conn_str_upper_params) ||
+         SectionHasByoidAttr(conn_str_upper_params);
+}
+
 StatusRecord ValidateByoidHostPolicy(Section const& conn_str_upper_params,
                                      Section const& effective_upper_section,
                                      std::string const& dsn_name,
@@ -1292,23 +1418,11 @@ StatusRecord ValidateByoidHostPolicy(Section const& conn_str_upper_params,
     return StatusRecord::Ok();
   }
 
-  auto has_external_auth = [](Section const& section) {
-    auto it = section.find("OAUTHMECHANISM");
-    return it != section.end() && IsExternalAuthMechanismValue(it->second);
-  };
-  auto has_byoid_attr = [](Section const& section) {
-    return std::any_of(section.begin(), section.end(), [](auto const& entry) {
-      return IsByoidAttributeKey(entry.first) && !entry.second.empty();
-    });
-  };
-  auto has_non_empty_key = [](Section const& section, std::string const& key) {
-    auto it = section.find(key);
-    return it != section.end() && !it->second.empty();
-  };
-
-  bool const effective_is_external = has_external_auth(effective_upper_section);
-  bool const conn_str_sets_external = has_external_auth(conn_str_upper_params);
-  bool const conn_str_sets_byoid = has_byoid_attr(conn_str_upper_params);
+  bool const effective_is_external =
+      SectionHasExternalAuth(effective_upper_section);
+  bool const conn_str_sets_external =
+      SectionHasExternalAuth(conn_str_upper_params);
+  bool const conn_str_sets_byoid = SectionHasByoidAttr(conn_str_upper_params);
 
   if (policy == ByoidHostPolicy::kDisabled) {
     if (effective_is_external || conn_str_sets_external ||
@@ -1327,7 +1441,7 @@ StatusRecord ValidateByoidHostPolicy(Section const& conn_str_upper_params,
   if (conn_str_sets_external || conn_str_sets_byoid ||
       (effective_is_external &&
        (dsn_name.empty() ||
-        has_non_empty_key(conn_str_upper_params, "KEYFILEPATH")))) {
+        SectionHasNonEmptyKey(conn_str_upper_params, "KEYFILEPATH")))) {
     LOG(ERROR) << "ValidateByoidHostPolicy:: Connection-string External "
                   "account / BYOID attributes are blocked by host "
                   "administrator policy (dsn_only)";

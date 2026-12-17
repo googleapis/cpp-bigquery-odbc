@@ -327,9 +327,11 @@ ConnectionHandle& ConnectionHandle::operator=(
 }
 
 StatusRecord ConnectionHandle::ValidateExternalUser(
-    Authentication const& auth) {
+    Authentication const& auth, std::optional<ByoidHostPolicy> host_policy) {
   if (auth.conn_props.auth_mechanism == OauthMechanism::kExternalUser) {
-    if (GetByoidHostPolicy() == ByoidHostPolicy::kDisabled) {
+    ByoidHostPolicy const policy =
+        host_policy.has_value() ? *host_policy : GetByoidHostPolicy();
+    if (policy == ByoidHostPolicy::kDisabled) {
       LOG(ERROR) << "ConnectionHandle::ValidateExternalUser:: External account "
                     "/ BYOID authentication is disabled by host administrator "
                     "policy";
@@ -351,9 +353,10 @@ StatusRecord ConnectionHandle::ValidateExternalUser(
   return StatusRecord::Ok();
 }
 
-StatusRecord ConnectionHandle::Connect(Authentication& auth) {
+StatusRecord ConnectionHandle::Connect(
+    Authentication& auth, std::optional<ByoidHostPolicy> host_policy) {
   // For external authentication, make sure either BYOID or JSON file is set.
-  auto validation_status = ValidateExternalUser(auth);
+  auto validation_status = ValidateExternalUser(auth, host_policy);
   if (!validation_status.ok()) {
     LOG(ERROR) << "ConnectionHandle::Connect::ValidateExternalUser:: "
                << validation_status.message;

@@ -116,13 +116,16 @@ odbc_internal::StatusRecordOr<std::shared_ptr<Credentials>> CreateCredentials(
 ::google::cloud::Options MakeTokenValidationOptions(
     ::google::cloud::Options options);
 
-/// Creates an OAuth2 access token using @p generator without mutating process
-/// environment variables. Callers expecting server-side validation of service
-/// account keys should construct @p generator from credentials created with
+/// Creates an OAuth2 access token using @p generator during connect-time
+/// credential verification without mutating process environment variables.
+/// Callers expecting server-side validation of service account keys should
+/// construct @p generator from credentials created with
 /// MakeTokenValidationOptions(). When redact_error_details is true (External
-/// Account / BYOID authentication), upstream error details are redacted to
-/// prevent leaking subject-token prefixes, local file snippets, or raw HTTP
-/// error bodies.
+/// Account / BYOID authentication), upstream error details from this token
+/// exchange are redacted to prevent leaking subject-token prefixes, local file
+/// snippets, or raw HTTP error bodies via connect-time diagnostics or logs.
+/// (Mid-session token refreshes performed internally by google-cloud-cpp
+/// clients via UnifiedCredentialsOption are not covered here.)
 odbc_internal::StatusRecordOr<AccessToken> GetOAuth2Token(
     std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator> const&
         generator,

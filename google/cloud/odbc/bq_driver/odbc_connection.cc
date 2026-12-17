@@ -25,6 +25,7 @@
 #include "google/cloud/internal/getenv.h"
 #include "absl/strings/numbers.h"
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <utility>
 #ifdef _WIN32
@@ -37,6 +38,7 @@ namespace google::cloud::odbc_bq_driver {
 using google::cloud::odbc_bigquery_client_interface::OauthMechanism;
 using google::cloud::odbc_bq_driver_internal::Authentication;
 using google::cloud::odbc_bq_driver_internal::BoundedCharLength;
+using google::cloud::odbc_bq_driver_internal::ByoidHostPolicy;
 using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
 using google::cloud::odbc_bq_driver_internal::ConnStrTraceOptionsAllowed;
 using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
@@ -51,6 +53,7 @@ using google::cloud::odbc_bq_driver_internal::LogAndReturnCode;
 using google::cloud::odbc_bq_driver_internal::PopulateOutputConnectionString;
 using google::cloud::odbc_bq_driver_internal::RedactConnectionAttribute;
 using google::cloud::odbc_bq_driver_internal::RemoveTraceOptionKeys;
+using google::cloud::odbc_bq_driver_internal::RequiresByoidHostPolicyCheck;
 using google::cloud::odbc_bq_driver_internal::Section;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using google::cloud::odbc_bq_driver_internal::UpdateMaxThreadsOption;
@@ -407,18 +410,22 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
     }
   }
   ApplyMaxThreadsFromSection(dsn_section);
-  StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
-      conn_str_params, dsn_section, dsn_name, GetByoidHostPolicy());
-  if (!byoid_policy_status.ok()) {
-    LOG(ERROR) << "SQLDriverConnect::ValidateByoidHostPolicy:: "
-               << byoid_policy_status.message;
-    return LogAndReturnCode(*handle_ref, byoid_policy_status);
+  std::optional<ByoidHostPolicy> resolved_byoid_policy;
+  if (RequiresByoidHostPolicyCheck(conn_str_params, dsn_section)) {
+    resolved_byoid_policy = GetByoidHostPolicy();
+    StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
+        conn_str_params, dsn_section, dsn_name, *resolved_byoid_policy);
+    if (!byoid_policy_status.ok()) {
+      LOG(ERROR) << "SQLDriverConnect::ValidateByoidHostPolicy:: "
+                 << byoid_policy_status.message;
+      return LogAndReturnCode(*handle_ref, byoid_policy_status);
+    }
   }
   // Populate the DSN info inside the handle.
   // This wasn't being called before.
   handle_ref->SetUp(dsn_section, dsn_name);
   Authentication auth = CreateAuth(handle_ref->GetDsn());
-  StatusRecord status = handle_ref->Connect(auth);
+  StatusRecord status = handle_ref->Connect(auth, resolved_byoid_policy);
   if (!status.ok()) {
     return LogAndReturnCode(*handle_ref, status);
   }
@@ -502,19 +509,23 @@ SQLRETURN SQLConnectInternal(SQLHDBC conn_handle, SQLCHAR* server_name,
         std::to_string(static_cast<int>(OauthMechanism::kServiceAccount));
     dsn_section["KEYFILEPATH"] = auth_string_str;
   }
-  StatusRecord byoid_policy_status =
-      ValidateByoidHostPolicy({}, dsn_section, dsn_name, GetByoidHostPolicy());
-  if (!byoid_policy_status.ok()) {
-    LOG(ERROR) << "SQLConnect::ValidateByoidHostPolicy:: "
-               << byoid_policy_status.message;
-    return LogAndReturnCode(handle_ref, byoid_policy_status);
+  std::optional<ByoidHostPolicy> resolved_byoid_policy;
+  if (RequiresByoidHostPolicyCheck({}, dsn_section)) {
+    resolved_byoid_policy = GetByoidHostPolicy();
+    StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
+        {}, dsn_section, dsn_name, *resolved_byoid_policy);
+    if (!byoid_policy_status.ok()) {
+      LOG(ERROR) << "SQLConnect::ValidateByoidHostPolicy:: "
+                 << byoid_policy_status.message;
+      return LogAndReturnCode(handle_ref, byoid_policy_status);
+    }
   }
   // Populate the DSN info inside the handle.
   // This wasn't being called before.
   handle_ref.SetUp(dsn_section, dsn_name);
 
   Authentication auth = CreateAuth(handle_ref.GetDsn());
-  StatusRecord status = handle_ref.Connect(auth);
+  StatusRecord status = handle_ref.Connect(auth, resolved_byoid_policy);
   LOG(INFO) << "SQLConnect:: Driver connected with data source "
             << status.message;
   return LogAndReturnCode(handle_ref, status);
@@ -682,12 +693,16 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
       dsn_section[property] = it.second;
     }
   }
-  StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
-      conn_str_params, dsn_section, dsn_name, GetByoidHostPolicy());
-  if (!byoid_policy_status.ok()) {
-    LOG(ERROR) << "SQLBrowseConnect::ValidateByoidHostPolicy:: "
-               << byoid_policy_status.message;
-    return LogAndReturnCode(*handle_ref, byoid_policy_status);
+  std::optional<ByoidHostPolicy> resolved_byoid_policy;
+  if (RequiresByoidHostPolicyCheck(conn_str_params, dsn_section)) {
+    resolved_byoid_policy = GetByoidHostPolicy();
+    StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
+        conn_str_params, dsn_section, dsn_name, *resolved_byoid_policy);
+    if (!byoid_policy_status.ok()) {
+      LOG(ERROR) << "SQLBrowseConnect::ValidateByoidHostPolicy:: "
+                 << byoid_policy_status.message;
+      return LogAndReturnCode(*handle_ref, byoid_policy_status);
+    }
   }
   handle_ref->SetUp(dsn_section, dsn_name);
   auto missing_att_str = GetMissingAttributesStr(handle_ref);
@@ -703,7 +718,7 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
     return SQL_NEED_DATA;
   }
   Authentication auth = CreateAuth(handle_ref->GetDsn());
-  StatusRecord status = handle_ref->Connect(auth);
+  StatusRecord status = handle_ref->Connect(auth, resolved_byoid_policy);
 
   if (status.ok() && (out_conn_str != nullptr || out_conn_str_len != nullptr)) {
     // Populate the output parameters as per the spec.

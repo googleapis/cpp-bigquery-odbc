@@ -562,6 +562,13 @@ bool IsByoidAttributeKey(std::string_view upper_key);
 // OauthMechanism::kExternalUser (4), matching CreateAuth's stoi semantics.
 bool IsExternalAuthMechanismValue(std::string_view value);
 
+// Returns true if the connection string or merged effective section uses
+// External Account / BYOID authentication (OAuthMechanism=4) or passes any
+// non-empty BYOID_* attribute in the connection string, indicating that host
+// BYOID policy evaluation is required.
+bool RequiresByoidHostPolicyCheck(Section const& conn_str_upper_params,
+                                  Section const& effective_upper_section);
+
 // Enforces the host BYOID policy against connection-string attributes and the
 // merged effective DSN/connection section. Fails with SQLSTATE HY000 if
 // disallowed.

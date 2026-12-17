@@ -1134,6 +1134,59 @@ TEST(SQLDriverConnectInternal, HostPolicyDisabledBlocksAllByoidIncludingDsn) {
               std::string::npos);
   }
 }
+
+TEST(SQLDriverConnectInternal,
+     DirectoryDriverIniFailsClosedForByoidWithoutAffectingNonByoid) {
+  auto temp_dir =
+      std::filesystem::temp_directory_path() / "odbc_byoid_dir_ini_test";
+  std::filesystem::create_directories(temp_dir);
+  ScopedOdbcIniGuard dir_guard(temp_dir, (temp_dir / "odbc.ini").string());
+  // Point GOOGLEBIGQUERYODBCINI at a directory rather than a regular file.
+  ScopedEnvVarGuard driver_ini_guard("GOOGLEBIGQUERYODBCINI",
+                                     temp_dir.string());
+
+  // 1. BYOID connection fails closed to disabled without throwing badbit.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=4;"
+        "BYOID_AudienceUrl=//iam.googleapis.com/test;"
+        "BYOID_CredentialSource={{\"file\":\"/tmp/tok\"}};";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "disabled by host administrator policy"),
+              std::string::npos);
+  }
+
+  // 2. Non-BYOID connection skips BYOID host policy lookup and proceeds
+  //    normally to credential loading (failing on the nonexistent key file).
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=0;"
+        "KeyFilePath=/nonexistent/service_account_key.json;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "Could not open Service Account key file"),
+              std::string::npos);
+  }
+}
 #endif  // !_WIN32
 
 namespace {

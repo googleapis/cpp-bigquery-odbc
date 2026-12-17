@@ -26,6 +26,10 @@
 #include <random>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -2376,7 +2380,66 @@ TEST(ByoidHostPolicy, ResolveTakesMostRestrictiveAcrossConfigsAndEnv) {
   EXPECT_EQ(ResolveByoidHostPolicy({user_ini.string()}, std::nullopt),
             ByoidHostPolicy::kAllow);
 }
+
+TEST(ByoidHostPolicy, ResolveFailsClosedOnDirectoryAndUnreadableConfig) {
+  auto temp_dir =
+      fs::temp_directory_path() / "odbc_byoid_policy_error_handling_test";
+  fs::create_directories(temp_dir);
+  ScopedTempDirGuard dir_guard{temp_dir};
+
+  // Missing config file (ENOENT) defaults to kAllow without throwing.
+  auto missing_ini = temp_dir / "does_not_exist.ini";
+  EXPECT_EQ(ResolveByoidHostPolicy({missing_ini.string()}, std::nullopt),
+            ByoidHostPolicy::kAllow);
+
+  // Directory path fails closed to kDisabled without throwing badbit.
+  EXPECT_EQ(ResolveByoidHostPolicy({temp_dir.string()}, std::nullopt),
+            ByoidHostPolicy::kDisabled);
+
+  // Unreadable existing config file (EACCES) fails closed to kDisabled rather
+  // than silently failing open to kAllow (skip when running as root, which
+  // bypasses DAC read permission checks).
+  if (geteuid() != 0) {
+    auto locked_ini = temp_dir / "locked_googlebigqueryodbc.ini";
+    {
+      std::ofstream out(locked_ini);
+      out << "[Driver]\nBYOIDPolicy=disabled\n";
+    }
+    struct ScopedChmodRestore {
+      std::string path;
+      ~ScopedChmodRestore() { chmod(path.c_str(), 0644); }
+    } chmod_guard{locked_ini.string()};
+    ASSERT_EQ(chmod(locked_ini.c_str(), 0000), 0);
+    EXPECT_EQ(ResolveByoidHostPolicy({locked_ini.string()}, std::nullopt),
+              ByoidHostPolicy::kDisabled);
+  }
+}
 #endif  // !_WIN32
+
+TEST(ByoidHostPolicy, RequiresCheckOnlyWhenByoidOrExternalAuthPresent) {
+  Section empty_section;
+  Section non_byoid = {{"OAUTHMECHANISM", "3"}, {"CATALOG", "my-proj"}};
+  EXPECT_FALSE(RequiresByoidHostPolicyCheck(empty_section, non_byoid));
+  EXPECT_FALSE(RequiresByoidHostPolicyCheck(non_byoid, non_byoid));
+
+  // Empty BYOID_* attribute values do not trigger BYOID policy checks.
+  Section empty_byoid_val = {{"OAUTHMECHANISM", "3"}, {"BYOID_TOKENURL", ""}};
+  EXPECT_FALSE(RequiresByoidHostPolicyCheck(empty_byoid_val, non_byoid));
+
+  // Effective OAuthMechanism=4 (e.g. from DSN) requires policy check.
+  Section dsn_external = {{"OAUTHMECHANISM", "4"}, {"CATALOG", "my-proj"}};
+  EXPECT_TRUE(RequiresByoidHostPolicyCheck(empty_section, dsn_external));
+
+  // Connection-string OAuthMechanism=4 requires policy check.
+  EXPECT_TRUE(RequiresByoidHostPolicyCheck(dsn_external, non_byoid));
+
+  // Any non-empty BYOID_* connection-string attribute requires policy check.
+  Section conn_byoid_attr = {
+      {"OAUTHMECHANISM", "3"},
+      {"BYOID_TOKENURL", "https://sts.googleapis.com/v1/token"},
+  };
+  EXPECT_TRUE(RequiresByoidHostPolicyCheck(conn_byoid_attr, non_byoid));
+}
 
 TEST(ByoidHostPolicy, IsExternalAuthMechanismMatchesStoiSemantics) {
   EXPECT_TRUE(IsExternalAuthMechanismValue("4"));
