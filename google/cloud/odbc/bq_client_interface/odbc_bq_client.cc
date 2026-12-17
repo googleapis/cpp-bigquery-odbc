@@ -22,14 +22,24 @@
 #include "google/cloud/odbc/bq_client_interface/utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/odbc/internal/version.h"
+#include "google/cloud/backoff_policy.h"
 #include "google/cloud/common_options.h"
 #include "google/cloud/completion_queue.h"
 #include "google/cloud/credentials.h"
 #include "google/cloud/grpc_options.h"
+#include "google/cloud/internal/getenv.h"
+#include "google/cloud/internal/unified_rest_credentials.h"
+#include "google/cloud/status.h"
 #include "google/cloud/universe_domain_options.h"
 #include "absl/log/log.h"
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include <grpcpp/security/tls_credentials_options.h>
 #include <algorithm>
+#include <chrono>
+#include <memory>
+#include <string>
 
 namespace google::cloud::odbc_bigquery_client_interface {
 
@@ -57,6 +67,8 @@ using ::google::cloud::bigquery_v2_minimal_internal::QueryRequest;
 using ::google::cloud::bigquery_v2_minimal_internal::Table;
 using ::google::cloud::bigquery_v2_minimal_internal::TableClient;
 using ::google::cloud::odbc_bigquery_client_interface::CreateCredentials;
+using google::cloud::odbc_internal::SQLStates;
+using google::cloud::odbc_internal::StatusRecord;
 using google::cloud::odbc_internal::StatusRecordOr;
 using ::google::cloud::serviceusage_v1::MakeServiceUsageConnection;
 using ::google::cloud::serviceusage_v1::ServiceUsageClient;
@@ -186,6 +198,81 @@ StatusRecordOr<std::shared_ptr<Credentials>> CreateConnectionCredentials(
   return credentials;
 }
 
+constexpr char const* kDefaultUniverseDomain = "googleapis.com";
+constexpr char const* kUniverseDomainEnvVar = "GOOGLE_CLOUD_UNIVERSE_DOMAIN";
+
+class BoundedUniverseDomainRetryPolicy final
+    : public ::google::cloud::internal::UniverseDomainRetryPolicy {
+ public:
+  explicit BoundedUniverseDomainRetryPolicy(int remaining = 3)
+      : remaining_(remaining) {}
+  bool OnFailure(Status const& status) override {
+    return !IsPermanentFailure(status) && --remaining_ > 0;
+  }
+  [[nodiscard]] bool IsExhausted() const override { return remaining_ <= 0; }
+  [[nodiscard]] bool IsPermanentFailure(Status const& status) const override {
+    return status.code() != StatusCode::kOk &&
+           status.code() != StatusCode::kUnavailable;
+  }
+  [[nodiscard]] std::unique_ptr<UniverseDomainRetryPolicy> clone()
+      const override {
+    return std::make_unique<BoundedUniverseDomainRetryPolicy>(remaining_);
+  }
+
+ private:
+  int remaining_;
+};
+
+StatusRecordOr<std::string> ResolveUniverseDomain(ConnProps const& conn_props) {
+  std::string effective;
+  if (!conn_props.gcd.universe_domain.empty()) {
+    effective = absl::AsciiStrToLower(conn_props.gcd.universe_domain);
+  } else if (conn_props.gcd.enable_gcd && conn_props.psc.empty()) {
+    return StatusRecord{SQLStates::k_HY024(),
+                        "Invalid UniverseDomain: value cannot be empty when "
+                        "EnableGCD is enabled"};
+  } else {
+    effective = kDefaultUniverseDomain;
+  }
+
+  auto env_ud = ::google::cloud::internal::GetEnv(kUniverseDomainEnvVar);
+  if (env_ud.has_value() && !env_ud->empty() &&
+      !absl::EqualsIgnoreCase(*env_ud, effective)) {
+    return StatusRecord{
+        SQLStates::k_HY024(),
+        absl::StrCat("Environment variable ", kUniverseDomainEnvVar, " (",
+                     *env_ud, ") conflicts with configured UniverseDomain (",
+                     effective, ")")};
+  }
+  return effective;
+}
+
+StatusRecord ValidateAdcUniverseDomain(Credentials const& credentials,
+                                       Options const& options) {
+  Options mds_options = options;
+  if (!mds_options
+           .has<::google::cloud::internal::UniverseDomainRetryPolicyOption>()) {
+    mds_options.set<::google::cloud::internal::UniverseDomainRetryPolicyOption>(
+        std::make_shared<BoundedUniverseDomainRetryPolicy>());
+  }
+  if (!mds_options.has<
+          ::google::cloud::internal::UniverseDomainBackoffPolicyOption>()) {
+    mds_options
+        .set<::google::cloud::internal::UniverseDomainBackoffPolicyOption>(
+            std::shared_ptr<BackoffPolicy>(
+                ExponentialBackoffPolicy(std::chrono::milliseconds(100),
+                                         std::chrono::milliseconds(500), 2.0)
+                    .clone()));
+  }
+  auto ud =
+      ::google::cloud::rest_internal::MapCredentials(credentials, mds_options)
+          ->universe_domain(mds_options);
+  if (!ud) {
+    return StatusRecord::ConvertFrom(ud.status());
+  }
+  return StatusRecord::Ok();
+}
+
 }  // namespace
 
 StatusRecordOr<ODBCBQClient::ClientConnections>
@@ -239,16 +326,30 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
       "Google-Bigquery-ODBC/" + std::string(DRIVER_VERSION) + partner_token;
   options.set<google::cloud::UserAgentProductsOption>({user_agent});
 
-  if (conn_props.gcd.enable_gcd &&
-      conn_props.gcd.universe_domain != "googleapis.com") {
-    options.set<google::cloud::internal::UniverseDomainOption>(
-        conn_props.gcd.universe_domain);
+  auto effective_universe_domain = ResolveUniverseDomain(conn_props);
+  if (!effective_universe_domain) {
+    LOG(ERROR) << "CreateClientConnections::ResolveUniverseDomain:: "
+               << effective_universe_domain.GetStatusRecord().message;
+    return effective_universe_domain.GetStatusRecord();
   }
+  options.set<google::cloud::internal::UniverseDomainOption>(
+      *effective_universe_domain);
 
   StatusRecordOr<std::shared_ptr<Credentials>> credentials =
       CreateConnectionCredentials(conn_props, options);
   if (!credentials.Ok()) {
     return credentials.GetStatusRecord();
+  }
+
+  if (conn_props.auth_mechanism == OauthMechanism::kApplicationDefault &&
+      *effective_universe_domain != kDefaultUniverseDomain) {
+    StatusRecord adc_status =
+        ValidateAdcUniverseDomain(*(*credentials), options);
+    if (!adc_status.ok()) {
+      LOG(ERROR) << "CreateClientConnections::ValidateAdcUniverseDomain:: "
+                 << adc_status.message;
+      return adc_status;
+    }
   }
 
   // Create separate validation credentials for GetOAuth2Token() so service
