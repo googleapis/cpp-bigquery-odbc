@@ -2514,20 +2514,95 @@ TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
                 .sql_state,
             SQLStates::k_HY000());
 
+  // dsn_only rejects connection-string UniverseDomain override (both non-empty
+  // and present-empty) when effective DSN uses OAuthMechanism=4, since inline
+  // BYOID derives token_url and universe_domain from UniverseDomain.
+  Section override_universe_domain = {
+      {"DSN", "MyByoidDsn"},
+      {"UNIVERSEDOMAIN", "attacker.example"},
+  };
+  auto dsn_only_universe_override =
+      ValidateByoidHostPolicy(override_universe_domain, effective_dsn_byoid,
+                              "MyByoidDsn", ByoidHostPolicy::kDsnOnly);
+  EXPECT_EQ(dsn_only_universe_override.sql_state, SQLStates::k_HY000());
+  EXPECT_NE(dsn_only_universe_override.message.find("UniverseDomain"),
+            std::string::npos);
+
+  Section override_empty_universe_domain = {
+      {"DSN", "MyByoidDsn"},
+      {"UNIVERSEDOMAIN", ""},
+  };
+  EXPECT_EQ(ValidateByoidHostPolicy(override_empty_universe_domain,
+                                    effective_dsn_byoid, "MyByoidDsn",
+                                    ByoidHostPolicy::kDsnOnly)
+                .sql_state,
+            SQLStates::k_HY000());
+
+  // dsn_only also rejects UniverseDomain override for file-based
+  // OAuthMechanism=4 DSNs.
+  Section effective_dsn_keyfile_byoid = {
+      {"DSN", "MyKeyFileByoidDsn"},
+      {"CATALOG", "my-proj"},
+      {"OAUTHMECHANISM", "4"},
+      {"KEYFILEPATH", "/etc/external_account.json"},
+  };
+  EXPECT_EQ(ValidateByoidHostPolicy(
+                override_universe_domain, effective_dsn_keyfile_byoid,
+                "MyKeyFileByoidDsn", ByoidHostPolicy::kDsnOnly)
+                .sql_state,
+            SQLStates::k_HY000());
+
+  // dsn_only allows TPC BYOID DSN where UniverseDomain is configured in the
+  // DSN itself (not passed in the connection string).
+  Section effective_tpc_dsn_byoid = effective_dsn_byoid;
+  effective_tpc_dsn_byoid["UNIVERSEDOMAIN"] = "tpc.example.com";
+  EXPECT_TRUE(ValidateByoidHostPolicy(dsn_only_conn, effective_tpc_dsn_byoid,
+                                      "MyByoidDsn", ByoidHostPolicy::kDsnOnly)
+                  .ok());
+
+  // allow still permits connection-string UniverseDomain with BYOID.
+  EXPECT_TRUE(ValidateByoidHostPolicy(override_universe_domain,
+                                      effective_dsn_byoid, "MyByoidDsn",
+                                      ByoidHostPolicy::kAllow)
+                  .ok());
+  Section conn_byoid_with_universe = conn_byoid;
+  conn_byoid_with_universe["UNIVERSEDOMAIN"] = "tpc.example.com";
+  EXPECT_TRUE(ValidateByoidHostPolicy(conn_byoid_with_universe,
+                                      conn_byoid_with_universe, "",
+                                      ByoidHostPolicy::kAllow)
+                  .ok());
+
   // disabled rejects even pure DSN-configured OAuthMechanism=4.
   EXPECT_EQ(ValidateByoidHostPolicy(dsn_only_conn, effective_dsn_byoid,
                                     "MyByoidDsn", ByoidHostPolicy::kDisabled)
                 .sql_state,
             SQLStates::k_HY000());
 
-  // Non-BYOID auth (OAuthMechanism=3) remains allowed under both policies.
-  Section adc_conn = {{"OAUTHMECHANISM", "3"}, {"CATALOG", "my-proj"}};
+  // Non-BYOID auth (OAuthMechanism=0 / 3) with UniverseDomain in connection
+  // string remains allowed under both policies.
+  Section adc_conn = {
+      {"OAUTHMECHANISM", "3"},
+      {"CATALOG", "my-proj"},
+      {"UNIVERSEDOMAIN", "tpc.example.com"},
+  };
   EXPECT_TRUE(
       ValidateByoidHostPolicy(adc_conn, adc_conn, "", ByoidHostPolicy::kDsnOnly)
           .ok());
   EXPECT_TRUE(ValidateByoidHostPolicy(adc_conn, adc_conn, "",
                                       ByoidHostPolicy::kDisabled)
                   .ok());
+
+  Section sa_conn = {
+      {"OAUTHMECHANISM", "0"},
+      {"KEYFILEPATH", "/etc/sa.json"},
+      {"UNIVERSEDOMAIN", "tpc.example.com"},
+  };
+  EXPECT_TRUE(
+      ValidateByoidHostPolicy(sa_conn, sa_conn, "", ByoidHostPolicy::kDsnOnly)
+          .ok());
+  EXPECT_TRUE(
+      ValidateByoidHostPolicy(sa_conn, sa_conn, "", ByoidHostPolicy::kDisabled)
+          .ok());
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal

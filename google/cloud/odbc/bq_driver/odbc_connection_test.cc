@@ -987,6 +987,13 @@ TEST(SQLDriverConnectInternal, HostPolicyDsnOnlyBlocksInlineByoidAndOverrides) {
         << "Catalog=dsn-catalog\n"
         << "OAuthMechanism=4\n"
         << "BYOID_AudienceUrl=//iam.googleapis.com/test\n"
+        << "BYOID_CredentialSource=not-valid-json\n"
+        << "\n"
+        << "[TpcByoidDsn]\n"
+        << "Catalog=dsn-catalog\n"
+        << "OAuthMechanism=4\n"
+        << "UniverseDomain=tpc.example.com\n"
+        << "BYOID_AudienceUrl=//iam.googleapis.com/test\n"
         << "BYOID_CredentialSource=not-valid-json\n";
   }
   {
@@ -1041,7 +1048,31 @@ TEST(SQLDriverConnectInternal, HostPolicyDsnOnlyBlocksInlineByoidAndOverrides) {
               std::string::npos);
   }
 
-  // 3. Pure DSN-based BYOID passes the host policy check and proceeds to
+  // 3. Overriding UniverseDomain on a BYOID DSN via connection string is
+  //    blocked under dsn_only because inline BYOID derives token_url and
+  //    universe_domain from UniverseDomain.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str = "DSN=ByoidDsn;UniverseDomain=attacker.example;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "restricted to DSN configuration"),
+              std::string::npos);
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "UniverseDomain"),
+              std::string::npos);
+  }
+
+  // 4. Pure DSN-based BYOID passes the host policy check and proceeds to
   //    BYOID JSON validation (proving it was not blocked by host policy).
   {
     ConnectionHandle conn_handle = CreateConnectionHandle(false);
@@ -1060,6 +1091,85 @@ TEST(SQLDriverConnectInternal, HostPolicyDsnOnlyBlocksInlineByoidAndOverrides) {
                   "BYOID_CREDENTIALSOURCE is not a valid JSON"),
               std::string::npos);
   }
+
+  // 5. TPC BYOID DSN with UniverseDomain configured in odbc.ini (not in the
+  //    connection string) passes host policy and derives the TPC STS token URL.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str = "DSN=TpcByoidDsn;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "BYOID_CREDENTIALSOURCE is not a valid JSON"),
+              std::string::npos);
+    EXPECT_EQ(conn_handle.GetDsn().byoid_token_url,
+              "https://sts.tpc.example.com/v1/token");
+  }
+
+  // 6. Non-BYOID connection with UniverseDomain in the connection string is
+  //    unaffected by BYOIDPolicy=dsn_only.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=0;"
+        "KeyFilePath=/nonexistent/service_account_key.json;"
+        "UniverseDomain=tpc.example.com;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "Could not open Service Account key file"),
+              std::string::npos);
+  }
+}
+
+TEST(SQLDriverConnectInternal, HostPolicyAllowPermitsUniverseDomainWithByoid) {
+  auto temp_dir =
+      std::filesystem::temp_directory_path() / "odbc_byoid_allow_universe_test";
+  std::filesystem::create_directories(temp_dir);
+  auto driver_ini = temp_dir / "googlebigqueryodbc.ini";
+  {
+    std::ofstream out(driver_ini);
+    out << "[Driver]\n"
+        << "BYOIDPolicy=allow\n";
+  }
+  ScopedOdbcIniGuard odbc_guard(temp_dir, (temp_dir / "odbc.ini").string());
+  ScopedEnvVarGuard driver_ini_guard("GOOGLEBIGQUERYODBCINI",
+                                     driver_ini.string());
+
+  ConnectionHandle conn_handle = CreateConnectionHandle(false);
+  std::string conn_str =
+      "DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=4;"
+      "UniverseDomain=tpc.example.com;"
+      "BYOID_AudienceUrl=//iam.googleapis.com/test;"
+      "BYOID_CredentialSource=not-valid-json;";
+  SQLCHAR out_conn_str[256] = {0};
+  SQLSMALLINT out_conn_str_len = 0;
+  auto status = SQLDriverConnectInternal(
+      &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS, out_conn_str,
+      sizeof(out_conn_str), &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+  EXPECT_EQ(status, SQL_ERROR);
+  ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+            SQLStates::k_HY000());
+  EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                "BYOID_CREDENTIALSOURCE is not a valid JSON"),
+            std::string::npos);
+  EXPECT_EQ(conn_handle.GetDsn().byoid_token_url,
+            "https://sts.tpc.example.com/v1/token");
 }
 
 TEST(SQLDriverConnectInternal, HostPolicyDisabledBlocksAllByoidIncludingDsn) {

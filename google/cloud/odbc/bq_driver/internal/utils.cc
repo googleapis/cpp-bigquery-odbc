@@ -1444,17 +1444,23 @@ StatusRecord ValidateByoidHostPolicy(Section const& conn_str_upper_params,
   }
 
   // ByoidHostPolicy::kDsnOnly
+  // Block UNIVERSEDOMAIN overrides when effective auth is external/BYOID
+  // because inline BYOID derives token_url and JSON universe_domain from
+  // UniverseDomain.
   if (conn_str_sets_external || conn_str_sets_byoid ||
       (effective_is_external &&
        (dsn_name.empty() ||
-        SectionHasNonEmptyKey(conn_str_upper_params, "KEYFILEPATH")))) {
+        SectionHasNonEmptyKey(conn_str_upper_params, "KEYFILEPATH") ||
+        conn_str_upper_params.find("UNIVERSEDOMAIN") !=
+            conn_str_upper_params.end()))) {
     LOG(ERROR) << "ValidateByoidHostPolicy:: Connection-string External "
                   "account / BYOID attributes are blocked by host "
                   "administrator policy (dsn_only)";
     return StatusRecord{
         SQLStates::k_HY000(),
-        "External account / BYOID authentication (OAuthMechanism=4 / BYOID_*) "
-        "is restricted to DSN configuration by host administrator policy"};
+        "External account / BYOID authentication (OAuthMechanism=4 / BYOID_* "
+        "/ KeyFilePath / UniverseDomain) is restricted to DSN configuration "
+        "by host administrator policy"};
   }
   return StatusRecord::Ok();
 }
