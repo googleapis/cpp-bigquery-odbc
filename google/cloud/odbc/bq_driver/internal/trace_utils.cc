@@ -22,6 +22,7 @@
 #include <system_error>
 #include <vector>
 #ifdef _WIN32
+#include <aclapi.h>
 #include <fcntl.h>
 #include <io.h>
 #include <sddl.h>
@@ -75,8 +76,7 @@ bool IsTraceOptionKey(absl::string_view key) {
   return absl::EqualsIgnoreCase(key, kLogLevel) ||
          absl::EqualsIgnoreCase(key, kLogPath) ||
          absl::EqualsIgnoreCase(key, kLogFileSize) ||
-         absl::EqualsIgnoreCase(key, kLogFileCount) ||
-         absl::EqualsIgnoreCase(key, kMaxThreadsParam);
+         absl::EqualsIgnoreCase(key, kLogFileCount);
 }
 
 #ifdef _WIN32
@@ -99,32 +99,60 @@ struct HandleCloser {
 using UniqueLocalMem = std::unique_ptr<void, LocalFreeDeleter>;
 using UniqueHandle = std::unique_ptr<void, HandleCloser>;
 
-UniqueLocalMem BuildOwnerOnlySecurityDescriptor() {
+struct TokenSids {
+  std::vector<BYTE> user_buf;
+  std::vector<BYTE> owner_buf;
+
+  PSID user_sid() const {
+    if (user_buf.empty()) return nullptr;
+    return reinterpret_cast<TOKEN_USER const*>(user_buf.data())->User.Sid;
+  }
+
+  PSID owner_sid() const {
+    if (owner_buf.empty()) return nullptr;
+    return reinterpret_cast<TOKEN_OWNER const*>(owner_buf.data())->Owner;
+  }
+};
+
+bool GetCurrentTokenSids(TokenSids& out_sids) {
   HANDLE raw_token = nullptr;
   if (!::OpenThreadToken(::GetCurrentThread(), TOKEN_QUERY, TRUE, &raw_token)) {
     if (::GetLastError() != ERROR_NO_TOKEN ||
         !::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &raw_token)) {
-      return nullptr;
+      return false;
     }
   }
   UniqueHandle token(raw_token);
 
-  DWORD token_info_size = 0;
-  ::GetTokenInformation(token.get(), TokenUser, nullptr, 0, &token_info_size);
-  if (token_info_size == 0) {
+  auto query_info = [&](TOKEN_INFORMATION_CLASS info_class,
+                        std::vector<BYTE>& buf) {
+    DWORD size = 0;
+    ::GetTokenInformation(token.get(), info_class, nullptr, 0, &size);
+    if (size == 0) {
+      return false;
+    }
+    buf.resize(size);
+    return ::GetTokenInformation(token.get(), info_class, buf.data(), size,
+                                 &size) != 0;
+  };
+
+  if (!query_info(TokenUser, out_sids.user_buf) ||
+      out_sids.user_sid() == nullptr || !::IsValidSid(out_sids.user_sid())) {
+    return false;
+  }
+  if (!query_info(TokenOwner, out_sids.owner_buf) ||
+      out_sids.owner_sid() == nullptr || !::IsValidSid(out_sids.owner_sid())) {
+    return false;
+  }
+  return true;
+}
+
+UniqueLocalMem BuildOwnerOnlySecurityDescriptor(PSID user_sid) {
+  if (user_sid == nullptr) {
     return nullptr;
   }
-
-  std::vector<BYTE> token_info_buf(token_info_size);
-  if (!::GetTokenInformation(token.get(), TokenUser, token_info_buf.data(),
-                             token_info_size, &token_info_size)) {
-    return nullptr;
-  }
-
-  auto const* token_user =
-      reinterpret_cast<TOKEN_USER const*>(token_info_buf.data());
   LPSTR raw_sid_str = nullptr;
-  if (!::ConvertSidToStringSidA(token_user->User.Sid, &raw_sid_str) ||
+  if (!::ConvertSidToStringSidA(user_sid, &raw_sid_str) ||
       raw_sid_str == nullptr) {
     return nullptr;
   }
@@ -142,6 +170,24 @@ UniqueLocalMem BuildOwnerOnlySecurityDescriptor() {
     return nullptr;
   }
   return UniqueLocalMem(sd);
+}
+
+bool FileOwnedByCurrentToken(HANDLE file_handle, TokenSids const& sids) {
+  PSID file_owner_sid = nullptr;
+  PSECURITY_DESCRIPTOR raw_file_sd = nullptr;
+  if (::GetSecurityInfo(file_handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+                        &file_owner_sid, nullptr, nullptr, nullptr,
+                        &raw_file_sd) != ERROR_SUCCESS) {
+    return false;
+  }
+  UniqueLocalMem file_sd(raw_file_sd);
+  if (file_owner_sid == nullptr || !::IsValidSid(file_owner_sid)) {
+    return false;
+  }
+  // Match either TokenUser or TokenOwner (elevated Administrators create files
+  // owned by BUILTIN\Administrators via TokenOwner rather than TokenUser).
+  return ::EqualSid(file_owner_sid, sids.user_sid()) != 0 ||
+         ::EqualSid(file_owner_sid, sids.owner_sid()) != 0;
 }
 #endif  // _WIN32
 
@@ -193,7 +239,11 @@ FILE* OpenLogFileForAppend(std::string const& path,
   }
 
 #ifdef _WIN32
-  auto sd = BuildOwnerOnlySecurityDescriptor();
+  TokenSids token_sids;
+  if (!GetCurrentTokenSids(token_sids)) {
+    return nullptr;
+  }
+  auto sd = BuildOwnerOnlySecurityDescriptor(token_sids.user_sid());
   if (!sd) {
     return nullptr;
   }
@@ -204,7 +254,8 @@ FILE* OpenLogFileForAppend(std::string const& path,
   sa.bInheritHandle = FALSE;
 
   HANDLE raw_handle = ::CreateFileA(
-      path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+      path.c_str(),
+      FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
       FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (raw_handle == INVALID_HANDLE_VALUE) {
@@ -220,7 +271,8 @@ FILE* OpenLogFileForAppend(std::string const& path,
   if (!::GetFileInformationByHandle(handle.get(), &info) ||
       (info.dwFileAttributes &
        (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
-      info.nNumberOfLinks > 1) {
+      info.nNumberOfLinks > 1 ||
+      !FileOwnedByCurrentToken(handle.get(), token_sids)) {
     return nullptr;
   }
 
@@ -252,7 +304,8 @@ FILE* OpenLogFileForAppend(std::string const& path,
   }
 
   struct stat st {};
-  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink > 1) {
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink > 1 ||
+      st.st_uid != ::geteuid()) {
     ::close(fd);
     return nullptr;
   }
@@ -429,7 +482,7 @@ void UpdateTraceOption(std::optional<int> log_level,
         trace_options->max_file_count = *log_file_count;
       }
       if (max_threads && *max_threads > 0) {
-        trace_options->max_threads = *max_threads;
+        trace_options->max_threads = ClampMaxThreads(*max_threads);
       }
     }
     trace_options->init_state.store(TraceOptions::InitState::kNeedsInit,
@@ -437,6 +490,15 @@ void UpdateTraceOption(std::optional<int> log_level,
   }
 
   TraceOptions::InitializeLogging(true);
+}
+
+void UpdateMaxThreadsOption(std::uint32_t max_threads) {
+  if (max_threads == 0 || !GetTraceOptsFile().Ok()) {
+    return;
+  }
+  auto const& trace_options = GetTraceOptsFile().GetValue();
+  std::lock_guard<std::mutex> lock(trace_options->m);
+  trace_options->max_threads = ClampMaxThreads(max_threads);
 }
 
 std::string GetLogFileWithIndex(std::string const& log_path) {
@@ -591,7 +653,7 @@ TraceOptions::CreateTraceOptionsFile(
     } else if (s.first == kMaxThreadsParam) {
       std::uint32_t parsed = 0;
       if (absl::SimpleAtoi(s.second, &parsed) && parsed > 0) {
-        max_threads = parsed;
+        max_threads = ClampMaxThreads(parsed);
       }
     } else if (s.first == kAllowConnectionStringTraceOptions) {
       allow_conn_str_trace_options = (s.second == "1");

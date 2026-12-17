@@ -27,6 +27,7 @@
 #include <vector>
 #ifndef _WIN32
 #include <sys/stat.h>
+#include <unistd.h>
 #endif  // !_WIN32
 
 namespace google::cloud::odbc_bq_driver_internal {
@@ -323,14 +324,61 @@ TEST(TraceLoggingFile, RemoveTraceOptionKeysCaseInsensitiveExactMatch) {
   };
 
   auto removed = RemoveTraceOptionKeys(section);
-  EXPECT_THAT(removed, ::testing::UnorderedElementsAre(
-                           "LogLevel", "logpath", "LOGFILESIZE", "LogFileCount",
-                           "maxThreads"));
-  EXPECT_EQ(section.size(), 4U);
+  EXPECT_THAT(removed,
+              ::testing::UnorderedElementsAre("LogLevel", "logpath",
+                                              "LOGFILESIZE", "LogFileCount"));
+  EXPECT_EQ(section.size(), 5U);
+  EXPECT_EQ(section["maxThreads"], "64");
   EXPECT_EQ(section["DSN"], "MyDsn");
   EXPECT_EQ(section["Catalog"], "my-project");
   EXPECT_EQ(section["LogLevel2"], "keep");
   EXPECT_EQ(section["MyLogPath"], "keep");
+}
+
+TEST(TraceLoggingFile, ClampAndUpdateMaxThreads) {
+  TraceOptionsResetGuard guard;
+
+  EXPECT_EQ(ClampMaxThreads(0), kDefaultMaxThreads);
+  EXPECT_EQ(ClampMaxThreads(1), 1U);
+  EXPECT_EQ(ClampMaxThreads(16), 16U);
+  EXPECT_EQ(ClampMaxThreads(kMaxThreadsUpperBound), kMaxThreadsUpperBound);
+  EXPECT_EQ(ClampMaxThreads(kMaxThreadsUpperBound + 1), kMaxThreadsUpperBound);
+  EXPECT_EQ(ClampMaxThreads(std::numeric_limits<std::uint32_t>::max()),
+            kMaxThreadsUpperBound);
+
+  auto sections = std::make_shared<Sections>(Sections{
+      {"Driver",
+       {{kLogLevel, "3"}, {kLogPath, "/tmp"}, {kMaxThreadsParam, "999999"}}}});
+  auto opts_or = TraceOptions::CreateTraceOptionsFile(sections);
+  ASSERT_STATUS_RECORD_OK(opts_or);
+  {
+    std::lock_guard<std::mutex> lock((*opts_or)->m);
+    EXPECT_EQ((*opts_or)->max_threads, kMaxThreadsUpperBound);
+  }
+
+  TraceOptions::ResetForTesting();
+  UpdateMaxThreadsOption(16);
+  auto opts = TraceOptions::GetTraceOption();
+  ASSERT_NE(opts, nullptr);
+  {
+    std::lock_guard<std::mutex> lock(opts->m);
+    EXPECT_EQ(opts->max_threads, 16U);
+    EXPECT_FALSE(opts->logging_enabled);
+    EXPECT_EQ(opts->log_level, 0);
+  }
+
+  UpdateMaxThreadsOption(1000);
+  {
+    std::lock_guard<std::mutex> lock(opts->m);
+    EXPECT_EQ(opts->max_threads, kMaxThreadsUpperBound);
+  }
+
+  // Zero is ignored and leaves the previous setting intact.
+  UpdateMaxThreadsOption(0);
+  {
+    std::lock_guard<std::mutex> lock(opts->m);
+    EXPECT_EQ(opts->max_threads, kMaxThreadsUpperBound);
+  }
 }
 
 TEST(LogFileSizeLimitBytes, PreventsSignedOverflowAndNonPositiveFallback) {
@@ -363,6 +411,7 @@ TEST(OpenLogFileForAppend, CreatesOwnerOnlyFileAndAppendsWithInitialSize) {
   struct stat st {};
   ASSERT_EQ(::stat(log_file.c_str(), &st), 0);
   EXPECT_EQ(st.st_mode & 0777, 0600);
+  EXPECT_EQ(st.st_uid, ::geteuid());
 #endif  // !_WIN32
 
   initial_size = 0;

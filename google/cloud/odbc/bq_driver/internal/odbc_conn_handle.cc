@@ -172,7 +172,7 @@ void ConnectionHandle::SetUp(Section& dsn_section,
   if (!max_threads.empty() &&
       absl::SimpleAtoi(max_threads, &parsed_max_threads) &&
       parsed_max_threads > 0) {
-    dsn_.max_threads = parsed_max_threads;
+    dsn_.max_threads = ClampMaxThreads(parsed_max_threads);
   } else {
     dsn_.max_threads = kDefaultMaxThreads;
   }

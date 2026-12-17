@@ -56,6 +56,9 @@ inline std::string const kWcharEncoding = "WcharEncoding";
 // ceil(calls / kDefaultMaxThreads) * per_call_latency and the previous value of
 // 8 bounded throughput well below what the service will serve.
 inline std::uint32_t const kDefaultMaxThreads = 8;
+// Upper bound for MaxThreads to prevent thread-exhaustion DoS and signed int
+// overflow in catalog fan-out callers (SQLTables / SQLColumns).
+inline constexpr std::uint32_t kMaxThreadsUpperBound = 64;
 inline constexpr int kDefaultLogFileCount = 50;
 inline constexpr int kDefaultLogFileSizeKb = 2000;
 inline std::string const kDefaultMaxFiles = "50";
@@ -204,10 +207,21 @@ absl::LogSeverity GetAbslSeverity(LogLevel level);
 // trace options (opt-in via driver config AllowConnectionStringTraceOptions=1).
 bool ConnStrTraceOptionsAllowed();
 
-// Removes trace-option keys (LogLevel, LogPath, LogFileSize, LogFileCount,
-// MaxThreads; case-insensitive exact match) from `section` and returns the
-// removed key names.
+// Removes trace-option keys (LogLevel, LogPath, LogFileSize, LogFileCount;
+// case-insensitive exact match) from `section` and returns the removed key
+// names. MaxThreads is handled separately and clamped to kMaxThreadsUpperBound.
 std::vector<std::string> RemoveTraceOptionKeys(Section& section);
+
+// Clamps a positive MaxThreads value to kMaxThreadsUpperBound. Non-positive
+// values fall back to kDefaultMaxThreads.
+inline constexpr std::uint32_t ClampMaxThreads(std::uint32_t max_threads) {
+  return max_threads == 0 ? kDefaultMaxThreads
+                          : std::min(max_threads, kMaxThreadsUpperBound);
+}
+
+// Updates TraceOptions::max_threads (clamped to kMaxThreadsUpperBound) without
+// modifying or reinitializing file logging.
+void UpdateMaxThreadsOption(std::uint32_t max_threads);
 
 // Computes the rotation size limit in bytes from `max_file_size_kb` without
 // signed 32-bit overflow. Non-positive values fall back to
@@ -215,8 +229,9 @@ std::vector<std::string> RemoveTraceOptionKeys(Section& section);
 std::uintmax_t LogFileSizeLimitBytes(int max_file_size_kb);
 
 // Securely opens `path` for append without following symlinks/reparse points
-// or hard links, creating new files with owner-only permissions. On success,
-// writes the initial file size to `out_initial_size` (if non-null).
+// or hard links, creating new files with owner-only permissions and verifying
+// existing files are owned by the current user. On success, writes the initial
+// file size to `out_initial_size` (if non-null).
 FILE* OpenLogFileForAppend(std::string const& path,
                            std::uintmax_t* out_initial_size = nullptr);
 

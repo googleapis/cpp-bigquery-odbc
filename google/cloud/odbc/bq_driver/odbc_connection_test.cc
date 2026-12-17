@@ -55,6 +55,7 @@ using google::cloud::odbc_bq_driver_internal::
 using google::cloud::odbc_bq_driver_internal::kDefaultLogFileCount;
 using google::cloud::odbc_bq_driver_internal::kDefaultLogFileSizeKb;
 using google::cloud::odbc_bq_driver_internal::kDefaultMaxThreads;
+using google::cloud::odbc_bq_driver_internal::kMaxThreadsUpperBound;
 using google::cloud::odbc_bq_driver_internal::Section;
 using google::cloud::odbc_bq_driver_internal::Sections;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
@@ -538,7 +539,9 @@ TEST(SQLDriverConnectInternal, IgnoresConnStrTraceOptionsByDefault) {
       sizeof(out_conn_str), &out_conn_str_len, SQL_DRIVER_NOPROMPT);
   EXPECT_EQ(status, SQL_ERROR);
   EXPECT_EQ(conn_handle.GetDsn().catalog, "dummy");
-  EXPECT_EQ(conn_handle.GetDsn().max_threads, kDefaultMaxThreads);
+  // MaxThreads is uncoupled from AllowConnectionStringTraceOptions and clamped
+  // to kMaxThreadsUpperBound.
+  EXPECT_EQ(conn_handle.GetDsn().max_threads, kMaxThreadsUpperBound);
 
   auto opts = TraceOptions::GetTraceOption();
   ASSERT_NE(opts, nullptr);
@@ -549,11 +552,42 @@ TEST(SQLDriverConnectInternal, IgnoresConnStrTraceOptionsByDefault) {
     EXPECT_NE(opts->log_path, state.dir.string());
     EXPECT_EQ(opts->max_file_size, kDefaultLogFileSizeKb);
     EXPECT_EQ(opts->max_file_count, kDefaultLogFileCount);
-    EXPECT_EQ(opts->max_threads, kDefaultMaxThreads);
+    EXPECT_EQ(opts->max_threads, kMaxThreadsUpperBound);
   }
   std::error_code ec;
   EXPECT_TRUE(std::filesystem::is_empty(state.dir, ec));
   EXPECT_FALSE(ec);
+}
+
+TEST(SQLDriverConnectInternal,
+     ConnStrMaxThreadsAppliesWithoutAllowTraceOptions) {
+  ScopedTraceState state("bq_odbc_conn_max_threads");
+
+  auto default_sections = std::make_shared<Sections>(
+      Sections{{"Driver", {{kAllowConnectionStringTraceOptions, "0"}}}});
+  ASSERT_TRUE(TraceOptions::CreateTraceOptionsFile(default_sections).Ok());
+
+  ConnectionHandle conn_handle = CreateConnectionHandle(false);
+  std::string conn_str = "Driver=" + kExistingDriver +
+                         ";MaxThreads=16;OAuthMechanism=0;"
+                         "KeyFilePath=/nonexistent;Catalog=dummy;";
+  SQLCHAR out_conn_str[256] = {0};
+  SQLSMALLINT out_conn_str_len = 0;
+
+  SQLRETURN status = SQLDriverConnectInternal(
+      &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS, out_conn_str,
+      sizeof(out_conn_str), &out_conn_str_len, SQL_DRIVER_NOPROMPT);
+  EXPECT_EQ(status, SQL_ERROR);
+  EXPECT_EQ(conn_handle.GetDsn().max_threads, 16U);
+
+  auto opts = TraceOptions::GetTraceOption();
+  ASSERT_NE(opts, nullptr);
+  {
+    std::lock_guard<std::mutex> lock(opts->m);
+    EXPECT_FALSE(opts->logging_enabled);
+    EXPECT_EQ(opts->log_level, 0);
+    EXPECT_EQ(opts->max_threads, 16U);
+  }
 }
 
 TEST(SQLDriverConnectInternal, AllowsConnStrTraceOptionsWhenOptedIn) {

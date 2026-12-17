@@ -52,6 +52,7 @@ using google::cloud::odbc_bq_driver_internal::RedactConnectionAttribute;
 using google::cloud::odbc_bq_driver_internal::RemoveTraceOptionKeys;
 using google::cloud::odbc_bq_driver_internal::Section;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
+using google::cloud::odbc_bq_driver_internal::UpdateMaxThreadsOption;
 using google::cloud::odbc_bq_driver_internal::UpdateTraceOption;
 using google::cloud::odbc_bq_driver_internal::ValidateAllowedAttributes;
 using google::cloud::odbc_bq_driver_internal::ValidateConnectionStringBuffers;
@@ -144,7 +145,6 @@ StatusRecord ConfigTraceFromSection(Section const& section) {
   std::optional<std::string> log_path;
   std::optional<int> log_file_count;
   std::optional<int> log_file_size;
-  std::optional<std::uint32_t> max_threads;
 
   if (auto it = section.find("LOGLEVEL"); it != section.end()) {
     int parsed = 0;
@@ -171,18 +171,20 @@ StatusRecord ConfigTraceFromSection(Section const& section) {
     }
   }
 
+  if (log_level || log_path || log_file_size || log_file_count) {
+    UpdateTraceOption(log_level, log_path, log_file_size, log_file_count,
+                      std::nullopt);
+  }
+  return StatusRecord::Ok();
+}
+
+void ApplyMaxThreadsFromSection(Section const& section) {
   if (auto it = section.find("MAXTHREADS"); it != section.end()) {
     std::uint32_t parsed = 0;
     if (absl::SimpleAtoi(it->second, &parsed) && parsed > 0) {
-      max_threads = parsed;
+      UpdateMaxThreadsOption(parsed);
     }
   }
-
-  if (log_level || log_path || log_file_size || log_file_count || max_threads) {
-    UpdateTraceOption(log_level, log_path, log_file_size, log_file_count,
-                      max_threads);
-  }
-  return StatusRecord::Ok();
 }
 
 #ifdef _WIN32
@@ -401,6 +403,7 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
       }
     }
   }
+  ApplyMaxThreadsFromSection(dsn_section);
   // Populate the DSN info inside the handle.
   // This wasn't being called before.
   handle_ref->SetUp(dsn_section, dsn_name);
