@@ -893,8 +893,10 @@ TEST(ExternalAuthentication, ByoidPropagatesUniverseDomainFromOptionsAndProps) {
   conn_props.byoid_creds_src = R"({"file": "/tmp/subject-token"})";
   conn_props.byoid_subj_token_type = kSubTokenTypeDefault;
   conn_props.byoid_token_url = "";
+  conn_props.gcd.universe_domain = "fallback.example.com";
 
-  // UniverseDomainOption takes precedence and flows into JSON + mapped creds.
+  // UniverseDomainOption takes precedence over conn_props.gcd.universe_domain
+  // and flows into JSON + mapped creds.
   Options const options =
       Options{}.set<::google::cloud::internal::UniverseDomainOption>(
           "s3nsapis.fr");
