@@ -174,6 +174,9 @@ StatusRecordOr<std::vector<std::string>> GetFilteredDatasetIds(
     ODBCBQClient& bq_client, std::string const& project_id,
     std::string const& datasets_filter, SQLULEN metadata_id) {
   std::vector<std::string> dataset_ids;
+  if (project_id.empty()) {
+    return dataset_ids;
+  }
   auto filter_regex = BuildRegex(datasets_filter, metadata_id);
   // For now, we use default options.
   // We can set timeout here as needed later.
@@ -322,6 +325,9 @@ StatusRecordOr<std::vector<FilteredTableResponse>> GetFilteredTables(
     std::string const& dataset_id, std::string const& tables_filter,
     std::string const& table_types_filter, SQLULEN metadata_id,
     int max_retries) {
+  if (project_id.empty() || dataset_id.empty()) {
+    return std::vector<FilteredTableResponse>{};
+  }
   // List all tables in the dataset via the lightweight tables.list REST API and
   // filter client-side. This avoids running an INFORMATION_SCHEMA.TABLES query
   // job per dataset, which carries several seconds of fixed latency each and
@@ -518,14 +524,27 @@ StatusRecordOr<ResultSet> GetResultSetForTables(
     std::string const& table_filter, std::string const& table_type_filter,
     SQLULEN metadata_id) {
   ConnectionHandle& conn_handle = *(stmt_handle.GetConnectionHandle());
+  // When the catalog/schema argument resolves to an empty exact identifier
+  // (e.g. SQL_ATTR_METADATA_ID == SQL_TRUE with empty/whitespace input, or
+  // SQL_ATTR_METADATA_ID == SQL_FALSE with a lone escape "\\"), no BigQuery
+  // project or dataset can match. Return an empty result set directly instead
+  // of issuing FilterDatasets/ListAllTables with an empty path segment, which
+  // google-cloud-cpp v3.15.0 rejects locally with kInvalidArgument.
+  auto project_literal = LiteralFromOdbcPattern(project_filter, metadata_id);
+  auto const dataset_literal =
+      LiteralFromOdbcPattern(dataset_filter, metadata_id);
+  if ((project_literal && project_literal->empty()) ||
+      (dataset_literal && dataset_literal->empty())) {
+    return ProcessStringResults({});
+  }
+
   // When the catalog argument is an exact project identifier -- either because
   // SQL_ATTR_METADATA_ID is true, or because the LIKE pattern contains no
   // wildcard -- skip enumerating every accessible project via projects.list and
   // use the name directly. projects.list has no server-side filter, so it
   // returns every project the caller can see just to select one by name.
   std::vector<std::string> project_list;
-  if (auto project_literal =
-          LiteralFromOdbcPattern(project_filter, metadata_id)) {
+  if (project_literal) {
     auto const& allowed_projects = conn_handle.GetDsn().allowed_projects;
     if (!allowed_projects.empty()) {
       // When an explicit allowlist is configured, verify that the literal
@@ -565,12 +584,6 @@ StatusRecordOr<ResultSet> GetResultSetForTables(
 
   std::shared_ptr<TraceOptions> trace_option = TraceOptions::GetTraceOption();
   int max_threads = trace_option->max_threads;
-
-  // The schema argument is an exact dataset identifier when
-  // SQL_ATTR_METADATA_ID is true, or when the LIKE pattern contains no
-  // wildcard. Computed once: it does not depend on the project.
-  auto const dataset_literal =
-      LiteralFromOdbcPattern(dataset_filter, metadata_id);
 
   if (dataset_literal) {
     // For an exact dataset identifier, skip listing every dataset in the
