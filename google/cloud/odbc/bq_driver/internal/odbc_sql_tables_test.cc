@@ -16,6 +16,7 @@
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
+#include "google/cloud/internal/make_stream_range.h"
 #include <gtest/gtest.h>
 
 namespace google::cloud::odbc_bigquery_client_interface {
