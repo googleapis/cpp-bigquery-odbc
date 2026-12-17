@@ -28,6 +28,7 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include <nlohmann/json.hpp>
+#include <cstddef>
 #include <fstream>
 #include <iterator>
 namespace google::cloud::odbc_bigquery_client_interface {
@@ -221,9 +222,49 @@ StatusRecordOr<std::shared_ptr<Credentials>> CreateExternalAuthCredentialsJSON(
   return ::google::cloud::MakeExternalAccountCredentials(contents, options);
 }
 
+bool IsValidUniverseDomain(absl::string_view universe_domain) {
+  if (universe_domain.empty() || universe_domain.size() > 253) {
+    return false;
+  }
+  std::size_t label_count = 0;
+  absl::string_view last_label;
+  std::size_t start = 0;
+  while (start <= universe_domain.size()) {
+    std::size_t const dot = universe_domain.find('.', start);
+    absl::string_view const label =
+        (dot == absl::string_view::npos)
+            ? universe_domain.substr(start)
+            : universe_domain.substr(start, dot - start);
+    if (label.empty() || label.size() > 63) {
+      return false;
+    }
+    if (!absl::ascii_isalnum(static_cast<unsigned char>(label.front())) ||
+        !absl::ascii_isalnum(static_cast<unsigned char>(label.back()))) {
+      return false;
+    }
+    for (char const c : label) {
+      auto const uc = static_cast<unsigned char>(c);
+      if (!absl::ascii_isalnum(uc) && c != '-') {
+        return false;
+      }
+    }
+    last_label = label;
+    ++label_count;
+    if (dot == absl::string_view::npos) {
+      break;
+    }
+    start = dot + 1;
+  }
+  return label_count >= 2 &&
+         absl::ascii_isalpha(static_cast<unsigned char>(last_label.front()));
+}
+
 std::string DefaultByoidTokenUrl(absl::string_view universe_domain) {
   if (universe_domain.empty()) {
     return kDefaultTokenUrl;
+  }
+  if (!IsValidUniverseDomain(universe_domain)) {
+    return "";
   }
   return absl::StrCat("https://sts.", absl::AsciiStrToLower(universe_domain),
                       "/v1/token");
@@ -253,6 +294,10 @@ StatusRecordOr<nlohmann::json> CreateJsonCredsObject(
   auto parsed_creds_source = ParseByoidCredentialSourceJson(byoid_creds_source);
   if (!parsed_creds_source) {
     return parsed_creds_source.GetStatusRecord();
+  }
+  if (!universe_domain.empty() && !IsValidUniverseDomain(universe_domain)) {
+    return StatusRecord{SQLStates::k_HY024(),
+                        "Invalid UniverseDomain: must be a valid DNS hostname"};
   }
   std::string const effective_universe_domain =
       universe_domain.empty() ? std::string(kDefaultUniverseDomain)

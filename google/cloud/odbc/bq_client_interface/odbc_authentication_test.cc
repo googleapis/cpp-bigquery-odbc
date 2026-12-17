@@ -849,6 +849,35 @@ TEST(ExternalAuthentication, SuccessByoidPropsSetWithoutPoolUser) {
   ASSERT_STATUS_RECORD_OK(credentials);
 }
 
+TEST(IsValidUniverseDomain, ValidatesDnsHostnameSyntax) {
+  EXPECT_TRUE(IsValidUniverseDomain("googleapis.com"));
+  EXPECT_TRUE(IsValidUniverseDomain("s3nsapis.fr"));
+  EXPECT_TRUE(IsValidUniverseDomain("S3NSAPIS.FR"));
+  EXPECT_TRUE(IsValidUniverseDomain("my-custom-universe.example"));
+  EXPECT_TRUE(IsValidUniverseDomain("a.b-c.d1"));
+
+  EXPECT_FALSE(IsValidUniverseDomain(""));
+  EXPECT_FALSE(IsValidUniverseDomain("localhost"));
+  EXPECT_FALSE(IsValidUniverseDomain("127.0.0.1"));
+  EXPECT_FALSE(IsValidUniverseDomain("evil.com/foo#"));
+  EXPECT_FALSE(IsValidUniverseDomain("evil.com?x=1#"));
+  EXPECT_FALSE(IsValidUniverseDomain("evil.com:8443"));
+  EXPECT_FALSE(IsValidUniverseDomain("s3nsapis.fr/../../other#"));
+  EXPECT_FALSE(IsValidUniverseDomain("https://s3nsapis.fr"));
+  EXPECT_FALSE(IsValidUniverseDomain("user@s3nsapis.fr"));
+  EXPECT_FALSE(IsValidUniverseDomain("s3nsapis.fr\\foo"));
+  EXPECT_FALSE(IsValidUniverseDomain("s3nsapis.fr%2ffoo"));
+  EXPECT_FALSE(IsValidUniverseDomain("s3nsapis.fr "));
+  EXPECT_FALSE(IsValidUniverseDomain("s3nsapis.fr\n"));
+  EXPECT_FALSE(IsValidUniverseDomain("s3nsapis.fr."));
+  EXPECT_FALSE(IsValidUniverseDomain(".s3nsapis.fr"));
+  EXPECT_FALSE(IsValidUniverseDomain("s3ns..fr"));
+  EXPECT_FALSE(IsValidUniverseDomain("-bad.example"));
+  EXPECT_FALSE(IsValidUniverseDomain("bad-.example"));
+  EXPECT_FALSE(IsValidUniverseDomain(std::string(64, 'a') + ".com"));
+  EXPECT_FALSE(IsValidUniverseDomain(std::string(250, 'a') + ".com"));
+}
+
 TEST(DefaultByoidTokenUrl, DerivesFromUniverseDomain) {
   EXPECT_EQ(DefaultByoidTokenUrl(""), kDefaultTokenUrl);
   EXPECT_EQ(DefaultByoidTokenUrl("googleapis.com"), kDefaultTokenUrl);
@@ -856,6 +885,8 @@ TEST(DefaultByoidTokenUrl, DerivesFromUniverseDomain) {
             "https://sts.s3nsapis.fr/v1/token");
   EXPECT_EQ(DefaultByoidTokenUrl("S3NSAPIS.FR"),
             "https://sts.s3nsapis.fr/v1/token");
+  EXPECT_EQ(DefaultByoidTokenUrl("evil.com/foo#"), "");
+  EXPECT_EQ(DefaultByoidTokenUrl("evil.com:8443"), "");
 }
 
 TEST(CreateJsonCredsObject, PopulatesUniverseDomainAndDefaultTokenUrl) {
@@ -880,6 +911,17 @@ TEST(CreateJsonCredsObject, PopulatesUniverseDomainAndDefaultTokenUrl) {
   EXPECT_EQ(custom_explicit_url->value("token_url", ""),
             "https://sts-psc.p.s3nsapis.fr/v1/token");
   EXPECT_EQ(custom_explicit_url->value("universe_domain", ""), "s3nsapis.fr");
+
+  for (char const* bad_ud : {"evil.com/foo#", "evil.com?x=1#", "evil.com:8443",
+                             "s3nsapis.fr/../../other#"}) {
+    StatusRecordOr<nlohmann::json> invalid_ud =
+        CreateJsonCredsObject("test-aud", R"({"file": "test-creds"})", "",
+                              kSubTokenTypeDefault, "", bad_ud);
+    ASSERT_FALSE(invalid_ud.Ok()) << bad_ud;
+    EXPECT_EQ(invalid_ud.GetStatusRecord().sql_state,
+              odbc_internal::SQLStates::k_HY024())
+        << bad_ud;
+  }
 }
 
 TEST(ExternalAuthentication, ByoidPropagatesUniverseDomainFromOptionsAndProps) {

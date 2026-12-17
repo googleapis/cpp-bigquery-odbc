@@ -21,6 +21,7 @@
 #include "google/cloud/internal/getenv.h"
 #include "google/cloud/internal/oauth2_google_application_default_credentials_file.h"
 #include "google/cloud/internal/unified_rest_credentials.h"
+#include "google/cloud/status.h"
 #include "google/cloud/universe_domain_options.h"
 #include "absl/types/optional.h"
 #include <gtest/gtest.h>
@@ -271,6 +272,19 @@ TEST(ODBCBQClient, UniverseDomainResolutionAndValidation) {
                   .get<google::cloud::internal::UniverseDomainOption>(),
               "s3nsapis.fr");
 
+    // Malformed UniverseDomain values (port/path/query/fragment injection,
+    // single-label host) fail closed with HY024 before client creation.
+    for (char const* bad_ud :
+         {"evil.com/foo#", "evil.com?x=1#", "evil.com:8443",
+          "s3nsapis.fr/../../other#", "localhost"}) {
+      ConnProps bad_ud_props = default_props;
+      bad_ud_props.gcd.universe_domain = bad_ud;
+      EXPECT_THAT(ODBCBQClientTestPeer::CreateClientConnections(bad_ud_props),
+                  StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
+                                 HasSubstr("Invalid UniverseDomain")))
+          << bad_ud;
+    }
+
     // EnableGCD=1 with empty UniverseDomain fails unless PSC is configured.
     ConnProps empty_gcd = default_props;
     empty_gcd.gcd.enable_gcd = true;
@@ -446,13 +460,43 @@ TEST(ODBCBQClient, InlineByoidUsesUniverseDomainForTokenUrlAndImpersonation) {
 
   // Explicit GDU token_url with custom UniverseDomain still fails closed with
   // INVALID_ARGUMENT (SQLSTATE 42000) before reading the subject token.
+  // Verify the unredacted SDK rejection reason directly (not just redacted
+  // GetOAuth2Token(), which would also return INVALID_ARGUMENT for a missing
+  // subject token file).
   ConnProps gdu_url_props = props;
   gdu_url_props.byoid_token_url = kDefaultTokenUrl;
+  auto gdu_connections =
+      ODBCBQClientTestPeer::CreateClientConnections(gdu_url_props);
+  ASSERT_STATUS_RECORD_OK(gdu_connections);
+  auto const& gdu_options = gdu_connections->job_connection->options();
+  auto const gdu_creds =
+      gdu_options.get<google::cloud::UnifiedCredentialsOption>();
+  ASSERT_NE(gdu_creds, nullptr);
+  auto gdu_ud =
+      ::google::cloud::rest_internal::MapCredentials(*gdu_creds, gdu_options)
+          ->universe_domain(gdu_options);
+  ASSERT_FALSE(gdu_ud.ok());
+  EXPECT_EQ(gdu_ud.status().code(),
+            google::cloud::StatusCode::kInvalidArgument);
+  EXPECT_THAT(gdu_ud.status().message(),
+              HasSubstr("cannot use a Google Default Universe token_url"));
+
   auto gdu_url_client = ODBCBQClient::CreateBQClient(gdu_url_props);
   ASSERT_STATUS_RECORD_OK(gdu_url_client);
   auto token = (*gdu_url_client)->GetOAuth2Token();
   EXPECT_THAT(token, StatusRecordIs(odbc_internal::SQLStates::k_42000(),
                                     HasSubstr("INVALID_ARGUMENT")));
+
+  // Malformed UniverseDomain fails closed with HY024 before deriving token_url.
+  for (char const* bad_ud : {"evil.com/foo#", "evil.com?x=1#", "evil.com:8443",
+                             "s3nsapis.fr/../../other#"}) {
+    ConnProps bad_ud_props = props;
+    bad_ud_props.gcd.universe_domain = bad_ud;
+    EXPECT_THAT(ODBCBQClientTestPeer::CreateClientConnections(bad_ud_props),
+                StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
+                               HasSubstr("Invalid UniverseDomain")))
+        << bad_ud;
+  }
 }
 
 #ifdef _WIN32

@@ -2538,7 +2538,55 @@ TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
                 .sql_state,
             SQLStates::k_HY000());
 
-  // dsn_only also rejects UniverseDomain override for file-based
+  // dsn_only rejects connection-string EnableGCD and
+  // ServiceAccountImpersonationEmail overrides (both non-empty and
+  // present-empty) when effective DSN uses OAuthMechanism=4.
+  Section override_enable_gcd = {
+      {"DSN", "MyByoidDsn"},
+      {"ENABLEGCD", "1"},
+  };
+  auto dsn_only_enable_gcd_override =
+      ValidateByoidHostPolicy(override_enable_gcd, effective_dsn_byoid,
+                              "MyByoidDsn", ByoidHostPolicy::kDsnOnly);
+  EXPECT_EQ(dsn_only_enable_gcd_override.sql_state, SQLStates::k_HY000());
+  EXPECT_NE(dsn_only_enable_gcd_override.message.find("EnableGCD"),
+            std::string::npos);
+
+  Section override_empty_enable_gcd = {
+      {"DSN", "MyByoidDsn"},
+      {"ENABLEGCD", ""},
+  };
+  EXPECT_EQ(
+      ValidateByoidHostPolicy(override_empty_enable_gcd, effective_dsn_byoid,
+                              "MyByoidDsn", ByoidHostPolicy::kDsnOnly)
+          .sql_state,
+      SQLStates::k_HY000());
+
+  Section override_impersonation = {
+      {"DSN", "MyByoidDsn"},
+      {"SERVICEACCOUNTIMPERSONATIONEMAIL",
+       "privileged-sa@proj.iam.gserviceaccount.com"},
+  };
+  auto dsn_only_impersonation_override =
+      ValidateByoidHostPolicy(override_impersonation, effective_dsn_byoid,
+                              "MyByoidDsn", ByoidHostPolicy::kDsnOnly);
+  EXPECT_EQ(dsn_only_impersonation_override.sql_state, SQLStates::k_HY000());
+  EXPECT_NE(dsn_only_impersonation_override.message.find(
+                "ServiceAccountImpersonationEmail"),
+            std::string::npos);
+
+  Section override_empty_impersonation = {
+      {"DSN", "MyByoidDsn"},
+      {"SERVICEACCOUNTIMPERSONATIONEMAIL", ""},
+  };
+  EXPECT_EQ(
+      ValidateByoidHostPolicy(override_empty_impersonation, effective_dsn_byoid,
+                              "MyByoidDsn", ByoidHostPolicy::kDsnOnly)
+          .sql_state,
+      SQLStates::k_HY000());
+
+  // dsn_only also rejects UniverseDomain, EnableGCD, and
+  // ServiceAccountImpersonationEmail overrides for file-based
   // OAuthMechanism=4 DSNs.
   Section effective_dsn_keyfile_byoid = {
       {"DSN", "MyKeyFileByoidDsn"},
@@ -2551,17 +2599,39 @@ TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
                 "MyKeyFileByoidDsn", ByoidHostPolicy::kDsnOnly)
                 .sql_state,
             SQLStates::k_HY000());
+  EXPECT_EQ(
+      ValidateByoidHostPolicy(override_enable_gcd, effective_dsn_keyfile_byoid,
+                              "MyKeyFileByoidDsn", ByoidHostPolicy::kDsnOnly)
+          .sql_state,
+      SQLStates::k_HY000());
+  EXPECT_EQ(ValidateByoidHostPolicy(
+                override_impersonation, effective_dsn_keyfile_byoid,
+                "MyKeyFileByoidDsn", ByoidHostPolicy::kDsnOnly)
+                .sql_state,
+            SQLStates::k_HY000());
 
-  // dsn_only allows TPC BYOID DSN where UniverseDomain is configured in the
-  // DSN itself (not passed in the connection string).
+  // dsn_only allows TPC BYOID DSN where UniverseDomain, EnableGCD, and
+  // ServiceAccountImpersonationEmail are configured in the DSN itself (not
+  // passed in the connection string).
   Section effective_tpc_dsn_byoid = effective_dsn_byoid;
   effective_tpc_dsn_byoid["UNIVERSEDOMAIN"] = "tpc.example.com";
+  effective_tpc_dsn_byoid["ENABLEGCD"] = "1";
+  effective_tpc_dsn_byoid["SERVICEACCOUNTIMPERSONATIONEMAIL"] =
+      "target-sa@proj.iam.gserviceaccount.com";
   EXPECT_TRUE(ValidateByoidHostPolicy(dsn_only_conn, effective_tpc_dsn_byoid,
                                       "MyByoidDsn", ByoidHostPolicy::kDsnOnly)
                   .ok());
 
-  // allow still permits connection-string UniverseDomain with BYOID.
+  // allow still permits connection-string UniverseDomain, EnableGCD, and
+  // ServiceAccountImpersonationEmail with BYOID.
   EXPECT_TRUE(ValidateByoidHostPolicy(override_universe_domain,
+                                      effective_dsn_byoid, "MyByoidDsn",
+                                      ByoidHostPolicy::kAllow)
+                  .ok());
+  EXPECT_TRUE(ValidateByoidHostPolicy(override_enable_gcd, effective_dsn_byoid,
+                                      "MyByoidDsn", ByoidHostPolicy::kAllow)
+                  .ok());
+  EXPECT_TRUE(ValidateByoidHostPolicy(override_impersonation,
                                       effective_dsn_byoid, "MyByoidDsn",
                                       ByoidHostPolicy::kAllow)
                   .ok());
@@ -2578,12 +2648,16 @@ TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
                 .sql_state,
             SQLStates::k_HY000());
 
-  // Non-BYOID auth (OAuthMechanism=0 / 3) with UniverseDomain in connection
-  // string remains allowed under both policies.
+  // Non-BYOID auth (OAuthMechanism=0 / 3) with UniverseDomain, EnableGCD, or
+  // ServiceAccountImpersonationEmail in connection string remains allowed
+  // under both policies.
   Section adc_conn = {
       {"OAUTHMECHANISM", "3"},
       {"CATALOG", "my-proj"},
       {"UNIVERSEDOMAIN", "tpc.example.com"},
+      {"ENABLEGCD", "1"},
+      {"SERVICEACCOUNTIMPERSONATIONEMAIL",
+       "target-sa@proj.iam.gserviceaccount.com"},
   };
   EXPECT_TRUE(
       ValidateByoidHostPolicy(adc_conn, adc_conn, "", ByoidHostPolicy::kDsnOnly)

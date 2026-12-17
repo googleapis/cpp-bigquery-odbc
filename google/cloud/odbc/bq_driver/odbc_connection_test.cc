@@ -1048,12 +1048,46 @@ TEST(SQLDriverConnectInternal, HostPolicyDsnOnlyBlocksInlineByoidAndOverrides) {
               std::string::npos);
   }
 
-  // 3. Overriding UniverseDomain on a BYOID DSN via connection string is
-  //    blocked under dsn_only because inline BYOID derives token_url and
-  //    universe_domain from UniverseDomain.
+  // 3. Overriding UniverseDomain, EnableGCD, or
+  //    ServiceAccountImpersonationEmail on a BYOID DSN via connection string
+  //    is blocked under dsn_only.
+  for (std::string const& conn_str : {
+           std::string("DSN=ByoidDsn;UniverseDomain=attacker.example;"),
+           std::string("DSN=TpcByoidDsn;UniverseDomain={ };"),
+           std::string("DSN=ByoidDsn;EnableGCD=1;"),
+           std::string("DSN=ByoidDsn;EnableGCD=0;"),
+           std::string("DSN=ByoidDsn;ServiceAccountImpersonationEmail="
+                       "target-sa@proj.iam.gserviceaccount.com;"),
+       }) {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR) << conn_str;
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty())
+        << conn_str;
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000())
+        << conn_str;
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "restricted to DSN configuration"),
+              std::string::npos)
+        << conn_str;
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "UniverseDomain"),
+              std::string::npos)
+        << conn_str;
+  }
+
+  // 3b. Empty connection-string values (e.g. UniverseDomain=;) are dropped by
+  //     ParseConnectionString, so they cannot clear a DSN's UniverseDomain
+  //     back to googleapis.com.
   {
     ConnectionHandle conn_handle = CreateConnectionHandle(false);
-    std::string conn_str = "DSN=ByoidDsn;UniverseDomain=attacker.example;";
+    std::string conn_str = "DSN=TpcByoidDsn;UniverseDomain=;";
     SQLCHAR out_conn_str[256] = {0};
     SQLSMALLINT out_conn_str_len = 0;
     auto status = SQLDriverConnectInternal(
@@ -1062,14 +1096,9 @@ TEST(SQLDriverConnectInternal, HostPolicyDsnOnlyBlocksInlineByoidAndOverrides) {
         SQL_DRIVER_NOPROMPT);
     EXPECT_EQ(status, SQL_ERROR);
     ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
-    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
-              SQLStates::k_HY000());
-    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
-                  "restricted to DSN configuration"),
-              std::string::npos);
-    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
-                  "UniverseDomain"),
-              std::string::npos);
+    EXPECT_EQ(conn_handle.GetDsn().universe_domain, "tpc.example.com");
+    EXPECT_EQ(conn_handle.GetDsn().byoid_token_url,
+              "https://sts.tpc.example.com/v1/token");
   }
 
   // 4. Pure DSN-based BYOID passes the host policy check and proceeds to

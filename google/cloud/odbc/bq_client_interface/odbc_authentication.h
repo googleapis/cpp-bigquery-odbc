@@ -135,6 +135,11 @@ odbc_internal::StatusRecordOr<AccessToken> GetOAuth2Token(
 ///////////////////////////////////////////////
 // Helper functions for external authentication
 ///////////////////////////////////////////////
+// Returns true if universe_domain is a valid multi-label DNS hostname (RFC
+// 1123 labels, alphabetic TLD, no scheme, port, path, query, fragment, or
+// whitespace).
+bool IsValidUniverseDomain(absl::string_view universe_domain);
+
 std::string DefaultByoidTokenUrl(absl::string_view universe_domain);
 
 odbc_internal::StatusRecordOr<nlohmann::json> ParseByoidCredentialSourceJson(

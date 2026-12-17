@@ -226,6 +226,11 @@ class BoundedUniverseDomainRetryPolicy final
 StatusRecordOr<std::string> ResolveUniverseDomain(ConnProps const& conn_props) {
   std::string effective;
   if (!conn_props.gcd.universe_domain.empty()) {
+    if (!IsValidUniverseDomain(conn_props.gcd.universe_domain)) {
+      return StatusRecord{
+          SQLStates::k_HY024(),
+          "Invalid UniverseDomain: must be a valid DNS hostname"};
+    }
     effective = absl::AsciiStrToLower(conn_props.gcd.universe_domain);
   } else if (conn_props.gcd.enable_gcd && conn_props.psc.empty()) {
     return StatusRecord{SQLStates::k_HY024(),

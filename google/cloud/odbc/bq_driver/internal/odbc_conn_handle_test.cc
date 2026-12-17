@@ -188,6 +188,14 @@ TEST(ConnectionHandle, DsnSetupByoidDefaultTokenUrlUsesUniverseDomain) {
     EXPECT_EQ(conn_handle.GetDsn().byoid_token_url,
               "https://sts-psc.p.s3nsapis.fr/v1/token");
   }
+
+  {
+    ConnectionHandle conn_handle;
+    Section dsn_section;
+    dsn_section["UNIVERSEDOMAIN"] = "evil.com/foo#";
+    conn_handle.SetUp(dsn_section, kDsnName);
+    EXPECT_EQ(conn_handle.GetDsn().byoid_token_url, "");
+  }
 }
 
 TEST(ConnectionHandle, ValidateBYOIDPropertiesSuccess) {
