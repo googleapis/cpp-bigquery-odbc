@@ -215,6 +215,14 @@ TEST(Parsing, ParseConfigIncorrectPath) {
 }
 
 #ifndef _WIN32
+TEST(Parsing, ParseConfigDirectoryReturnsEmpty) {
+  auto sections = ParseConfig(fs::temp_directory_path().string());
+  ASSERT_STATUS_RECORD_OK(sections);
+  EXPECT_TRUE((*sections)->empty());
+}
+#endif  // !_WIN32
+
+#ifndef _WIN32
 TEST(GetPathToOdbcIni, GetPathEnvVar) {
   std::string expected = "my_path";
   google::cloud::odbc_bigquery_client_interface::SetEnv("ODBCINI", expected);

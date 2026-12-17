@@ -859,6 +859,12 @@ ByoidHostPolicy ReadByoidHostPolicyFromIniFile(std::string const& file_path) {
 
 StatusRecordOr<std::shared_ptr<Sections>> ParseConfig(
     std::string const& file_path) {
+  struct stat st {};
+  if (stat(file_path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+    LOG(WARNING) << "ParseConfig:: Path '" << file_path
+                 << "' is a directory; returning empty configuration";
+    return std::make_shared<Sections>();
+  }
   std::ifstream is(file_path);
   is.exceptions(std::ios::badbit);  // Minimal error handling
   if (is.is_open()) {
