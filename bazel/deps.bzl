@@ -81,8 +81,8 @@ def cpp_bigquery_odbc_deps(name = None):
         http_archive,
         name = "com_google_cloud_cpp",
         urls = [
-            "https://github.com/googleapis/google-cloud-cpp/archive/refs/tags/v3.10.0.tar.gz",
+            "https://github.com/googleapis/google-cloud-cpp/archive/refs/tags/v3.15.0.tar.gz",
         ],
-        sha256 = "8ffe5675b72822789704bca9e045a4a7e1fc047199f1f41d5df1549318563020",
-        strip_prefix = "google-cloud-cpp-3.10.0",
+        sha256 = "b15f1a71a0e0083c353322cf4702299867ecbc0495e844be187b391ce17f049c",
+        strip_prefix = "google-cloud-cpp-3.15.0",
     )

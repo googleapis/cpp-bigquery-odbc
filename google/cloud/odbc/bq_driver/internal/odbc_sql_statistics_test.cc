@@ -45,6 +45,44 @@ TEST(OdbcSqlStatisticsTest, EmptyTableNameReturnsEmptyResultSet) {
   conn_handle.GetStatementHandles().erase(stmt_handle.get());
 }
 
+TEST(OdbcSqlStatisticsTest, EmptyCatalogNameReturnsEmptyResultSet) {
+  ConnectionHandle conn_handle = CreateConnectionHandle(true);
+
+  DescriptorHandle impl_desc;
+
+  auto stmt_handle = std::make_unique<StatementHandle>(
+      &conn_handle, Descriptors{impl_desc, impl_desc, impl_desc, impl_desc});
+
+  conn_handle.GetStatementHandles().emplace(stmt_handle.get());
+
+  auto result = FetchStatisticsResultSet(*stmt_handle, "", "schema", "table",
+                                         SQL_INDEX_ALL, SQL_QUICK);
+
+  ASSERT_TRUE(result.Ok());
+  EXPECT_TRUE(result->rows.empty());
+
+  conn_handle.GetStatementHandles().erase(stmt_handle.get());
+}
+
+TEST(OdbcSqlStatisticsTest, EmptySchemaNameReturnsEmptyResultSet) {
+  ConnectionHandle conn_handle = CreateConnectionHandle(true);
+
+  DescriptorHandle impl_desc;
+
+  auto stmt_handle = std::make_unique<StatementHandle>(
+      &conn_handle, Descriptors{impl_desc, impl_desc, impl_desc, impl_desc});
+
+  conn_handle.GetStatementHandles().emplace(stmt_handle.get());
+
+  auto result = FetchStatisticsResultSet(*stmt_handle, "catalog", "", "table",
+                                         SQL_INDEX_ALL, SQL_QUICK);
+
+  ASSERT_TRUE(result.Ok());
+  EXPECT_TRUE(result->rows.empty());
+
+  conn_handle.GetStatementHandles().erase(stmt_handle.get());
+}
+
 TEST(OdbcSqlStatisticsTest, InvalidUniqueOption) {
   StatementHandle handle;
   auto result = FetchStatisticsResultSet(handle, "catalog", "schema", "table",

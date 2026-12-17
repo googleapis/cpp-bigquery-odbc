@@ -74,10 +74,11 @@ StatusRecordOr<ResultSet> FetchStatisticsResultSet(
     result_set.row_schema[schema.col_index] = schema;
   }
 
-  // Per the ODBC spec, table_name is a required identifier (not a search
-  // pattern). If it is empty or contains wildcard characters, return an empty
-  // result set.
-  if (table_name.empty() || absl::StrContains(table_name, "%") ||
+  // Per the ODBC spec, catalog/schema/table arguments must identify a table
+  // (not search patterns). If any identifier is empty or table_name contains
+  // wildcard characters, return an empty result set.
+  if (catalog_name.empty() || schema_name.empty() || table_name.empty() ||
+      absl::StrContains(table_name, "%") ||
       absl::StrContains(table_name, "\\")) {
     return result_set;
   }
