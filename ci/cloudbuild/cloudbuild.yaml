@@ -13,7 +13,8 @@
 # limitations under the License.
 
 options:
-  workerPool: 'projects/bigquery-devtools-drivers/locations/us-east1/workerPools/cpp-bigquery-odbc-pool'
+  pool:
+    name: 'projects/bigquery-devtools-drivers/locations/us-east1/workerPools/${_WORKER_POOL}'
   dynamic_substitutions: true
   env: [
     'HOME=/h',
@@ -37,6 +38,7 @@ options:
 substitutions:
   _DISTRO: 'unknown'
   _BUILD_NAME: 'unknown'
+  _WORKER_POOL: 'cpp-bigquery-odbc-pool'
   _CACHE_BUCKET: '${PROJECT_ID}_cloudbuild'
   _IMAGE: 'cloudbuild/${_DISTRO}'
   _TRIGGER_SOURCE: '${_PR_NUMBER:-main}'
@@ -104,7 +106,8 @@ steps:
     'DEPENDENCIES=${_DEPENDENCIES}',
     'DISTRO=${_DISTRO}',
     'TRIGGER_NAME=${TRIGGER_NAME}',
-    'TAG_NAME=${TAG_NAME}'
+    'TAG_NAME=${TAG_NAME}',
+    'WORKER_POOL=${_WORKER_POOL}'
   ]
 
   # Caches some directories in the homedir, in the specified GCS bucket.

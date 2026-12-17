@@ -158,4 +158,19 @@ $ gcloud beta builds worker-pools create \
 Details of the pool can be changed with the **`update`** (rather than `create`)
 command.
 
+Linux benchmark triggers (`linux-bq-driver-benchmark-ci` and
+`linux-existing-driver-benchmark-ci`) override `_WORKER_POOL` to use a dedicated
+`c3-standard-8` pool (Intel Sapphire Rapids only) to avoid `e2` CPU-generation
+variance across runs (Cloud Build private pools only support `e2`, `n2d`, and
+`c3` machine families):
+
+```
+$ gcloud builds worker-pools create \
+  --region=us-east1 \
+  --project=bigquery-devtools-drivers \
+  --worker-machine-type=c3-standard-8 \
+  --worker-disk-size=256GB \
+  cpp-bigquery-odbc-benchmark-pool
+```
+
 [custom-worker-pool]: https://cloud.google.com/build/docs/custom-workers/run-builds-in-custom-worker-pool

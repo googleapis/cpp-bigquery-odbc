@@ -68,6 +68,29 @@ echo
 # Run benchmark
 # ============================================================================
 
+write_machine_info() {
+  local output_file="$1"
+  {
+    echo "=== Machine Info ==="
+    if [[ -n "${BUILD_MACHINE_INFO:-}" ]]; then
+      printf "%s\n" "${BUILD_MACHINE_INFO}"
+    else
+      local cpu="unknown"
+      if [[ -n "${BUILD_CPU_MODEL:-}" ]]; then
+        cpu="${BUILD_CPU_MODEL}"
+      elif [[ -r /proc/cpuinfo ]]; then
+        cpu="$(awk '/^model name[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); print; found=1; exit} END {if (!found) print "unknown"}' /proc/cpuinfo)"
+      fi
+      printf "%10s %s\n" "cpu:" "${cpu}"
+      printf "%10s %s\n" "nproc:" "$(nproc)"
+    fi
+    if [[ -n "${WORKER_POOL:-}" ]]; then
+      printf "%10s %s\n" "pool:" "${WORKER_POOL}"
+    fi
+    echo
+  } >>"${output_file}"
+}
+
 run_benchmark() {
   local name="$1"
   local output_file="$2"
@@ -75,6 +98,7 @@ run_benchmark() {
   local bq_tests_flag="$4"
 
   : >"${output_file}"
+  write_machine_info "${output_file}"
 
   echo
   echo "Reconfiguring performance_test for ${name}"

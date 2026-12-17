@@ -103,6 +103,7 @@ BUILD_FLAG=""
 DEPENDENCIES_FLAG=""
 DISTRO_FLAG=""
 TRIGGER_FLAG=""
+WORKER_POOL_FLAG=""
 CLOUD_FLAG=""
 CLEAN_FLAG="false"
 LOCAL_FLAG="false"
@@ -178,6 +179,7 @@ if [[ -n "${TRIGGER_FLAG}" ]]; then
   : "${BUILD_FLAG:="$(grep _BUILD_NAME "${trigger_file}" | awk '{print $2}')"}"
   : "${DISTRO_FLAG:="$(grep _DISTRO "${trigger_file}" | awk '{print $2}')"}"
   : "${DEPENDENCIES_FLAG:="$(grep _DEPENDENCIES "${trigger_file}" | awk '{print $2}' | sed "s/['\"]//g")"}"
+  : "${WORKER_POOL_FLAG:="$(awk -F': *' '$1 ~ /^[[:space:]]*_WORKER_POOL$/ {gsub(/["'\'']/, "", $2); print $2; exit}' "${trigger_file}")"}"
 fi
 
 if [[ -z "${BUILD_FLAG}" ]]; then
@@ -219,6 +221,13 @@ if [[ "${LOCAL_FLAG}" = "true" ]]; then
   function mem_total() {
     awk '$1 == "MemTotal:" {printf "%0.2f GiB", $2/1024/1024}' /proc/meminfo
   }
+  function cpu_model() {
+    if [[ -r /proc/cpuinfo ]]; then
+      awk '/^model name[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); print; found=1; exit} END {if (!found) print "unknown"}' /proc/cpuinfo
+    else
+      echo "unknown"
+    fi
+  }
   function google_time() {
     # Extracts the time that Google thinks it is.
     curl -sI google.com | sed -n 's/Date: \(.*\)\r/\1/p'
@@ -233,20 +242,28 @@ if [[ "${LOCAL_FLAG}" = "true" ]]; then
     printf "* Raw: %s\n" "${RAW_LOG_URL:-none}"
   fi
 
+  BUILD_CPU_MODEL="$(cpu_model)"
+  export BUILD_CPU_MODEL
+
   if [[ "${TRIGGER_TYPE}" != "manual" || "${VERBOSE_FLAG}" == "true" ]]; then
     # Prints information about the machine and compiler. In manual builds this
     # information is almost never useful.
+    BUILD_MACHINE_INFO="$(
+      printf "%10s %s\n" "host:" "$(date -u --rfc-3339=seconds)"
+      printf "%10s %s\n" "google:" "$(date -ud "$(google_time)" --rfc-3339=seconds)"
+      printf "%10s %s\n" "kernel:" "$(uname -v)"
+      printf "%10s %s\n" "os:" "$(grep PRETTY_NAME /etc/os-release)"
+      printf "%10s %s\n" "cpu:" "${BUILD_CPU_MODEL}"
+      printf "%10s %s\n" "nproc:" "$(nproc)"
+      printf "%10s %s\n" "mem:" "$(mem_total)"
+      printf "%10s %s\n" "term:" "${TERM-}"
+      printf "%10s %s\n" "gcc:" "$(gcc --version 2>&1 | head -1)"
+      printf "%10s %s\n" "clang:" "$(clang --version 2>&1 | head -1)"
+      printf "%10s %s\n" "cc:" "$(cc --version 2>&1 | head -1)"
+    )"
+    export BUILD_MACHINE_INFO
     io::log_h1 "Machine Info"
-    printf "%10s %s\n" "host:" "$(date -u --rfc-3339=seconds)"
-    printf "%10s %s\n" "google:" "$(date -ud "$(google_time)" --rfc-3339=seconds)"
-    printf "%10s %s\n" "kernel:" "$(uname -v)"
-    printf "%10s %s\n" "os:" "$(grep PRETTY_NAME /etc/os-release)"
-    printf "%10s %s\n" "nproc:" "$(nproc)"
-    printf "%10s %s\n" "mem:" "$(mem_total)"
-    printf "%10s %s\n" "term:" "${TERM-}"
-    printf "%10s %s\n" "gcc:" "$(gcc --version 2>&1 | head -1)"
-    printf "%10s %s\n" "clang:" "$(clang --version 2>&1 | head -1)"
-    printf "%10s %s\n" "cc:" "$(cc --version 2>&1 | head -1)"
+    printf "%s\n" "${BUILD_MACHINE_INFO}"
   fi
 
   if [[ -n "${GCLOUD_SERVICE_ACCOUNT_KEY_FILE:-}" ]] && command -v gcloud >/dev/null 2>&1; then
@@ -311,6 +328,9 @@ if [[ -n "${CLOUD_FLAG}" ]]; then
   subs+=("_LOGS_BUCKET=${CLOUD_FLAG}_cloudbuild")
   subs+=("BRANCH_NAME=${BRANCH_NAME}")
   subs+=("COMMIT_SHA=${COMMIT_SHA}")
+  if [[ -n "${WORKER_POOL_FLAG}" ]]; then
+    subs+=("_WORKER_POOL=${WORKER_POOL_FLAG}")
+  fi
   printf "Substitutions:\n"
   printf "  %s\n" "${subs[@]}"
   args=(

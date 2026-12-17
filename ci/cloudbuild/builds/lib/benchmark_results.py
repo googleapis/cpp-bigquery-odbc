@@ -23,6 +23,7 @@ TIME_RE = re.compile(r"\[\s*OK\s*\]\s+(.+?)\s+\(([\d.]+)\s*(ns|us|ms|s)\)")
 METRIC_RE = re.compile(
     r"\[\s*METRIC\s*\]\s+(\S+)\s+\(([^)]+)\):\s*([\d.]+)\s*(ns|us|ms|s)"
 )
+MACHINE_INFO_RE = re.compile(r"^\s*(cpu|pool|nproc):\s*(.+?)\s*$")
 
 
 def clean_test_name(name):
@@ -95,6 +96,40 @@ def format_ms(value):
         return "N/A"
 
     return f"{value:.0f}ms"
+
+
+def parse_machine_info(path):
+    """Extract Machine Info metadata (such as cpu model) from benchmark output."""
+    path = Path(path)
+    if not path.exists():
+        return {}
+
+    info = {}
+    in_section = False
+    for line in path.read_text(errors="replace").splitlines():
+        if line.strip() == "=== Machine Info ===":
+            in_section = True
+            continue
+        if in_section:
+            if not line.strip() or line.startswith("=== "):
+                break
+            match = MACHINE_INFO_RE.match(line)
+            if match:
+                info[match.group(1)] = match.group(2)
+    return info
+
+
+def format_machine_info(info):
+    """Format Machine Info metadata for display in the summary header."""
+    cpu = info.get("cpu")
+    if not cpu:
+        return "N/A"
+    details = []
+    if info.get("nproc"):
+        details.append(f"{info['nproc']} vCPU")
+    if info.get("pool"):
+        details.append(info["pool"])
+    return f"{cpu} ({', '.join(details)})" if details else cpu
 
 
 def parse_gtest_output(path):
@@ -296,6 +331,10 @@ def main():
     current_data = parse_gtest_output(args.current)
     main_data = parse_gtest_output(args.main)
 
+    existing_info = parse_machine_info(args.existing)
+    current_info = parse_machine_info(args.current)
+    main_info = parse_machine_info(args.main)
+
     if not current_data:
         print(
             "WARNING: No current Google benchmark results were found. "
@@ -399,8 +438,17 @@ def main():
         except Exception:
             commit_sha = "unknown"
 
+    machine_header = ""
+    if any(info.get("cpu") for info in (existing_info, current_info, main_info)):
+        machine_header = (
+            f"\n- **{h2} CPU:** `{format_machine_info(existing_info)}`\n"
+            f"- **{h3} CPU:** `{format_machine_info(current_info)}`\n"
+            f"- **{h4} CPU:** `{format_machine_info(main_info)}`\n"
+        )
+
     table = (
-        f"Commit ID: `{commit_sha}`\n\n"
+        f"Commit ID: `{commit_sha}`\n"
+        f"{machine_header}\n"
         f"*Percentages in **{h3}** show change relative to "
         f"**{h2}**. Percentages in **{h4}** show change relative "
         f"to **{h3}**. Negative values indicate improvement "
