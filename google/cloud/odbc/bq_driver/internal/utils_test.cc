@@ -1386,6 +1386,21 @@ TEST(PopulateOutputConnectionString, EmptyStringWithIsConnStrEmptyFalse) {
     }
   }
 
+  // Larger non-null buffer: writes only NUL without appending ';'.
+  {
+    SQLCHAR guard[20];
+    std::memset(guard, 0xAA, sizeof(guard));
+    SQLSMALLINT out_conn_str_len = -1;
+    auto result = PopulateOutputConnectionString(guard + 2, 16,
+                                                 &out_conn_str_len, empty_conn,
+                                                 /*is_conn_str_empty=*/false);
+    EXPECT_TRUE(result.ok());
+    EXPECT_EQ(out_conn_str_len, 0);
+    EXPECT_EQ(guard[1], 0xAA);
+    EXPECT_EQ(guard[2], '\0');
+    EXPECT_EQ(guard[3], 0xAA);
+  }
+
   // nullptr output buffer with length pointer: succeeds with length 0.
   {
     SQLSMALLINT out_conn_str_len = -1;
@@ -1395,6 +1410,108 @@ TEST(PopulateOutputConnectionString, EmptyStringWithIsConnStrEmptyFalse) {
     EXPECT_TRUE(result.ok());
     EXPECT_EQ(out_conn_str_len, 0);
   }
+
+  // nullptr output buffer and nullptr length pointer: succeeds without writing.
+  {
+    auto result =
+        PopulateOutputConnectionString(nullptr, 0, nullptr, empty_conn,
+                                       /*is_conn_str_empty=*/false);
+    EXPECT_TRUE(result.ok());
+  }
+}
+
+TEST(PopulateOutputConnectionString, TruncationPreservesUtf8Boundaries) {
+  struct BoundaryCase {
+    SQLSMALLINT buflen;
+    char const* expected_out;
+    bool expect_ok;
+  };
+  auto check_cases = [](std::string conn_string, SQLSMALLINT full_len,
+                        std::vector<BoundaryCase> const& cases) {
+    for (BoundaryCase const& tc : cases) {
+      std::vector<SQLCHAR> guard(static_cast<size_t>(tc.buflen) + 4, 0xAA);
+      SQLSMALLINT out_conn_str_len = -1;
+      auto result = PopulateOutputConnectionString(
+          guard.data() + 2, tc.buflen, &out_conn_str_len, conn_string);
+      EXPECT_EQ(out_conn_str_len, full_len) << "buflen=" << tc.buflen;
+      if (tc.expect_ok) {
+        EXPECT_TRUE(result.ok()) << "buflen=" << tc.buflen;
+      } else {
+        EXPECT_EQ(result.sql_state, SQLStates::k_01004())
+            << "buflen=" << tc.buflen;
+        EXPECT_EQ(result.CalculateReturnCode(), SQL_SUCCESS_WITH_INFO)
+            << "buflen=" << tc.buflen;
+      }
+      std::string const actual(reinterpret_cast<char const*>(guard.data() + 2));
+      EXPECT_EQ(actual, tc.expected_out) << "buflen=" << tc.buflen;
+      EXPECT_TRUE(Utf8ToUtf16(actual).Ok()) << "buflen=" << tc.buflen;
+      EXPECT_EQ(guard[1], 0xAA) << "buflen=" << tc.buflen;
+      EXPECT_EQ(guard[2 + actual.size()], '\0') << "buflen=" << tc.buflen;
+      EXPECT_EQ(guard[2 + actual.size() + 1], 0xAA) << "buflen=" << tc.buflen;
+    }
+  };
+
+  // 2-byte UTF-8: "a" + U+00E9 + ";" (4 bytes).
+  check_cases("a\xC3\xA9", 4,
+              std::vector<BoundaryCase>{
+                  BoundaryCase{1, "", false},
+                  BoundaryCase{2, "a", false},
+                  BoundaryCase{3, "a", false},
+                  BoundaryCase{4, "a\xC3\xA9", false},
+                  BoundaryCase{5, "a\xC3\xA9;", true},
+              });
+
+  // 3-byte UTF-8: U+20AC + ";" (4 bytes).
+  check_cases("\xE2\x82\xAC", 4,
+              std::vector<BoundaryCase>{
+                  BoundaryCase{1, "", false},
+                  BoundaryCase{2, "", false},
+                  BoundaryCase{3, "", false},
+                  BoundaryCase{4, "\xE2\x82\xAC", false},
+                  BoundaryCase{5, "\xE2\x82\xAC;", true},
+              });
+
+  // 4-byte UTF-8: "a" + U+1F600 + ";" (6 bytes).
+  check_cases("a\xF0\x9F\x98\x80", 6,
+              std::vector<BoundaryCase>{
+                  BoundaryCase{1, "", false},
+                  BoundaryCase{2, "a", false},
+                  BoundaryCase{3, "a", false},
+                  BoundaryCase{4, "a", false},
+                  BoundaryCase{5, "a", false},
+                  BoundaryCase{6, "a\xF0\x9F\x98\x80", false},
+                  BoundaryCase{7, "a\xF0\x9F\x98\x80;", true},
+              });
+}
+
+TEST(PopulateOutputConnectionString, TruncatesOverInt16MaxUtf8AtBoundary) {
+  constexpr SQLSMALLINT kMaxLen = std::numeric_limits<SQLSMALLINT>::max();
+  // "a" + 20,000 copies of U+00E9 (2 bytes each) = 40,001 bytes (40,002 with
+  // trailing ';'). Index 32,766 (kMaxLen - 1) lands on the continuation byte
+  // 0xA9 of the 16,383rd U+00E9, so copy_len must back up to 32,765.
+  std::string conn_string = "a";
+  conn_string.reserve(40002);
+  for (int i = 0; i < 20000; ++i) {
+    conn_string.append("\xC3\xA9");
+  }
+
+  std::vector<SQLCHAR> out_buf(static_cast<size_t>(kMaxLen), 0xAA);
+  SQLSMALLINT out_conn_str_len = 0;
+  auto result = PopulateOutputConnectionString(out_buf.data(), kMaxLen,
+                                               &out_conn_str_len, conn_string);
+
+  EXPECT_EQ(result.sql_state, SQLStates::k_01004());
+  EXPECT_EQ(result.CalculateReturnCode(), SQL_SUCCESS_WITH_INFO);
+  EXPECT_EQ(out_conn_str_len, kMaxLen);
+
+  size_t const expected_bytes = static_cast<size_t>(kMaxLen) - 2;  // 32,765
+  EXPECT_EQ(out_buf[expected_bytes], '\0');
+  EXPECT_EQ(out_buf[expected_bytes + 1], 0xAA);
+  std::string const actual(reinterpret_cast<char const*>(out_buf.data()));
+  EXPECT_EQ(actual.size(), expected_bytes);
+  auto wide = Utf8ToUtf16(actual);
+  ASSERT_TRUE(wide.Ok());
+  EXPECT_EQ(wide->size(), 1U + 16382U);
 }
 
 TEST(Base64Encode, Success) {

@@ -510,4 +510,29 @@ TEST_F(DriverFormTest, SelectionChangeKeepsLongProjectAndDatasetIds) {
   EXPECT_EQ(form->GetDatasetName(), long_dataset);
 }
 
+TEST(DriverFormResetToDefaultsTest, ClearsStaleProxyState) {
+  std::string const encrypted_pwd = EncryptPassword("proxy-secret");
+  ASSERT_FALSE(encrypted_pwd.empty());
+  {
+    DriverForm prior_form;
+    Section const proxy_attrs = {
+        {"ProxyEnable", "1"},
+        {"ProxyHost", "proxy.example.com"},
+        {"ProxyPort", "8080"},
+        {"ProxyUid", "proxy-user"},
+        {"ProxyPwd_Enc", encrypted_pwd},
+    };
+    prior_form.GetProxyOptions()->SetValues(proxy_attrs);
+    ASSERT_EQ(prior_form.GetProxyOptions()->GetProxyPass(), "proxy-secret");
+  }
+
+  DriverForm fresh_form;
+  fresh_form.ResetToDefaults();
+  EXPECT_EQ(fresh_form.GetProxyOptions()->GetProxyCheck(), "0");
+  EXPECT_TRUE(fresh_form.GetProxyOptions()->GetProxyHost().empty());
+  EXPECT_TRUE(fresh_form.GetProxyOptions()->GetProxyPort().empty());
+  EXPECT_TRUE(fresh_form.GetProxyOptions()->GetProxyUsername().empty());
+  EXPECT_TRUE(fresh_form.GetProxyOptions()->GetProxyPass().empty());
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal

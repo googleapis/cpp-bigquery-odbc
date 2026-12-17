@@ -2003,7 +2003,14 @@ StatusRecord PopulateOutputConnectionString(SQLCHAR* out_conn_str,
   auto const max_buf_len = static_cast<size_t>(out_conn_str_buflen);
   if (out_str_len >= max_buf_len) {
     if (max_buf_len > 0) {
-      size_t const copy_len = max_buf_len - 1;
+      size_t copy_len = max_buf_len - 1;
+      // Step back to a UTF-8 code-point boundary so truncation does not split
+      // a multi-byte UTF-8 sequence.
+      while (copy_len > 0 &&
+             (static_cast<unsigned char>(out_tmp_str[copy_len]) & 0xC0) ==
+                 0x80) {
+        --copy_len;
+      }
       if (copy_len > 0) {
         std::memcpy(out_conn_str, out_tmp_str.data(), copy_len);
       }

@@ -67,7 +67,6 @@ using google::cloud::odbc_internal::StatusRecord;
 using google::cloud::odbc_internal::StatusRecordOr;
 
 #ifdef _WIN32
-using google::cloud::odbc_bq_driver_internal::BuildConnectionString;
 using google::cloud::odbc_bq_driver_internal::DriverForm;
 #endif  // _WIN32
 
@@ -215,6 +214,7 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
 
   auto connection_params = *connection_params_status;
   DriverForm form(window_handle);
+  form.ResetToDefaults();
 
   std::string dsn_name = connection_params["DSN"];
   if (!dsn_name.empty()) {
@@ -269,12 +269,8 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
     return LogAndReturnCode(*handle_ref, status);
   }
 
-  std::string out_conn = BuildConnectionString(dsn_section);
-  if (out_conn.empty()) {
-    out_conn = conn_string;
-  }
   auto status_record = PopulateOutputConnectionString(
-      out_conn_str, out_conn_str_buflen, out_conn_str_len, out_conn,
+      out_conn_str, out_conn_str_buflen, out_conn_str_len, conn_string,
       /*is_conn_str_empty=*/false);
   if (!status_record.ok()) {
     LOG(ERROR) << "HandleDriverPrompt::PopulateOutputConnectionString:: "
