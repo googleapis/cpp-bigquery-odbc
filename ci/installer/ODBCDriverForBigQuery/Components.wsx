@@ -26,14 +26,18 @@ limitations under the License.
 
 <!-- Explicit security descriptor for INSTALLFOLDER and AssetsFolder, applied
      with PermissionEx (MsiLockPermissionsEx, Windows Installer 5.0) so a custom
-     install location does not inherit write access from its parent folder:
+     install location does not inherit write access from its parent folder,
+     while preserving the default C:\Program Files read+execute ACEs needed by
+     AppContainer / Microsoft Store applications (e.g., Store Power BI Desktop):
        O:S-1-5-32-544               Owner: Builtin Administrators
        G:S-1-5-18                   Group: SYSTEM
        D:PAI                        Protected DACL (no inheritance from parent), auto-inherited
        (A;OICI;FA;;;S-1-5-18)       Allow SYSTEM: Full Access
        (A;OICI;FA;;;S-1-5-32-544)   Allow Builtin Administrators: Full Access
-       (A;OICI;FRFX;;;S-1-5-32-545) Allow Builtin Users: File Read + Execute -->
-<?define InstallFolderSddl = "O:S-1-5-32-544G:S-1-5-18D:PAI(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)(A;OICI;FRFX;;;S-1-5-32-545)" ?>
+       (A;OICI;FRFX;;;S-1-5-32-545) Allow Builtin Users: File Read + Execute
+       (A;OICI;FRFX;;;S-1-15-2-1)   Allow All Application Packages: File Read + Execute
+       (A;OICI;FRFX;;;S-1-15-2-2)   Allow All Restricted Application Packages: File Read + Execute -->
+<?define InstallFolderSddl = "O:S-1-5-32-544G:S-1-5-18D:PAI(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)(A;OICI;FRFX;;;S-1-5-32-545)(A;OICI;FRFX;;;S-1-15-2-1)(A;OICI;FRFX;;;S-1-15-2-2)" ?>
 
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
