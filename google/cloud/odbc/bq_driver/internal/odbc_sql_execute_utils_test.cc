@@ -1121,7 +1121,7 @@ TEST(HtapiArrowValidationTest,
     bool emitted = false;
     auto stream = google::cloud::internal::MakeStreamRange<ReadRowsResponse>(
         [emitted, serialized_batch]() mutable
-            -> absl::variant<google::cloud::Status, ReadRowsResponse> {
+        -> absl::variant<google::cloud::Status, ReadRowsResponse> {
           if (emitted) {
             return google::cloud::Status{};
           }

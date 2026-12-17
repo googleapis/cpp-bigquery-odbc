@@ -681,8 +681,6 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
   }
 
   auto connection_params_resp = *connection_params_resp_status;
-  StripSkipHtapiArrowValidationKey(connection_params_resp,
-                                   "SQLBrowseConnectInternal");
 
   Section conn_str_params;
   for (auto const& it : connection_params_resp) {
@@ -702,6 +700,12 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
                << validation_status.message;
     return LogAndReturnCode(*handle_ref, validation_status);
   }
+
+  // Defense-in-depth after ValidateAllowedAttributes so SQLBrowseConnect still
+  // rejects SkipHtapiArrowValidation as a non-requested attribute.
+  StripSkipHtapiArrowValidationKey(connection_params_resp,
+                                   "SQLBrowseConnectInternal");
+  StripSkipHtapiArrowValidationKey(dsn_section, "SQLBrowseConnectInternal");
 
   std::string dsn_name = dsn_section["DSN"];
   if (!dsn_name.empty()) {

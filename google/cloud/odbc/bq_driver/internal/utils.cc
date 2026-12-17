@@ -2296,21 +2296,6 @@ bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
 
 bool IsAsciiAlnum(char c) { return IsAsciiAlpha(c) || IsAsciiDigit(c); }
 
-bool IsAsciiSpace(char c) {
-  return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' ||
-         c == '\f';
-}
-
-std::string_view TrimAsciiWhitespace(std::string_view s) {
-  while (!s.empty() && IsAsciiSpace(s.front())) {
-    s.remove_prefix(1);
-  }
-  while (!s.empty() && IsAsciiSpace(s.back())) {
-    s.remove_suffix(1);
-  }
-  return s;
-}
-
 std::string AsciiToLower(std::string_view s) {
   std::string out(s.data(), s.size());
   for (char& c : out) {
@@ -2383,7 +2368,9 @@ std::string ExtractPscReadApiEndpoint(std::string_view psc) {
                                        : psc.substr(start, comma - start);
     size_t const eq = token.find('=');
     if (eq != std::string_view::npos) {
-      std::string_view const key = TrimAsciiWhitespace(token.substr(0, eq));
+      // Match ODBCBQClient::CreateClientConnections verbatim (no whitespace
+      // trimming) so space-padded keys cannot create a parser mismatch.
+      std::string_view const key = token.substr(0, eq);
       if (key == "READ_API") {
         readapi_endpoint = std::string(token.substr(eq + 1));
       }

@@ -1380,5 +1380,28 @@ TEST(ConnectionHandle, ShouldValidateHtapiArrowBatchesPolicy) {
     handle.SetUp(dsn_section, "TestDSN");
     EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
   }
+
+  // Space-padded PSC READ_API keys are ignored by ODBCBQClient and must not
+  // bypass UniverseDomain or earlier custom PSC READ_API validation.
+  for (std::string const& psc : {"READ_API =bigquerystorage.googleapis.com",
+                                 "BIGQUERY=https://bigquery.tpc.example.com/, "
+                                 "READ_API=bigquerystorage.googleapis.com"}) {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] = psc;
+    dsn_section["UNIVERSEDOMAIN"] = "tpc.example.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches()) << "psc=" << psc;
+  }
+
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "READ_API=custom-psc.corp.internal, "
+        "READ_API=bigquerystorage.googleapis.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+  }
 }
 }  // namespace google::cloud::odbc_bq_driver_internal

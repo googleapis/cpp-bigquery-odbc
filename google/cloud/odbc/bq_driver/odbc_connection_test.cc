@@ -778,7 +778,7 @@ TEST(SQLDriverConnectInternal,
 }
 
 TEST(SQLBrowseConnectInternal,
-     IgnoresConnStrSkipHtapiArrowValidationAndPreservesDsn) {
+     RejectsConnStrSkipHtapiArrowValidationAndPreservesDsn) {
   auto temp_dir = std::filesystem::temp_directory_path() /
                   "bq_odbc_skip_htapi_arrow_validation_browse_connect_test";
   std::error_code ec;
@@ -797,7 +797,7 @@ TEST(SQLBrowseConnectInternal,
   ScopedOdbcIniGuard odbcini_guard(temp_dir, odbc_ini.string());
 
   // Connection string cannot disable HTAPI Arrow validation via
-  // SQLBrowseConnect.
+  // SQLBrowseConnect and continues to be rejected as a non-requested attribute.
   {
     ConnectionHandle conn_handle = CreateConnectionHandle(false);
     std::string conn_str =
@@ -809,9 +809,8 @@ TEST(SQLBrowseConnectInternal,
         &conn_handle, ToSqlChar(conn_str.c_str()),
         static_cast<SQLSMALLINT>(conn_str.size()), out_conn_str,
         sizeof(out_conn_str), &out_conn_str_len);
-    EXPECT_EQ(status, SQL_NEED_DATA);
+    EXPECT_EQ(status, SQL_ERROR);
     EXPECT_FALSE(conn_handle.GetDsn().skip_htapi_arrow_validation);
-    EXPECT_TRUE(conn_handle.ShouldValidateHtapiArrowBatches());
   }
 
   // DSN-configured SkipHtapiArrowValidation=1 is preserved via
