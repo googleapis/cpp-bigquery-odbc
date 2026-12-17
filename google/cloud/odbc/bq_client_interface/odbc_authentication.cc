@@ -219,20 +219,35 @@ StatusRecordOr<std::shared_ptr<Credentials>> CreateExternalAuthCredentialsJSON(
   return ::google::cloud::MakeExternalAccountCredentials(contents, options);
 }
 
+StatusRecordOr<nlohmann::json> ParseByoidCredentialSourceJson(
+    std::string const& byoid_creds_source) {
+  auto parsed = nlohmann::json::parse(byoid_creds_source, /*cb=*/nullptr,
+                                      /*allow_exceptions=*/false);
+  if (parsed.is_discarded()) {
+    return StatusRecord{SQLStates::k_HY000(),
+                        "BYOID_CREDENTIALSOURCE is not a valid JSON string"};
+  }
+  if (!parsed.is_object() || parsed.empty()) {
+    return StatusRecord{
+        SQLStates::k_HY000(),
+        "BYOID_CREDENTIALSOURCE must be a non-empty JSON object"};
+  }
+  return parsed;
+}
+
 StatusRecordOr<nlohmann::json> CreateJsonCredsObject(
     std::string const& byoid_aud_url, std::string const& byoid_creds_source,
     std::string const& byoid_pool_user_project,
     std::string const& byoid_sub_token_type,
     std::string const& byoid_token_url) {
+  auto parsed_creds_source = ParseByoidCredentialSourceJson(byoid_creds_source);
+  if (!parsed_creds_source) {
+    return parsed_creds_source.GetStatusRecord();
+  }
   nlohmann::json json;
   json["type"] = "external_account";
   json["audience"] = byoid_aud_url;
-  try {
-    json["credential_source"] = nlohmann::json::parse(byoid_creds_source);
-  } catch (nlohmann::json::parse_error const&) {
-    return StatusRecord{SQLStates::k_HY000(),
-                        "BYOID_CREDENTIALSOURCE is not a valid JSON string"};
-  }
+  json["credential_source"] = std::move(*parsed_creds_source);
   json["subject_token_type"] = byoid_sub_token_type;
   json["token_url"] = byoid_token_url;
   if (!byoid_pool_user_project.empty()) {
@@ -319,8 +334,22 @@ Options MakeTokenValidationOptions(Options options) {
 
 StatusRecordOr<AccessToken> GetOAuth2Token(
     std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator> const&
-        generator) {
+        generator,
+    bool redact_error_details) {
   StatusOr<AccessToken> access_token = generator->GetToken();
+  if (!access_token && redact_error_details) {
+    // Redact connect-time upstream auth error details for External Account /
+    // BYOID so subject-token prefixes, local file snippets, and internal HTTP
+    // error bodies are not surfaced via ODBC diagnostic records
+    // (SQLGetDiagRec) or driver logs during connection establishment.
+    // Note: mid-session token refreshes performed internally by
+    // google-cloud-cpp clients via UnifiedCredentialsOption are outside this
+    // path and tracked separately.
+    StatusRecord record = StatusRecord::ConvertFrom(access_token.status());
+    record.message = "[BigQuery] Failed to obtain OAuth2 access token (" +
+                     StatusCodeToString(access_token.status().code()) + ")";
+    return record;
+  }
   return StatusRecordOr<AccessToken>::ConvertFromStatusOr(access_token);
 }
 

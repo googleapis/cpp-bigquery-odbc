@@ -22,6 +22,7 @@
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
+#include <optional>
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -141,7 +142,9 @@ class ConnectionHandle : public Handle {
   ConnectionHandle(ConnectionHandle&& connectionHandle) noexcept;
   ConnectionHandle& operator=(ConnectionHandle&& connectionHandle) noexcept;
 
-  odbc_internal::StatusRecord Connect(Authentication& auth);
+  odbc_internal::StatusRecord Connect(
+      Authentication& auth,
+      std::optional<ByoidHostPolicy> host_policy = std::nullopt);
 
   inline void Disconnect() {
     is_connected_ = false;
@@ -197,7 +200,8 @@ class ConnectionHandle : public Handle {
       std::string const& byoid_aud_url, std::string const& byoid_creds_src,
       std::string const& byoid_subj_token_type);
   static odbc_internal::StatusRecord ValidateExternalUser(
-      Authentication const& auth);
+      Authentication const& auth,
+      std::optional<ByoidHostPolicy> host_policy = std::nullopt);
 
  protected:
   bool is_connected_ = false;

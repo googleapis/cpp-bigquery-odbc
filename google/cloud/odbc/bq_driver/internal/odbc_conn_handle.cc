@@ -327,8 +327,19 @@ ConnectionHandle& ConnectionHandle::operator=(
 }
 
 StatusRecord ConnectionHandle::ValidateExternalUser(
-    Authentication const& auth) {
+    Authentication const& auth, std::optional<ByoidHostPolicy> host_policy) {
   if (auth.conn_props.auth_mechanism == OauthMechanism::kExternalUser) {
+    ByoidHostPolicy const policy =
+        host_policy.has_value() ? *host_policy : GetByoidHostPolicy();
+    if (policy == ByoidHostPolicy::kDisabled) {
+      LOG(ERROR) << "ConnectionHandle::ValidateExternalUser:: External account "
+                    "/ BYOID authentication is disabled by host administrator "
+                    "policy";
+      return StatusRecord{
+          SQLStates::k_HY000(),
+          "External account / BYOID authentication (OAuthMechanism=4) is "
+          "disabled by host administrator policy"};
+    }
     if (!auth.conn_props.credentials_file_path.empty()) {
       // KeyFilePath takes precedence.
       return StatusRecord::Ok();
@@ -342,9 +353,10 @@ StatusRecord ConnectionHandle::ValidateExternalUser(
   return StatusRecord::Ok();
 }
 
-StatusRecord ConnectionHandle::Connect(Authentication& auth) {
+StatusRecord ConnectionHandle::Connect(
+    Authentication& auth, std::optional<ByoidHostPolicy> host_policy) {
   // For external authentication, make sure either BYOID or JSON file is set.
-  auto validation_status = ValidateExternalUser(auth);
+  auto validation_status = ValidateExternalUser(auth, host_policy);
   if (!validation_status.ok()) {
     LOG(ERROR) << "ConnectionHandle::Connect::ValidateExternalUser:: "
                << validation_status.message;
@@ -548,6 +560,15 @@ odbc_internal::StatusRecord ConnectionHandle::ValidateBYOIDProperties(
                   "token type: "
                << byoid_subj_token_type;
     return StatusRecord{SQLStates::k_HY000(), "Invalid subject token type"};
+  }
+
+  // Validate that BYOID_CREDENTIALSOURCE parses as a non-empty JSON object.
+  auto parsed_creds_source = google::cloud::odbc_bigquery_client_interface::
+      ParseByoidCredentialSourceJson(byoid_creds_src);
+  if (!parsed_creds_source) {
+    LOG(ERROR) << "ConnectionHandle::ValidateBYOIDProperties:: "
+               << parsed_creds_source.GetStatusRecord().message;
+    return parsed_creds_source.GetStatusRecord();
   }
 
   return StatusRecord::Ok();

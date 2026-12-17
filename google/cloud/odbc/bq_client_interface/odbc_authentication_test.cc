@@ -208,6 +208,8 @@ class MockAccessTokenGenerator
 using google::cloud::internal::GetEnv;
 using google::cloud::odbc_testing_utils::StatusRecordIs;
 using ::testing::HasSubstr;
+using ::testing::Not;
+using ::testing::Return;
 
 TEST(ServiceAuthentication, InvalidPathFileDoesNotExist) {
   std::string invalid_path = "non_existing_key.json";
@@ -279,7 +281,7 @@ TEST(GetOAuth2Token, GetToken) {
   EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
 }
 
-TEST(GetOAuth2Token, Unauthenticated) {
+TEST(GetOAuth2Token, UnauthenticatedPreservesDetailsByDefault) {
   std::string const env_var = "something";
   ScopedEnvVar env_guard(kSelfSignedJwtEnvVar, env_var);
 
@@ -294,6 +296,42 @@ TEST(GetOAuth2Token, Unauthenticated) {
 
   EXPECT_THAT(token, StatusRecordIs(odbc_internal::SQLStates::k_28000(),
                                     HasSubstr("no access")));
+  EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
+}
+
+TEST(GetOAuth2Token, UnauthenticatedRedactsUpstreamDetailsWhenEnabled) {
+  std::string const env_var = "something";
+  ScopedEnvVar env_guard(kSelfSignedJwtEnvVar, env_var);
+  auto mock_generator = std::make_shared<MockAccessTokenGenerator>();
+  google::cloud::ErrorInfo error_info(
+      "TOKEN_EXCHANGE_FAILED", "sts.googleapis.com",
+      {{"subject_token", "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpX"},
+       {"token_url", "https://internal.example/token"}});
+  EXPECT_CALL(*mock_generator, GetToken())
+      .Times(1)
+      .WillOnce([&env_var, error_info]() {
+        EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
+        return Status(
+            StatusCode::kUnauthenticated,
+            "no access: subject_token=eyJhbGciOiJSUzI1NiIsInR5cCI6IkpX "
+            "body=root:x:0:0:root:/root:/bin/bash",
+            error_info);
+      });
+
+  odbc_internal::StatusRecordOr<AccessToken> token =
+      GetOAuth2Token(mock_generator, /*redact_error_details=*/true);
+
+  EXPECT_THAT(
+      token, StatusRecordIs(odbc_internal::SQLStates::k_28000(),
+                            HasSubstr("Failed to obtain OAuth2 access token")));
+  EXPECT_EQ(token.GetStatusRecord().native_error_code, 401);
+  EXPECT_THAT(token.GetStatusRecord().message, HasSubstr("UNAUTHENTICATED"));
+  EXPECT_THAT(token.GetStatusRecord().message, Not(HasSubstr("no access")));
+  EXPECT_THAT(token.GetStatusRecord().message,
+              Not(HasSubstr("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpX")));
+  EXPECT_THAT(token.GetStatusRecord().message, Not(HasSubstr("root:x:0:0")));
+  EXPECT_THAT(token.GetStatusRecord().message,
+              Not(HasSubstr("internal.example")));
   EXPECT_EQ(GetEnv(kSelfSignedJwtEnvVar).value_or(""), env_var);
 }
 
@@ -653,6 +691,44 @@ TEST(ValidationCredentials,
           .has<::google::cloud::oauth2_internal::DisableSelfSignedJWTOption>());
 }
 
+TEST(GetOAuth2Token, PreservesSqlStateAndScrubsHttpAndFileSnippets) {
+  struct Case {
+    StatusCode code;
+    std::string expected_sql_state;
+    SQLINTEGER expected_native_code;
+    std::string expected_code_name;
+  };
+  std::vector<Case> const cases = {
+      {StatusCode::kInvalidArgument, odbc_internal::SQLStates::k_42000(), 400,
+       "INVALID_ARGUMENT"},
+      {StatusCode::kPermissionDenied, odbc_internal::SQLStates::k_42000(), 403,
+       "PERMISSION_DENIED"},
+      {StatusCode::kInternal, odbc_internal::SQLStates::k_HY000(), 501,
+       "INTERNAL"},
+  };
+  for (auto const& c : cases) {
+    auto mock_generator = std::make_shared<MockAccessTokenGenerator>();
+    EXPECT_CALL(*mock_generator, GetToken())
+        .Times(1)
+        .WillOnce(Return(Status(
+            c.code,
+            "HTTP 500 raw-internal-secret-body /etc/shadow secret-prefix")));
+
+    odbc_internal::StatusRecordOr<AccessToken> token =
+        GetOAuth2Token(mock_generator, /*redact_error_details=*/true);
+
+    EXPECT_THAT(token, StatusRecordIs(c.expected_sql_state,
+                                      HasSubstr(c.expected_code_name)));
+    EXPECT_EQ(token.GetStatusRecord().native_error_code,
+              c.expected_native_code);
+    EXPECT_THAT(token.GetStatusRecord().message,
+                Not(HasSubstr("raw-internal-secret-body")));
+    EXPECT_THAT(token.GetStatusRecord().message, Not(HasSubstr("/etc/shadow")));
+    EXPECT_THAT(token.GetStatusRecord().message,
+                Not(HasSubstr("secret-prefix")));
+  }
+}
+
 TEST(ExternalAuthentication, InvalidPathFileDoesNotExist) {
   std::string invalid_path = "non_existing_key.json";
   auto credentials =
@@ -683,6 +759,35 @@ TEST(ExternalAuthentication, FailInvalidCredentialSourceJson) {
       StatusRecordIs(
           odbc_internal::SQLStates::k_HY000(),
           HasSubstr("BYOID_CREDENTIALSOURCE is not a valid JSON string")));
+}
+
+TEST(ExternalAuthentication, FailNonObjectCredentialSourceJson) {
+  std::vector<std::string> const non_object_payloads = {
+      "null", "true", "42", R"("string-value")", R"(["file", "/etc/passwd"])",
+      "{}",
+  };
+  for (std::string const& payload : non_object_payloads) {
+    auto json_result = CreateJsonCredsObject(
+        "test-aud", payload, "", "test-subj-token", "test-token-url");
+    EXPECT_THAT(
+        json_result,
+        StatusRecordIs(
+            odbc_internal::SQLStates::k_HY000(),
+            HasSubstr(
+                "BYOID_CREDENTIALSOURCE must be a non-empty JSON object")))
+        << "payload=" << payload;
+
+    auto creds_result = CreateCredentials(
+        {OauthMechanism::kExternalUser, "", "test-aud-url", payload, "",
+         "test-sub-token-type", "test-token-url"});
+    EXPECT_THAT(
+        creds_result,
+        StatusRecordIs(
+            odbc_internal::SQLStates::k_HY000(),
+            HasSubstr(
+                "BYOID_CREDENTIALSOURCE must be a non-empty JSON object")))
+        << "payload=" << payload;
+  }
 }
 
 TEST(CreateJsonCredsObject, WithPoolUser) {

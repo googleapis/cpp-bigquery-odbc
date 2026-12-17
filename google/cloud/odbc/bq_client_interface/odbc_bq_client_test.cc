@@ -25,6 +25,7 @@ namespace google::cloud::odbc_bigquery_client_interface {
 using google::cloud::odbc_bigquery_client_interface::ODBCBQClient;
 using google::cloud::odbc_testing_utils::StatusRecordIs;
 using ::testing::HasSubstr;
+using ::testing::Not;
 
 class ODBCBQClientTestPeer {
  public:
@@ -115,6 +116,49 @@ TEST(ODBCBQClient,
   EXPECT_EQ(connections->service_usage_connection->options()
                 .get<google::cloud::EndpointOption>(),
             "serviceusage.custom.example.com");
+}
+
+TEST(ODBCBQClient, ExternalUserRedactsGetOAuth2TokenErrors) {
+  ConnProps props{};
+  props.auth_mechanism = OauthMechanism::kExternalUser;
+  props.byoid_aud_url = "//iam.googleapis.com/projects/123/locations/global";
+  props.byoid_creds_src =
+      R"({"file": "/nonexistent/secret-byoid-token-path-marker"})";
+  props.byoid_subj_token_type = kSubTokenTypeDefault;
+  props.byoid_token_url = kDefaultTokenUrl;
+
+  auto odbc_bq_client = ODBCBQClient::CreateBQClient(props);
+  ASSERT_STATUS_RECORD_OK(odbc_bq_client);
+
+  auto token = (*odbc_bq_client)->GetOAuth2Token();
+  ASSERT_FALSE(token.Ok());
+  EXPECT_THAT(token.GetStatusRecord().message,
+              HasSubstr("Failed to obtain OAuth2 access token"));
+  EXPECT_THAT(token.GetStatusRecord().message,
+              Not(HasSubstr("secret-byoid-token-path-marker")));
+}
+
+TEST(ODBCBQClient, ServiceAccountPreservesGetOAuth2TokenErrors) {
+  auto key_path = std::filesystem::temp_directory_path() /
+                  "odbc_bq_client_invalid_sa_key_test.json";
+  {
+    std::ofstream out(key_path);
+    out << R"({"not_valid_service_account": true})";
+  }
+
+  ConnProps props{};
+  props.auth_mechanism = OauthMechanism::kServiceAccount;
+  props.credentials_file_path = key_path.string();
+
+  auto odbc_bq_client = ODBCBQClient::CreateBQClient(props);
+  ASSERT_STATUS_RECORD_OK(odbc_bq_client);
+
+  auto token = (*odbc_bq_client)->GetOAuth2Token();
+  std::filesystem::remove(key_path);
+
+  ASSERT_FALSE(token.Ok());
+  EXPECT_THAT(token.GetStatusRecord().message,
+              Not(HasSubstr("Failed to obtain OAuth2 access token")));
 }
 
 #ifdef _WIN32

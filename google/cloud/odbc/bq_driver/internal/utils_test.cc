@@ -26,6 +26,10 @@
 #include <random>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -209,6 +213,14 @@ TEST(Parsing, ParseConfigIncorrectPath) {
 #endif  // _WIN32
   EXPECT_TRUE((*sections)->empty());
 }
+
+#ifndef _WIN32
+TEST(Parsing, ParseConfigDirectoryReturnsEmpty) {
+  auto sections = ParseConfig(fs::temp_directory_path().string());
+  ASSERT_STATUS_RECORD_OK(sections);
+  EXPECT_TRUE((*sections)->empty());
+}
+#endif  // !_WIN32
 
 #ifndef _WIN32
 TEST(GetPathToOdbcIni, GetPathEnvVar) {
@@ -2309,6 +2321,213 @@ TEST(ParseConfigDsnAttributes, RejectsMissingEqualsOrEmptyKeyWithoutLeaking) {
     char const whitespace_only[] = "   \0";
     EXPECT_FALSE(ParseConfigDsnAttributes(whitespace_only).Ok());
   }
+}
+
+TEST(ByoidHostPolicy, ParseCanonicalAndInvalidValues) {
+  EXPECT_EQ(ParseByoidHostPolicy(""), ByoidHostPolicy::kAllow);
+  EXPECT_EQ(ParseByoidHostPolicy("   "), ByoidHostPolicy::kAllow);
+  EXPECT_EQ(ParseByoidHostPolicy("allow"), ByoidHostPolicy::kAllow);
+  EXPECT_EQ(ParseByoidHostPolicy("ALLOW"), ByoidHostPolicy::kAllow);
+  EXPECT_EQ(ParseByoidHostPolicy("  Allow  "), ByoidHostPolicy::kAllow);
+  EXPECT_EQ(ParseByoidHostPolicy("dsn_only"), ByoidHostPolicy::kDsnOnly);
+  EXPECT_EQ(ParseByoidHostPolicy("DSN_ONLY"), ByoidHostPolicy::kDsnOnly);
+  EXPECT_EQ(ParseByoidHostPolicy("disabled"), ByoidHostPolicy::kDisabled);
+  EXPECT_EQ(ParseByoidHostPolicy("DISABLED"), ByoidHostPolicy::kDisabled);
+  // Unrecognized values fail closed to kDisabled.
+  EXPECT_EQ(ParseByoidHostPolicy("invalid_policy"), ByoidHostPolicy::kDisabled);
+  EXPECT_EQ(ParseByoidHostPolicy("0"), ByoidHostPolicy::kDisabled);
+  EXPECT_EQ(ParseByoidHostPolicy("unknown"), ByoidHostPolicy::kDisabled);
+}
+
+TEST(ByoidHostPolicy, GetFromSectionsAndPrecedence) {
+  Sections sections;
+  EXPECT_EQ(GetByoidHostPolicyFromSections(sections), ByoidHostPolicy::kAllow);
+
+  sections["Driver"]["BYOIDPolicy"] = "dsn_only";
+  EXPECT_EQ(GetByoidHostPolicyFromSections(sections),
+            ByoidHostPolicy::kDsnOnly);
+
+  sections["Driver"]["byoidpolicy"] = "disabled";
+  EXPECT_EQ(GetByoidHostPolicyFromSections(sections),
+            ByoidHostPolicy::kDisabled);
+}
+
+#ifndef _WIN32
+TEST(ByoidHostPolicy, ResolveTakesMostRestrictiveAcrossConfigsAndEnv) {
+  auto temp_dir = fs::temp_directory_path() / "odbc_byoid_policy_resolve_test";
+  fs::create_directories(temp_dir);
+  ScopedTempDirGuard dir_guard{temp_dir};
+
+  auto sys_ini = temp_dir / "sys_googlebigqueryodbc.ini";
+  auto user_ini = temp_dir / "user_googlebigqueryodbc.ini";
+  {
+    std::ofstream out(sys_ini);
+    out << "[Driver]\nBYOIDPolicy=dsn_only\n";
+  }
+  {
+    std::ofstream out(user_ini);
+    out << "[Driver]\nBYOIDPolicy=allow\n";
+  }
+
+  // Lower-privilege ini or env cannot weaken a stricter admin ini policy.
+  EXPECT_EQ(ResolveByoidHostPolicy({sys_ini.string(), user_ini.string()},
+                                   std::optional<std::string>("allow")),
+            ByoidHostPolicy::kDsnOnly);
+
+  // Env can further tighten to disabled.
+  EXPECT_EQ(ResolveByoidHostPolicy({sys_ini.string(), user_ini.string()},
+                                   std::optional<std::string>("disabled")),
+            ByoidHostPolicy::kDisabled);
+
+  // Unset ini with env dsn_only enforces dsn_only.
+  EXPECT_EQ(ResolveByoidHostPolicy({user_ini.string()},
+                                   std::optional<std::string>("dsn_only")),
+            ByoidHostPolicy::kDsnOnly);
+
+  // Unset ini and unset env defaults to allow.
+  EXPECT_EQ(ResolveByoidHostPolicy({user_ini.string()}, std::nullopt),
+            ByoidHostPolicy::kAllow);
+}
+
+TEST(ByoidHostPolicy, ResolveFailsClosedOnDirectoryAndUnreadableConfig) {
+  auto temp_dir =
+      fs::temp_directory_path() / "odbc_byoid_policy_error_handling_test";
+  fs::create_directories(temp_dir);
+  ScopedTempDirGuard dir_guard{temp_dir};
+
+  // Missing config file (ENOENT) defaults to kAllow without throwing.
+  auto missing_ini = temp_dir / "does_not_exist.ini";
+  EXPECT_EQ(ResolveByoidHostPolicy({missing_ini.string()}, std::nullopt),
+            ByoidHostPolicy::kAllow);
+
+  // Directory path fails closed to kDisabled without throwing badbit.
+  EXPECT_EQ(ResolveByoidHostPolicy({temp_dir.string()}, std::nullopt),
+            ByoidHostPolicy::kDisabled);
+
+  // Unreadable existing config file (EACCES) fails closed to kDisabled rather
+  // than silently failing open to kAllow (skip when running as root, which
+  // bypasses DAC read permission checks).
+  if (geteuid() != 0) {
+    auto locked_ini = temp_dir / "locked_googlebigqueryodbc.ini";
+    {
+      std::ofstream out(locked_ini);
+      out << "[Driver]\nBYOIDPolicy=disabled\n";
+    }
+    struct ScopedChmodRestore {
+      std::string path;
+      ~ScopedChmodRestore() { chmod(path.c_str(), 0644); }
+    } chmod_guard{locked_ini.string()};
+    ASSERT_EQ(chmod(locked_ini.c_str(), 0000), 0);
+    EXPECT_EQ(ResolveByoidHostPolicy({locked_ini.string()}, std::nullopt),
+              ByoidHostPolicy::kDisabled);
+  }
+}
+#endif  // !_WIN32
+
+TEST(ByoidHostPolicy, RequiresCheckOnlyWhenByoidOrExternalAuthPresent) {
+  Section empty_section;
+  Section non_byoid = {{"OAUTHMECHANISM", "3"}, {"CATALOG", "my-proj"}};
+  EXPECT_FALSE(RequiresByoidHostPolicyCheck(empty_section, non_byoid));
+  EXPECT_FALSE(RequiresByoidHostPolicyCheck(non_byoid, non_byoid));
+
+  // Empty BYOID_* attribute values do not trigger BYOID policy checks.
+  Section empty_byoid_val = {{"OAUTHMECHANISM", "3"}, {"BYOID_TOKENURL", ""}};
+  EXPECT_FALSE(RequiresByoidHostPolicyCheck(empty_byoid_val, non_byoid));
+
+  // Effective OAuthMechanism=4 (e.g. from DSN) requires policy check.
+  Section dsn_external = {{"OAUTHMECHANISM", "4"}, {"CATALOG", "my-proj"}};
+  EXPECT_TRUE(RequiresByoidHostPolicyCheck(empty_section, dsn_external));
+
+  // Connection-string OAuthMechanism=4 requires policy check.
+  EXPECT_TRUE(RequiresByoidHostPolicyCheck(dsn_external, non_byoid));
+
+  // Any non-empty BYOID_* connection-string attribute requires policy check.
+  Section conn_byoid_attr = {
+      {"OAUTHMECHANISM", "3"},
+      {"BYOID_TOKENURL", "https://sts.googleapis.com/v1/token"},
+  };
+  EXPECT_TRUE(RequiresByoidHostPolicyCheck(conn_byoid_attr, non_byoid));
+}
+
+TEST(ByoidHostPolicy, IsExternalAuthMechanismMatchesStoiSemantics) {
+  EXPECT_TRUE(IsExternalAuthMechanismValue("4"));
+  EXPECT_TRUE(IsExternalAuthMechanismValue(" 4 "));
+  EXPECT_TRUE(IsExternalAuthMechanismValue("+4"));
+  EXPECT_TRUE(IsExternalAuthMechanismValue("04"));
+  EXPECT_TRUE(IsExternalAuthMechanismValue("4abc"));
+  EXPECT_FALSE(IsExternalAuthMechanismValue("0"));
+  EXPECT_FALSE(IsExternalAuthMechanismValue("3"));
+  EXPECT_FALSE(IsExternalAuthMechanismValue(""));
+  EXPECT_FALSE(IsExternalAuthMechanismValue("invalid"));
+}
+
+TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
+  Section conn_byoid = {
+      {"OAUTHMECHANISM", "4"},
+      {"BYOID_AUDIENCEURL", "//iam.googleapis.com/test"},
+      {"BYOID_CREDENTIALSOURCE", R"({"file":"/tmp/tok"})"},
+      {"BYOIDPOLICY", "allow"},
+  };
+  // Allow permits connection-string BYOID.
+  EXPECT_TRUE(ValidateByoidHostPolicy(conn_byoid, conn_byoid, "",
+                                      ByoidHostPolicy::kAllow)
+                  .ok());
+
+  // dsn_only rejects connection-string OAuthMechanism=4 / BYOID_* even when
+  // BYOIDPolicy=allow is smuggled in the connection string.
+  auto dsn_only_inline = ValidateByoidHostPolicy(conn_byoid, conn_byoid, "",
+                                                 ByoidHostPolicy::kDsnOnly);
+  EXPECT_EQ(dsn_only_inline.sql_state, SQLStates::k_HY000());
+
+  // dsn_only allows pre-configured DSN with OAuthMechanism=4 when connection
+  // string does not pass OAuthMechanism=4, BYOID_*, or KeyFilePath.
+  Section dsn_only_conn = {{"DSN", "MyByoidDsn"}, {"CATALOG", "my-proj"}};
+  Section effective_dsn_byoid = {
+      {"DSN", "MyByoidDsn"},
+      {"CATALOG", "my-proj"},
+      {"OAUTHMECHANISM", "4"},
+      {"BYOID_AUDIENCEURL", "//iam.googleapis.com/test"},
+      {"BYOID_CREDENTIALSOURCE", R"({"file":"/etc/tok"})"},
+  };
+  EXPECT_TRUE(ValidateByoidHostPolicy(dsn_only_conn, effective_dsn_byoid,
+                                      "MyByoidDsn", ByoidHostPolicy::kDsnOnly)
+                  .ok());
+
+  // dsn_only rejects connection-string override of BYOID_TOKENURL on a DSN.
+  Section override_token_url = {
+      {"DSN", "MyByoidDsn"},
+      {"BYOID_TOKENURL", "https://evil.example/token"},
+  };
+  EXPECT_EQ(ValidateByoidHostPolicy(override_token_url, effective_dsn_byoid,
+                                    "MyByoidDsn", ByoidHostPolicy::kDsnOnly)
+                .sql_state,
+            SQLStates::k_HY000());
+
+  // dsn_only rejects connection-string KeyFilePath override when effective
+  // DSN uses OAuthMechanism=4.
+  Section override_keyfile = {
+      {"DSN", "MyByoidDsn"},
+      {"KEYFILEPATH", "/tmp/attacker_ext.json"},
+  };
+  EXPECT_EQ(ValidateByoidHostPolicy(override_keyfile, effective_dsn_byoid,
+                                    "MyByoidDsn", ByoidHostPolicy::kDsnOnly)
+                .sql_state,
+            SQLStates::k_HY000());
+
+  // disabled rejects even pure DSN-configured OAuthMechanism=4.
+  EXPECT_EQ(ValidateByoidHostPolicy(dsn_only_conn, effective_dsn_byoid,
+                                    "MyByoidDsn", ByoidHostPolicy::kDisabled)
+                .sql_state,
+            SQLStates::k_HY000());
+
+  // Non-BYOID auth (OAuthMechanism=3) remains allowed under both policies.
+  Section adc_conn = {{"OAUTHMECHANISM", "3"}, {"CATALOG", "my-proj"}};
+  EXPECT_TRUE(
+      ValidateByoidHostPolicy(adc_conn, adc_conn, "", ByoidHostPolicy::kDsnOnly)
+          .ok());
+  EXPECT_TRUE(ValidateByoidHostPolicy(adc_conn, adc_conn, "",
+                                      ByoidHostPolicy::kDisabled)
+                  .ok());
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal

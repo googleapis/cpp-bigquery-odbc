@@ -41,7 +41,7 @@ std::string const kImpersonatedEmail = "impersonate@example.com";
 // BYOID Properties
 
 std::string const kAudienceUrl = "test-aud";
-std::string const kCredsSource = "~/workload/tkn.txt";
+std::string const kCredsSource = R"({"file": "~/workload/tkn.txt"})";
 std::string const kTokenUrl = "https://test-token-url";
 std::string const kSubTokenType = kSubTokenTypeIdToken;
 std::string const kUserPoolProject = "test-project";
@@ -240,6 +240,25 @@ TEST(ConnectionHandle, ValidateBYOIDPropertiesFailInvalidSubTokenType) {
   conn_handle.SetUp(dsn_section, kDsnName);
   auto result = conn_handle.ValidateDsnBYOIDProperties();
   EXPECT_EQ(result.message, "Invalid subject token type");
+}
+
+TEST(ConnectionHandle, ValidateBYOIDPropertiesFailMalformedOrNonObjectCredSrc) {
+  auto invalid_json = ConnectionHandle::ValidateBYOIDProperties(
+      kAudienceUrl, "not-json", kSubTokenType);
+  EXPECT_EQ(invalid_json.sql_state, SQLStates::k_HY000());
+  EXPECT_EQ(invalid_json.message,
+            "BYOID_CREDENTIALSOURCE is not a valid JSON string");
+
+  for (std::string const& payload :
+       {"null", "true", "123", R"("text")", R"([1,2])", "{}"}) {
+    auto non_object = ConnectionHandle::ValidateBYOIDProperties(
+        kAudienceUrl, payload, kSubTokenType);
+    EXPECT_EQ(non_object.sql_state, SQLStates::k_HY000())
+        << "payload=" << payload;
+    EXPECT_EQ(non_object.message,
+              "BYOID_CREDENTIALSOURCE must be a non-empty JSON object")
+        << "payload=" << payload;
+  }
 }
 
 TEST(ConnectionHandle, DsnSetupJobCreationRequired) {
@@ -680,7 +699,7 @@ TEST(ConnectionHandle, ValidateExternalUserSuccessByoidWithPoolUser) {
   Authentication auth;
   auth.conn_props.auth_mechanism = OauthMechanism::kExternalUser;
   auth.conn_props.byoid_aud_url = "test-aud";
-  auth.conn_props.byoid_creds_src = "test-creds";
+  auth.conn_props.byoid_creds_src = R"({"file": "test-creds"})";
   auth.conn_props.byoid_subj_token_type = kSubTokenTypeDefault;
   auth.conn_props.byoid_pool_user_project = "test-pool-user-project";
   auth.conn_props.byoid_token_url = kDefaultTokenUrl;
@@ -693,7 +712,7 @@ TEST(ConnectionHandle, ValidateExternalUserSuccessByoidWithoutPoolUser) {
   Authentication auth;
   auth.conn_props.auth_mechanism = OauthMechanism::kExternalUser;
   auth.conn_props.byoid_aud_url = "test-aud";
-  auth.conn_props.byoid_creds_src = "test-creds";
+  auth.conn_props.byoid_creds_src = R"({"file": "test-creds"})";
   auth.conn_props.byoid_subj_token_type = kSubTokenTypeDefault;
   auth.conn_props.byoid_token_url = kDefaultTokenUrl;
 
@@ -781,7 +800,7 @@ TEST(ConnectionHandle, ValidateExternalUserSuccessByoidJwtToken) {
   Authentication auth;
   auth.conn_props.auth_mechanism = OauthMechanism::kExternalUser;
   auth.conn_props.byoid_aud_url = "test-aud";
-  auth.conn_props.byoid_creds_src = "test-creds";
+  auth.conn_props.byoid_creds_src = R"({"file": "test-creds"})";
   auth.conn_props.byoid_subj_token_type =
       odbc_bigquery_client_interface::kSubTokenTypeJWT;
 
@@ -793,12 +812,34 @@ TEST(ConnectionHandle, ValidateExternalUserSuccessByoidSaml2Token) {
   Authentication auth;
   auth.conn_props.auth_mechanism = OauthMechanism::kExternalUser;
   auth.conn_props.byoid_aud_url = "test-aud";
-  auth.conn_props.byoid_creds_src = "test-creds";
+  auth.conn_props.byoid_creds_src = R"({"file": "test-creds"})";
   auth.conn_props.byoid_subj_token_type =
       odbc_bigquery_client_interface::kSubTokenTypeSaml2;
 
   StatusRecord status = ConnectionHandle::ValidateExternalUser(auth);
   EXPECT_TRUE(status.ok());
+}
+
+TEST(ConnectionHandle, ValidateExternalUserReusesProvidedHostPolicy) {
+  Authentication auth;
+  auth.conn_props.auth_mechanism = OauthMechanism::kExternalUser;
+  auth.conn_props.byoid_aud_url = "test-aud";
+  auth.conn_props.byoid_creds_src = R"({"file": "test-creds"})";
+  auth.conn_props.byoid_subj_token_type = kSubTokenTypeDefault;
+
+  // Explicit kDisabled blocks External User authentication.
+  StatusRecord disabled_status =
+      ConnectionHandle::ValidateExternalUser(auth, ByoidHostPolicy::kDisabled);
+  EXPECT_FALSE(disabled_status.ok());
+  EXPECT_EQ(disabled_status.sql_state, SQLStates::k_HY000());
+  EXPECT_NE(
+      disabled_status.message.find("disabled by host administrator policy"),
+      std::string::npos);
+
+  // Explicit kAllow is honored without re-evaluating GetByoidHostPolicy().
+  StatusRecord allow_status =
+      ConnectionHandle::ValidateExternalUser(auth, ByoidHostPolicy::kAllow);
+  EXPECT_TRUE(allow_status.ok());
 }
 
 TEST(ConnectionHandle, DsnSetupQueryPropertiesParsedCorrectly) {

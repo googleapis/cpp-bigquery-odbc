@@ -519,6 +519,64 @@ odbc_internal::StatusRecordOr<std::shared_ptr<Section>> GetDsnSection(
 
 std::string GetOdbcTraceConfigPath();
 
+// Host/admin-only policy controlling External Account / BYOID authentication
+// (OAuthMechanism=4 and BYOID_* attributes). Strictly configured out-of-band
+// via host configuration (googlebigqueryodbc.ini [Driver] / Windows Registry
+// HKLM\...\Driver) and/or the GOOGLE_BIGQUERY_ODBC_BYOID_POLICY environment
+// variable; never overridable via SQLDriverConnect or SQLBrowseConnect.
+enum class ByoidHostPolicy {
+  kAllow = 0,
+  kDsnOnly = 1,
+  kDisabled = 2,
+};
+
+inline std::string const kByoidPolicyKey = "BYOIDPolicy";
+inline std::string const kByoidPolicyEnvVar =
+    "GOOGLE_BIGQUERY_ODBC_BYOID_POLICY";
+
+// Parses a BYOID host policy string (case-insensitive): "allow" (or empty),
+// "dsn_only", or "disabled". Unrecognized values fail closed to kDisabled.
+ByoidHostPolicy ParseByoidHostPolicy(std::string_view value);
+
+// Reads BYOIDPolicy from the [Driver] section of a parsed config object.
+ByoidHostPolicy GetByoidHostPolicyFromSections(Sections const& sections);
+
+#ifndef _WIN32
+// Resolves the most restrictive BYOID host policy across the provided INI
+// config file paths and an optional environment variable value.
+ByoidHostPolicy ResolveByoidHostPolicy(
+    std::vector<std::string> const& config_paths,
+    std::optional<std::string> const& env_value);
+#endif  // !_WIN32
+
+// Returns the active out-of-band host BYOID policy, combining host config
+// (googlebigqueryodbc.ini / HKLM Registry) and
+// GOOGLE_BIGQUERY_ODBC_BYOID_POLICY using most-restrictive precedence so
+// lower-privilege overrides cannot weaken an administrator lockdown.
+ByoidHostPolicy GetByoidHostPolicy();
+
+// Returns true if an uppercased connection attribute key is a BYOID_* property.
+bool IsByoidAttributeKey(std::string_view upper_key);
+
+// Returns true if an OAuthMechanism attribute value parses as
+// OauthMechanism::kExternalUser (4), matching CreateAuth's stoi semantics.
+bool IsExternalAuthMechanismValue(std::string_view value);
+
+// Returns true if the connection string or merged effective section uses
+// External Account / BYOID authentication (OAuthMechanism=4) or passes any
+// non-empty BYOID_* attribute in the connection string, indicating that host
+// BYOID policy evaluation is required.
+bool RequiresByoidHostPolicyCheck(Section const& conn_str_upper_params,
+                                  Section const& effective_upper_section);
+
+// Enforces the host BYOID policy against connection-string attributes and the
+// merged effective DSN/connection section. Fails with SQLSTATE HY000 if
+// disallowed.
+odbc_internal::StatusRecord ValidateByoidHostPolicy(
+    Section const& conn_str_upper_params,
+    Section const& effective_upper_section, std::string const& dsn_name,
+    ByoidHostPolicy policy);
+
 std::string GetDefaultPemFile();
 
 // Translates an ODBC LIKE pattern into an RE2-compatible regex pattern.

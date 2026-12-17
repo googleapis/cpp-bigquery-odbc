@@ -953,6 +953,240 @@ TEST(SQLDriverConnectInternal,
   EXPECT_EQ(conn_handle.GetDsn().default_dataset, "conn-ds");
   EXPECT_EQ(conn_handle.GetDsn().o_auth_mechanism, "4");
 }
+
+namespace {
+
+struct ScopedEnvVarGuard {
+  std::string name;
+  absl::optional<std::string> orig_value;
+  ScopedEnvVarGuard(std::string env_name, std::string const& new_value)
+      : name(std::move(env_name)),
+        orig_value(google::cloud::internal::GetEnv(name.c_str())) {
+    google::cloud::odbc_bigquery_client_interface::SetEnv(name.c_str(),
+                                                          new_value);
+  }
+  ~ScopedEnvVarGuard() {
+    if (orig_value) {
+      google::cloud::odbc_bigquery_client_interface::SetEnv(name.c_str(),
+                                                            *orig_value);
+    } else {
+      google::cloud::odbc_bigquery_client_interface::UnsetEnv(name.c_str());
+    }
+  }
+};
+
+}  // namespace
+
+TEST(SQLDriverConnectInternal, HostPolicyDsnOnlyBlocksInlineByoidAndOverrides) {
+  auto temp_dir =
+      std::filesystem::temp_directory_path() / "odbc_byoid_dsn_only_test";
+  std::filesystem::create_directories(temp_dir);
+  auto odbc_ini = temp_dir / "odbc.ini";
+  auto driver_ini = temp_dir / "googlebigqueryodbc.ini";
+  {
+    std::ofstream out(odbc_ini);
+    out << "[ByoidDsn]\n"
+        << "Catalog=dsn-catalog\n"
+        << "OAuthMechanism=4\n"
+        << "BYOID_AudienceUrl=//iam.googleapis.com/test\n"
+        << "BYOID_CredentialSource=not-valid-json\n";
+  }
+  {
+    std::ofstream out(driver_ini);
+    out << "[Driver]\n"
+        << "BYOIDPolicy=dsn_only\n";
+  }
+  ScopedOdbcIniGuard odbc_guard(temp_dir, odbc_ini.string());
+  ScopedEnvVarGuard driver_ini_guard("GOOGLEBIGQUERYODBCINI",
+                                     driver_ini.string());
+
+  // 1. Inline BYOID in connection string is blocked even with BYOIDPolicy=allow
+  //    smuggled in the connection string.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=4;"
+        "BYOIDPolicy=allow;BYOID_AudienceUrl=//iam.googleapis.com/test;"
+        "BYOID_CredentialSource={{\"file\":\"/tmp/tok\"}};";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "restricted to DSN configuration"),
+              std::string::npos);
+  }
+
+  // 2. Overriding a BYOID attribute on a DSN via connection string is blocked.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DSN=ByoidDsn;BYOID_TokenUrl=https://evil.example/token;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "restricted to DSN configuration"),
+              std::string::npos);
+  }
+
+  // 3. Pure DSN-based BYOID passes the host policy check and proceeds to
+  //    BYOID JSON validation (proving it was not blocked by host policy).
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str = "DSN=ByoidDsn;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "BYOID_CREDENTIALSOURCE is not a valid JSON"),
+              std::string::npos);
+  }
+}
+
+TEST(SQLDriverConnectInternal, HostPolicyDisabledBlocksAllByoidIncludingDsn) {
+  auto temp_dir =
+      std::filesystem::temp_directory_path() / "odbc_byoid_disabled_test";
+  std::filesystem::create_directories(temp_dir);
+  auto odbc_ini = temp_dir / "odbc.ini";
+  {
+    std::ofstream out(odbc_ini);
+    out << "[ByoidDsn]\n"
+        << "Catalog=dsn-catalog\n"
+        << "OAuthMechanism=4\n"
+        << "BYOID_AudienceUrl=//iam.googleapis.com/test\n"
+        << "BYOID_CredentialSource={\"file\":\"/tmp/tok\"}\n";
+  }
+  ScopedOdbcIniGuard odbc_guard(temp_dir, odbc_ini.string());
+  ScopedEnvVarGuard env_guard("GOOGLE_BIGQUERY_ODBC_BYOID_POLICY", "disabled");
+
+  // SQLDriverConnect with DSN-configured BYOID is blocked.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str = "DSN=ByoidDsn;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "disabled by host administrator policy"),
+              std::string::npos);
+  }
+
+  // SQLConnect with DSN-configured BYOID is also blocked.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string dsn = "ByoidDsn";
+    auto status = SQLConnectInternal(&conn_handle, ToSqlChar(dsn.c_str()),
+                                     SQL_NTS, nullptr, 0, nullptr, 0);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "disabled by host administrator policy"),
+              std::string::npos);
+  }
+
+  // SQLBrowseConnect with inline BYOID is also blocked.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=4;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLBrowseConnectInternal(
+        &conn_handle, ToSqlChar(conn_str.c_str()),
+        static_cast<SQLSMALLINT>(conn_str.size()), out_conn_str,
+        sizeof(out_conn_str), &out_conn_str_len);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "disabled by host administrator policy"),
+              std::string::npos);
+  }
+}
+
+TEST(SQLDriverConnectInternal,
+     DirectoryDriverIniFailsClosedForByoidWithoutAffectingNonByoid) {
+  auto temp_dir =
+      std::filesystem::temp_directory_path() / "odbc_byoid_dir_ini_test";
+  std::filesystem::create_directories(temp_dir);
+  ScopedOdbcIniGuard dir_guard(temp_dir, (temp_dir / "odbc.ini").string());
+  // Point GOOGLEBIGQUERYODBCINI at a directory rather than a regular file.
+  ScopedEnvVarGuard driver_ini_guard("GOOGLEBIGQUERYODBCINI",
+                                     temp_dir.string());
+
+  // 1. BYOID connection fails closed to disabled without throwing badbit.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=4;"
+        "BYOID_AudienceUrl=//iam.googleapis.com/test;"
+        "BYOID_CredentialSource={{\"file\":\"/tmp/tok\"}};";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "disabled by host administrator policy"),
+              std::string::npos);
+  }
+
+  // 2. Non-BYOID connection skips BYOID host policy lookup and proceeds
+  //    normally to credential loading (failing on the nonexistent key file).
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER={Google BigQuery ODBC Driver};OAuthMechanism=0;"
+        "KeyFilePath=/nonexistent/service_account_key.json;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "Could not open Service Account key file"),
+              std::string::npos);
+  }
+}
 #endif  // !_WIN32
 
 namespace {
