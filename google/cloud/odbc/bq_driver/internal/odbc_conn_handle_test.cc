@@ -169,6 +169,27 @@ TEST(ConnectionHandle, DsnSetupByoid) {
   EXPECT_EQ(actual.byoid_token_url, kTokenUrl);
 }
 
+TEST(ConnectionHandle, DsnSetupByoidDefaultTokenUrlUsesUniverseDomain) {
+  {
+    ConnectionHandle conn_handle;
+    Section dsn_section;
+    dsn_section["UNIVERSEDOMAIN"] = "S3NSAPIS.FR";
+    conn_handle.SetUp(dsn_section, kDsnName);
+    EXPECT_EQ(conn_handle.GetDsn().byoid_token_url,
+              "https://sts.s3nsapis.fr/v1/token");
+  }
+
+  {
+    ConnectionHandle conn_handle;
+    Section dsn_section;
+    dsn_section["UNIVERSEDOMAIN"] = "s3nsapis.fr";
+    dsn_section["BYOID_TOKENURL"] = "https://sts-psc.p.s3nsapis.fr/v1/token";
+    conn_handle.SetUp(dsn_section, kDsnName);
+    EXPECT_EQ(conn_handle.GetDsn().byoid_token_url,
+              "https://sts-psc.p.s3nsapis.fr/v1/token");
+  }
+}
+
 TEST(ConnectionHandle, ValidateBYOIDPropertiesSuccess) {
   ConnectionHandle conn_handle;
   Section dsn_section;

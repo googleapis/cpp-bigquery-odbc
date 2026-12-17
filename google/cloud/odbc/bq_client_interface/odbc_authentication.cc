@@ -25,6 +25,8 @@
 #include "google/cloud/status_or.h"
 #include "google/cloud/universe_domain_options.h"
 #include "absl/log/log.h"
+#include "absl/strings/ascii.h"
+#include "absl/strings/str_cat.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <iterator>
@@ -219,6 +221,14 @@ StatusRecordOr<std::shared_ptr<Credentials>> CreateExternalAuthCredentialsJSON(
   return ::google::cloud::MakeExternalAccountCredentials(contents, options);
 }
 
+std::string DefaultByoidTokenUrl(absl::string_view universe_domain) {
+  if (universe_domain.empty()) {
+    return kDefaultTokenUrl;
+  }
+  return absl::StrCat("https://sts.", absl::AsciiStrToLower(universe_domain),
+                      "/v1/token");
+}
+
 StatusRecordOr<nlohmann::json> ParseByoidCredentialSourceJson(
     std::string const& byoid_creds_source) {
   auto parsed = nlohmann::json::parse(byoid_creds_source, /*cb=*/nullptr,
@@ -238,18 +248,25 @@ StatusRecordOr<nlohmann::json> ParseByoidCredentialSourceJson(
 StatusRecordOr<nlohmann::json> CreateJsonCredsObject(
     std::string const& byoid_aud_url, std::string const& byoid_creds_source,
     std::string const& byoid_pool_user_project,
-    std::string const& byoid_sub_token_type,
-    std::string const& byoid_token_url) {
+    std::string const& byoid_sub_token_type, std::string const& byoid_token_url,
+    std::string const& universe_domain) {
   auto parsed_creds_source = ParseByoidCredentialSourceJson(byoid_creds_source);
   if (!parsed_creds_source) {
     return parsed_creds_source.GetStatusRecord();
   }
+  std::string const effective_universe_domain =
+      universe_domain.empty() ? std::string(kDefaultUniverseDomain)
+                              : absl::AsciiStrToLower(universe_domain);
+  std::string const effective_token_url =
+      byoid_token_url.empty() ? DefaultByoidTokenUrl(effective_universe_domain)
+                              : byoid_token_url;
   nlohmann::json json;
   json["type"] = "external_account";
   json["audience"] = byoid_aud_url;
   json["credential_source"] = std::move(*parsed_creds_source);
   json["subject_token_type"] = byoid_sub_token_type;
-  json["token_url"] = byoid_token_url;
+  json["token_url"] = effective_token_url;
+  json["universe_domain"] = effective_universe_domain;
   if (!byoid_pool_user_project.empty()) {
     json["workforce_pool_user_project"] = byoid_pool_user_project;
   }
@@ -267,10 +284,15 @@ CreateExternalAccountAuthenticationBYOID(ConnProps const& conn_props,
                         "Unable to create external auth credentials: Required "
                         "BYOID Properties are not set "};
   }
+  std::string universe_domain =
+      options.get<::google::cloud::internal::UniverseDomainOption>();
+  if (universe_domain.empty()) {
+    universe_domain = conn_props.gcd.universe_domain;
+  }
   StatusRecordOr<nlohmann::json> json_creds = CreateJsonCredsObject(
       conn_props.byoid_aud_url, conn_props.byoid_creds_src,
       conn_props.byoid_pool_user_project, conn_props.byoid_subj_token_type,
-      conn_props.byoid_token_url);
+      conn_props.byoid_token_url, universe_domain);
   if (!json_creds) {
     LOG(ERROR)
         << "CreateExternalAccountAuthenticationBYOID::CreateJsonCredsObject:: "

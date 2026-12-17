@@ -83,7 +83,8 @@ struct ConnProps {
   // urn:ietf:params:oauth:tokentype:id_token.
   std::string byoid_subj_token_type;
   // The URI used to generate authentication tokens. Defaults to
-  // https://sts.googleapis.com/v1/token.
+  // https://sts.<universe_domain>/v1/token
+  // (https://sts.googleapis.com/v1/token when UniverseDomain is unset).
   std::string byoid_token_url;
   std::string quota_project_id;
   SslCredentials ssl_credentials;
@@ -134,14 +135,16 @@ odbc_internal::StatusRecordOr<AccessToken> GetOAuth2Token(
 ///////////////////////////////////////////////
 // Helper functions for external authentication
 ///////////////////////////////////////////////
+std::string DefaultByoidTokenUrl(absl::string_view universe_domain);
+
 odbc_internal::StatusRecordOr<nlohmann::json> ParseByoidCredentialSourceJson(
     std::string const& byoid_creds_source);
 
 odbc_internal::StatusRecordOr<nlohmann::json> CreateJsonCredsObject(
     std::string const& byoid_aud_url, std::string const& byoid_creds_source,
     std::string const& byoid_pool_user_project,
-    std::string const& byoid_sub_token_type,
-    std::string const& byoid_token_url);
+    std::string const& byoid_sub_token_type, std::string const& byoid_token_url,
+    std::string const& universe_domain = "");
 
 }  // namespace google::cloud::odbc_bigquery_client_interface
 

@@ -22,7 +22,7 @@
 
 namespace google::cloud::odbc_bq_driver_internal {
 
-using google::cloud::odbc_bigquery_client_interface::kDefaultTokenUrl;
+using google::cloud::odbc_bigquery_client_interface::DefaultByoidTokenUrl;
 using google::cloud::odbc_bigquery_client_interface::kSubTokenTypeAws4;
 using google::cloud::odbc_bigquery_client_interface::kSubTokenTypeDefault;
 using google::cloud::odbc_bigquery_client_interface::kSubTokenTypeIdToken;
@@ -253,7 +253,7 @@ void ConnectionHandle::SetUp(Section& dsn_section,
     dsn_.byoid_subj_token_type = kSubTokenTypeDefault;
   }
   if (dsn_.byoid_token_url.empty()) {
-    dsn_.byoid_token_url = kDefaultTokenUrl;
+    dsn_.byoid_token_url = DefaultByoidTokenUrl(dsn_.universe_domain);
   }
 
   validate_htapi_arrow_batches_ =

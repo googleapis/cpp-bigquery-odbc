@@ -21,6 +21,7 @@
 #include "google/cloud/internal/getenv.h"
 #include "google/cloud/internal/oauth2_google_application_default_credentials_file.h"
 #include "google/cloud/internal/oauth2_service_account_credentials.h"
+#include "google/cloud/internal/unified_rest_credentials.h"
 #include "google/cloud/oauth2/access_token_generator.h"
 #include "google/cloud/options.h"
 #include "google/cloud/universe_domain_options.h"
@@ -166,6 +167,7 @@ class OptionsExtractorVisitor
   void visit(
       ::google::cloud::internal::ExternalAccountConfig const& cfg) override {
     options_ = cfg.options();
+    external_account_json_ = cfg.json_object();
   }
   void visit(::google::cloud::internal::ApiKeyConfig const& cfg) override {
     options_ = cfg.options();
@@ -184,15 +186,25 @@ class OptionsExtractorVisitor
   }
 
   [[nodiscard]] Options const& options() const { return options_; }
+  [[nodiscard]] std::string const& external_account_json() const {
+    return external_account_json_;
+  }
 
  private:
   Options options_;
+  std::string external_account_json_;
 };
 
 Options ExtractCredentialsOptions(Credentials const& credentials) {
   OptionsExtractorVisitor visitor;
   ::google::cloud::internal::CredentialsVisitor::dispatch(credentials, visitor);
   return visitor.options();
+}
+
+std::string ExtractExternalAccountJson(Credentials const& credentials) {
+  OptionsExtractorVisitor visitor;
+  ::google::cloud::internal::CredentialsVisitor::dispatch(credentials, visitor);
+  return visitor.external_account_json();
 }
 
 }  // namespace
@@ -835,5 +847,79 @@ TEST(ExternalAuthentication, SuccessByoidPropsSetWithoutPoolUser) {
                          "test-sub-token-type", "test-token-url"});
 
   ASSERT_STATUS_RECORD_OK(credentials);
+}
+
+TEST(DefaultByoidTokenUrl, DerivesFromUniverseDomain) {
+  EXPECT_EQ(DefaultByoidTokenUrl(""), kDefaultTokenUrl);
+  EXPECT_EQ(DefaultByoidTokenUrl("googleapis.com"), kDefaultTokenUrl);
+  EXPECT_EQ(DefaultByoidTokenUrl("s3nsapis.fr"),
+            "https://sts.s3nsapis.fr/v1/token");
+  EXPECT_EQ(DefaultByoidTokenUrl("S3NSAPIS.FR"),
+            "https://sts.s3nsapis.fr/v1/token");
+}
+
+TEST(CreateJsonCredsObject, PopulatesUniverseDomainAndDefaultTokenUrl) {
+  StatusRecordOr<nlohmann::json> default_result = CreateJsonCredsObject(
+      "test-aud", R"({"file": "test-creds"})", "", kSubTokenTypeDefault, "");
+  ASSERT_STATUS_RECORD_OK(default_result);
+  EXPECT_EQ(default_result->value("token_url", ""), kDefaultTokenUrl);
+  EXPECT_EQ(default_result->value("universe_domain", ""), "googleapis.com");
+
+  StatusRecordOr<nlohmann::json> custom_default_url =
+      CreateJsonCredsObject("test-aud", R"({"file": "test-creds"})", "",
+                            kSubTokenTypeDefault, "", "S3NSAPIS.FR");
+  ASSERT_STATUS_RECORD_OK(custom_default_url);
+  EXPECT_EQ(custom_default_url->value("token_url", ""),
+            "https://sts.s3nsapis.fr/v1/token");
+  EXPECT_EQ(custom_default_url->value("universe_domain", ""), "s3nsapis.fr");
+
+  StatusRecordOr<nlohmann::json> custom_explicit_url = CreateJsonCredsObject(
+      "test-aud", R"({"file": "test-creds"})", "", kSubTokenTypeDefault,
+      "https://sts-psc.p.s3nsapis.fr/v1/token", "S3NSAPIS.FR");
+  ASSERT_STATUS_RECORD_OK(custom_explicit_url);
+  EXPECT_EQ(custom_explicit_url->value("token_url", ""),
+            "https://sts-psc.p.s3nsapis.fr/v1/token");
+  EXPECT_EQ(custom_explicit_url->value("universe_domain", ""), "s3nsapis.fr");
+}
+
+TEST(ExternalAuthentication, ByoidPropagatesUniverseDomainFromOptionsAndProps) {
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
+
+  ConnProps conn_props{};
+  conn_props.auth_mechanism = OauthMechanism::kExternalUser;
+  conn_props.byoid_aud_url =
+      "//iam.s3nsapis.fr/projects/123/locations/global/workloadIdentityPools/"
+      "pool/providers/provider";
+  conn_props.byoid_creds_src = R"({"file": "/tmp/subject-token"})";
+  conn_props.byoid_subj_token_type = kSubTokenTypeDefault;
+  conn_props.byoid_token_url = "";
+
+  // UniverseDomainOption takes precedence and flows into JSON + mapped creds.
+  Options const options =
+      Options{}.set<::google::cloud::internal::UniverseDomainOption>(
+          "s3nsapis.fr");
+  auto creds_from_options = CreateCredentials(conn_props, options);
+  ASSERT_STATUS_RECORD_OK(creds_from_options);
+  nlohmann::json parsed_from_options =
+      nlohmann::json::parse(ExtractExternalAccountJson(*(*creds_from_options)));
+  EXPECT_EQ(parsed_from_options.value("token_url", ""),
+            "https://sts.s3nsapis.fr/v1/token");
+  EXPECT_EQ(parsed_from_options.value("universe_domain", ""), "s3nsapis.fr");
+  auto mapped_ud = ::google::cloud::rest_internal::MapCredentials(
+                       *(*creds_from_options), options)
+                       ->universe_domain(options);
+  ASSERT_TRUE(mapped_ud.ok()) << mapped_ud.status();
+  EXPECT_EQ(*mapped_ud, "s3nsapis.fr");
+
+  // Falls back to conn_props.gcd.universe_domain when UniverseDomainOption is
+  // unset.
+  conn_props.gcd.universe_domain = "S3NSAPIS.FR";
+  auto creds_from_props = CreateCredentials(conn_props);
+  ASSERT_STATUS_RECORD_OK(creds_from_props);
+  nlohmann::json parsed_from_props =
+      nlohmann::json::parse(ExtractExternalAccountJson(*(*creds_from_props)));
+  EXPECT_EQ(parsed_from_props.value("token_url", ""),
+            "https://sts.s3nsapis.fr/v1/token");
+  EXPECT_EQ(parsed_from_props.value("universe_domain", ""), "s3nsapis.fr");
 }
 }  // namespace google::cloud::odbc_bigquery_client_interface
