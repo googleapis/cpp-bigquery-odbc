@@ -65,7 +65,7 @@ export CPP_BIGQUERY_ODBC_TEST_EXTERNAL_ACCOUNT_AUTH_KEY=/Users/runner/work/conne
 
 mapfile -t ctest_args < <(ctest::common_args)
 
-if [[ "$MATRIX_OS" == "macos-14" ]]; then
+if [[ "$MATRIX_OS" == macos-* ]]; then
   TIMEFORMAT="==> 🕑 CMake test done in %R seconds"
   time {
     io::run ctest "${ctest_args[@]}" --test-dir cmake-out -LE integration-test
