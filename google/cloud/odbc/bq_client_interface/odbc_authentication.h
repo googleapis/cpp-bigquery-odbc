@@ -61,7 +61,7 @@ struct ProxyOptions {
 };
 
 struct GCD {
-  bool enable_gcd;
+  bool enable_gcd = false;
   std::string universe_domain;
 };
 

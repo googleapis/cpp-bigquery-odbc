@@ -13,12 +13,21 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_client_interface/odbc_bq_client.h"
+#include "google/cloud/odbc/bq_client_interface/setenv.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/common_options.h"
+#include "google/cloud/internal/compute_engine_util.h"
+#include "google/cloud/internal/getenv.h"
+#include "google/cloud/internal/oauth2_google_application_default_credentials_file.h"
 #include "google/cloud/universe_domain_options.h"
+#include "absl/types/optional.h"
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <system_error>
+#include <utility>
 
 namespace google::cloud::odbc_bigquery_client_interface {
 
@@ -26,6 +35,69 @@ using google::cloud::odbc_bigquery_client_interface::ODBCBQClient;
 using google::cloud::odbc_testing_utils::StatusRecordIs;
 using ::testing::HasSubstr;
 using ::testing::Not;
+
+namespace {
+
+constexpr char const* kUniverseDomainEnvVar = "GOOGLE_CLOUD_UNIVERSE_DOMAIN";
+constexpr char const* kGoogleApplicationCredentialsEnvVar =
+    "GOOGLE_APPLICATION_CREDENTIALS";
+
+class ScopedEnvVar {
+ public:
+  ScopedEnvVar(std::string name, absl::optional<std::string> const& value)
+      : name_(std::move(name)),
+        original_(::google::cloud::internal::GetEnv(name_.c_str())) {
+    ::google::cloud::odbc_bigquery_client_interface::SetEnv(name_.c_str(),
+                                                            value);
+  }
+  ~ScopedEnvVar() {
+    ::google::cloud::odbc_bigquery_client_interface::SetEnv(name_.c_str(),
+                                                            original_);
+  }
+  ScopedEnvVar(ScopedEnvVar const&) = delete;
+  ScopedEnvVar& operator=(ScopedEnvVar const&) = delete;
+
+ private:
+  std::string name_;
+  absl::optional<std::string> original_;
+};
+
+class ScopedTempFile {
+ public:
+  ScopedTempFile(std::string const& filename, std::string const& contents)
+      : path_(std::filesystem::path(::testing::TempDir()) / filename) {
+    std::ofstream out(path_, std::ios::binary | std::ios::trunc);
+    out << contents;
+    out.flush();
+    EXPECT_TRUE(out.good()) << "Failed to write temp file: " << path_;
+  }
+  ~ScopedTempFile() {
+    std::error_code ec;
+    std::filesystem::remove(path_, ec);
+  }
+  [[nodiscard]] std::string path() const { return path_.string(); }
+
+ private:
+  std::filesystem::path path_;
+};
+
+std::string MakeServiceAccountJson(std::string const& universe_domain = "") {
+  nlohmann::json j = {
+      {"type", "service_account"},
+      {"project_id", "test-project"},
+      {"private_key_id", "key-id"},
+      {"private_key",
+       "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n"},
+      {"client_email", "sa@test-project.iam.gserviceaccount.com"},
+      {"client_id", "123456789"},
+  };
+  if (!universe_domain.empty()) {
+    j["universe_domain"] = universe_domain;
+  }
+  return j.dump();
+}
+
+}  // namespace
 
 class ODBCBQClientTestPeer {
  public:
@@ -98,6 +170,11 @@ TEST(ODBCBQClient, BigQueryPscEndpointOnlyAppliesToBigQueryRestClients) {
 
 TEST(ODBCBQClient,
      ResourceManagerAndServiceUsageUseUniverseDomainInsteadOfBigQueryPsc) {
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
+  ScopedTempFile adc_file("odbc_bq_client_test_custom_universe_adc.json",
+                          MakeServiceAccountJson("custom.example.com"));
+  ScopedEnvVar adc_guard(kGoogleApplicationCredentialsEnvVar, adc_file.path());
+
   ConnProps props{};
   props.auth_mechanism = OauthMechanism::kApplicationDefault;
   props.gcd.enable_gcd = true;
@@ -159,6 +236,111 @@ TEST(ODBCBQClient, ServiceAccountPreservesGetOAuth2TokenErrors) {
   ASSERT_FALSE(token.Ok());
   EXPECT_THAT(token.GetStatusRecord().message,
               Not(HasSubstr("Failed to obtain OAuth2 access token")));
+}
+
+TEST(ODBCBQClient, UniverseDomainResolutionAndValidation) {
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
+  ScopedTempFile tpc_sa("odbc_bq_client_test_tpc_sa.json",
+                        MakeServiceAccountJson("s3nsapis.fr"));
+  ScopedTempFile gdu_sa("odbc_bq_client_test_gdu_sa.json",
+                        MakeServiceAccountJson());
+
+  EXPECT_FALSE(GCD{}.enable_gcd);
+
+  {
+    ScopedEnvVar adc_guard(kGoogleApplicationCredentialsEnvVar, tpc_sa.path());
+
+    // Default explicitly sets UniverseDomainOption to googleapis.com.
+    ConnProps default_props{};
+    default_props.auth_mechanism = OauthMechanism::kApplicationDefault;
+    auto default_conns =
+        ODBCBQClientTestPeer::CreateClientConnections(default_props);
+    ASSERT_STATUS_RECORD_OK(default_conns);
+    EXPECT_EQ(default_conns->job_connection->options()
+                  .get<google::cloud::internal::UniverseDomainOption>(),
+              "googleapis.com");
+
+    // Non-empty UniverseDomain is honored and lowercased without EnableGCD=1.
+    ConnProps tpc_props = default_props;
+    tpc_props.gcd.universe_domain = "S3NSAPIS.FR";
+    auto tpc_conns = ODBCBQClientTestPeer::CreateClientConnections(tpc_props);
+    ASSERT_STATUS_RECORD_OK(tpc_conns);
+    EXPECT_EQ(tpc_conns->job_connection->options()
+                  .get<google::cloud::internal::UniverseDomainOption>(),
+              "s3nsapis.fr");
+
+    // EnableGCD=1 with empty UniverseDomain fails unless PSC is configured.
+    ConnProps empty_gcd = default_props;
+    empty_gcd.gcd.enable_gcd = true;
+    EXPECT_THAT(ODBCBQClientTestPeer::CreateClientConnections(empty_gcd),
+                StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
+                               HasSubstr("Invalid UniverseDomain")));
+    empty_gcd.psc = "BIGQUERY=https://bigquery-psc.p.googleapis.com";
+    auto psc_conns = ODBCBQClientTestPeer::CreateClientConnections(empty_gcd);
+    ASSERT_STATUS_RECORD_OK(psc_conns);
+    EXPECT_EQ(psc_conns->job_connection->options()
+                  .get<google::cloud::internal::UniverseDomainOption>(),
+              "googleapis.com");
+
+    // GOOGLE_CLOUD_UNIVERSE_DOMAIN: empty ignored, matching allowed, conflict
+    // fails with HY024.
+    {
+      ScopedEnvVar empty_env(kUniverseDomainEnvVar, std::string(""));
+      ASSERT_STATUS_RECORD_OK(
+          ODBCBQClientTestPeer::CreateClientConnections(default_props));
+    }
+    {
+      ScopedEnvVar match_env(kUniverseDomainEnvVar, std::string("s3nsapis.fr"));
+      ASSERT_STATUS_RECORD_OK(
+          ODBCBQClientTestPeer::CreateClientConnections(tpc_props));
+      EXPECT_THAT(ODBCBQClientTestPeer::CreateClientConnections(default_props),
+                  StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
+                                 HasSubstr("conflicts")));
+    }
+
+    // TPC ADC with omitted UniverseDomain fails eagerly at GetOAuth2Token().
+    auto client = ODBCBQClient::CreateBQClient(default_props);
+    ASSERT_STATUS_RECORD_OK(client);
+    EXPECT_THAT((*client)->GetOAuth2Token(),
+                StatusRecordIs(odbc_internal::SQLStates::k_42000(),
+                               HasSubstr("Universe domain mismatch")));
+  }
+
+  // GDU ADC with non-default UniverseDomain fails eagerly with 42000.
+  {
+    ScopedEnvVar adc_guard(kGoogleApplicationCredentialsEnvVar, gdu_sa.path());
+    ConnProps mismatch_props{};
+    mismatch_props.auth_mechanism = OauthMechanism::kApplicationDefault;
+    mismatch_props.gcd.universe_domain = "localhost.test";
+    EXPECT_THAT(ODBCBQClient::CreateBQClient(mismatch_props),
+                StatusRecordIs(odbc_internal::SQLStates::k_42000(),
+                               HasSubstr("Universe domain mismatch")));
+  }
+
+  // Unreachable MDS fails closed quickly for non-default UniverseDomain.
+  {
+    std::filesystem::path const empty_home =
+        std::filesystem::path(::testing::TempDir()) /
+        "odbc_bq_client_test_empty_adc_home";
+    std::error_code ec;
+    std::filesystem::remove_all(empty_home, ec);
+    std::filesystem::create_directories(empty_home, ec);
+    ScopedEnvVar adc_guard(kGoogleApplicationCredentialsEnvVar, absl::nullopt);
+    ScopedEnvVar home_guard(
+        ::google::cloud::oauth2_internal::GoogleAdcHomeEnvVar(),
+        empty_home.string());
+    ScopedEnvVar mds_guard(
+        ::google::cloud::internal::GceMetadataHostnameEnvVar(),
+        std::string("127.0.0.1:1"));
+    ConnProps mds_props{};
+    mds_props.auth_mechanism = OauthMechanism::kApplicationDefault;
+    mds_props.gcd.universe_domain = "s3nsapis.fr";
+    auto result = ODBCBQClient::CreateBQClient(mds_props);
+    EXPECT_FALSE(result.Ok());
+    EXPECT_EQ(result.GetStatusRecord().sql_state,
+              odbc_internal::SQLStates::k_HY000());
+    std::filesystem::remove_all(empty_home, ec);
+  }
 }
 
 #ifdef _WIN32

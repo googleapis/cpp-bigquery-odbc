@@ -15,9 +15,7 @@
 #define SQL_NOUNICODEMAP
 
 #include "google/cloud/odbc/bq_driver/odbc_connection.h"
-#ifndef _WIN32
 #include "google/cloud/odbc/bq_client_interface/setenv.h"
-#endif
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_env_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
@@ -29,9 +27,8 @@
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/utils/scoped_log_capture.h"
-#ifndef _WIN32
 #include "google/cloud/internal/getenv.h"
-#endif
+#include "absl/types/optional.h"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <chrono>
@@ -41,6 +38,7 @@
 #include <fstream>
 #include <sqlucode.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace google::cloud::odbc_bq_driver {
@@ -1959,4 +1957,55 @@ TEST(WireUtf8BoundsTest, BrowseAndConnectWUtf8TruncationAndInput) {
   }
 }
 #endif
+
+TEST(SQLDriverConnectInternal, RejectsMismatchedUniverseDomainCredentials) {
+  struct ScopedEnvVar {
+    ScopedEnvVar(std::string name, absl::optional<std::string> const& value)
+        : name_(std::move(name)),
+          original_(::google::cloud::internal::GetEnv(name_.c_str())) {
+      ::google::cloud::odbc_bigquery_client_interface::SetEnv(name_.c_str(),
+                                                              value);
+    }
+    ~ScopedEnvVar() {
+      ::google::cloud::odbc_bigquery_client_interface::SetEnv(name_.c_str(),
+                                                              original_);
+    }
+    std::string name_;
+    absl::optional<std::string> original_;
+  };
+
+  ScopedEnvVar universe_guard("GOOGLE_CLOUD_UNIVERSE_DOMAIN", absl::nullopt);
+  std::string const test_data_path =
+      google::cloud::internal::GetEnv("CPP_BIGQUERY_ODBC_DRIVER_TEST_DATA_PATH")
+          .value_or("");
+  ASSERT_FALSE(test_data_path.empty())
+      << "CPP_BIGQUERY_ODBC_DRIVER_TEST_DATA_PATH must be set";
+
+  auto expect_mismatch = [&](std::string const& fixture,
+                             std::string const& extra_attrs) {
+    ScopedEnvVar adc_guard(
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        (std::filesystem::path(test_data_path) / fixture).string());
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string const conn_str = "DRIVER=" + kExistingDriver +
+                                 ";Catalog=test-project;OAuthMechanism=3;" +
+                                 extra_attrs;
+    SQLCHAR out_conn_str[1024] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+    EXPECT_EQ(SQL_ERROR, SQLDriverConnectInternal(
+                             &conn_handle, nullptr, ToSqlChar(conn_str.c_str()),
+                             SQL_NTS, out_conn_str, sizeof(out_conn_str),
+                             &out_conn_str_len, SQL_DRIVER_NOPROMPT));
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(SQLStates::k_42000(),
+              conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+    EXPECT_NE(conn_handle.GetDiagnostics().GetStatusRecords()[0].message.find(
+                  "Universe domain mismatch"),
+              std::string::npos);
+  };
+
+  expect_mismatch("tpc_service_account.json", "");
+  expect_mismatch("gdu_service_account.json",
+                  "EnableGCD=1;UniverseDomain=localhost.test;");
+}
 }  // namespace google::cloud::odbc_bq_driver

@@ -92,8 +92,8 @@ bool ShouldValidateHtapiArrowBatches(Dsn const& dsn) {
     return !IsGoogleApisEndpoint(readapi_endpoint);
   }
   // PSC is enabled without an explicit READ_API override, so HTAPI targets
-  // bigquerystorage.<universe_domain> when GCD is enabled.
-  if (dsn.enable_gcd && !dsn.universe_domain.empty()) {
+  // bigquerystorage.<universe_domain> when UniverseDomain is configured.
+  if (!dsn.universe_domain.empty()) {
     return !IsGoogleApisEndpoint(dsn.universe_domain);
   }
   return false;

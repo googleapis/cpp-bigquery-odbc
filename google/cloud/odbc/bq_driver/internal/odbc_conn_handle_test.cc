@@ -1319,5 +1319,17 @@ TEST(ConnectionHandle, ShouldValidateHtapiArrowBatchesPolicy) {
     handle.SetUp(dsn_section, "TestDSN");
     EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
   }
+
+  // PSC enabled without READ_API and non-googleapis.com UniverseDomain without
+  // EnableGCD=1: validation enabled because UniverseDomain is honored directly.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "BIGQUERY=https://bigquery.tpc.example.com/";
+    dsn_section["UNIVERSEDOMAIN"] = "tpc.example.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+  }
 }
 }  // namespace google::cloud::odbc_bq_driver_internal
