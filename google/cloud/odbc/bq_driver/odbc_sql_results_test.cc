@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -957,6 +958,175 @@ TEST(SQLColAttributeInternal,
             stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
   EXPECT_EQ(std::string(16, 'Z'),
             std::string(guarded_buf.data(), guarded_buf.size()));
+}
+
+TEST(SQLColAttributeW, NullZeroNegativeEmptyAndNumericAttributes) {
+  using google::cloud::odbc_bq_driver_internal::BqConvertSQLWCHARToString;
+  using google::cloud::odbc_bq_driver_internal::WireWcharSize;
+
+  StatementHandle stmt_handle =
+      CreateStmtHandleWithState(StmtStates::kStatementPrepared);
+  DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+
+  DescriptorRecord record;
+  record.name = "column_name_example";
+  record.schema_name = "";
+  record.type = SQL_VARCHAR;
+  ird.BindNewDescriptorRecord(1, record);
+
+  size_t const wire_sz = WireWcharSize();
+  auto const expected_name_bytes =
+      static_cast<SQLSMALLINT>(record.name.size() * wire_sz);
+
+  std::vector<uint32_t> storage(32);
+  auto* bytes = reinterpret_cast<uint8_t*>(storage.data());
+  auto* wbuf = reinterpret_cast<SQLWCHAR*>(storage.data());
+
+  // Empty string attribute with nullptr and non-null 0-byte buffer must report
+  // 0 (not the legacy "Not Set" sentinel length 7 / 14).
+  SQLSMALLINT str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_SCHEMA_NAME, nullptr,
+                               0, &str_len, nullptr));
+  EXPECT_EQ(SQLSMALLINT{0}, str_len);
+
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+            ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_SCHEMA_NAME, wbuf, 0,
+                               &str_len, nullptr));
+  EXPECT_EQ(SQLSMALLINT{0}, str_len);
+  EXPECT_TRUE(std::all_of(bytes, bytes + (storage.size() * sizeof(uint32_t)),
+                          [](uint8_t b) { return b == 0xAA; }));
+  ASSERT_FALSE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_01004(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_TRUE(ird.GetDiagnostics().GetStatusRecords().empty());
+
+  // 1-code-unit buffer fits empty string NUL terminator.
+  str_len = -1;
+  EXPECT_EQ(
+      SQL_SUCCESS,
+      ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_SCHEMA_NAME, wbuf,
+                         static_cast<SQLSMALLINT>(wire_sz), &str_len, nullptr));
+  EXPECT_EQ(SQLSMALLINT{0}, str_len);
+  for (size_t i = 0; i < wire_sz; ++i) {
+    EXPECT_EQ(0, bytes[i]);
+  }
+  EXPECT_EQ(0xAA, bytes[wire_sz]);
+
+  // Non-empty string attribute: nullptr probes (0 and > 0) report full byte
+  // length and succeed.
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS, ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_NAME,
+                                            nullptr, 0, &str_len, nullptr));
+  EXPECT_EQ(expected_name_bytes, str_len);
+
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS, ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_NAME,
+                                            nullptr, 64, &str_len, nullptr));
+  EXPECT_EQ(expected_name_bytes, str_len);
+
+  // Non-empty string attribute with non-null 0-byte (and sub-wchar) buffer
+  // returns 01004 with full byte length and leaves buffer untouched.
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+            ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_NAME, wbuf, 0,
+                               &str_len, nullptr));
+  EXPECT_EQ(expected_name_bytes, str_len);
+  EXPECT_TRUE(std::all_of(bytes, bytes + (storage.size() * sizeof(uint32_t)),
+                          [](uint8_t b) { return b == 0xAA; }));
+  ASSERT_FALSE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_01004(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+
+  if (wire_sz > 1) {
+    str_len = -1;
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+              ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_NAME, wbuf, 1,
+                                 &str_len, nullptr));
+    EXPECT_EQ(expected_name_bytes, str_len);
+    EXPECT_EQ(0xAA, bytes[0]);
+  }
+
+  // Truncation (4 code units in bytes) writes "col\0" and reports full bytes.
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+            ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_NAME, wbuf,
+                               static_cast<SQLSMALLINT>(4 * wire_sz), &str_len,
+                               nullptr));
+  EXPECT_EQ(expected_name_bytes, str_len);
+  auto decoded = BqConvertSQLWCHARToString(wbuf, SQL_NTS);
+  ASSERT_TRUE(decoded.Ok());
+  EXPECT_EQ("col", *decoded);
+  EXPECT_EQ(0xAA, bytes[4 * wire_sz]);
+
+  // Exact fit (including NUL) succeeds and writes full string.
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  str_len = -1;
+  auto const fit_bytes =
+      static_cast<SQLSMALLINT>((record.name.size() + 1) * wire_sz);
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_NAME, wbuf, fit_bytes,
+                               &str_len, nullptr));
+  EXPECT_EQ(expected_name_bytes, str_len);
+  decoded = BqConvertSQLWCHARToString(wbuf, SQL_NTS);
+  ASSERT_TRUE(decoded.Ok());
+  EXPECT_EQ(record.name, *decoded);
+  EXPECT_EQ(0xAA, bytes[fit_bytes]);
+
+  // Negative BufferLength on string field returns HY090 on statement handle
+  // without touching buffer.
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  EXPECT_EQ(SQL_ERROR, ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_NAME, wbuf,
+                                          -1, &str_len, nullptr));
+  ASSERT_FALSE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY090(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_EQ(0xAA, bytes[0]);
+
+  // Out-of-range column returns SQL_NO_DATA with 07009 on statement handle.
+  EXPECT_EQ(SQL_NO_DATA, ::SQLColAttributeW(&stmt_handle, 2, SQL_DESC_NAME,
+                                            nullptr, 0, &str_len, nullptr));
+  ASSERT_FALSE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_07009(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_TRUE(ird.GetDiagnostics().GetStatusRecords().empty());
+
+  // Numeric attributes do not touch characterAttribute and ignore negative
+  // BufferLength values.
+  SQLLEN num_val = -1;
+  EXPECT_EQ(SQL_SUCCESS, ::SQLColAttributeW(&stmt_handle, 1, SQL_DESC_TYPE,
+                                            nullptr, 0, nullptr, &num_val));
+  EXPECT_EQ(SQLLEN{SQL_VARCHAR}, num_val);
+
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  num_val = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLColAttributeW(&stmt_handle, 0, SQL_DESC_COUNT, wbuf,
+                               SQL_IS_INTEGER, nullptr, &num_val));
+  EXPECT_EQ(SQLLEN{1}, num_val);
+  EXPECT_EQ(0xAA, bytes[0]);
+
+  // > 4096-byte column name succeeds without fixed stack buffer overflow.
+  DescriptorRecord long_record;
+  long_record.name = std::string(5000, 'C');
+  ird.BindNewDescriptorRecord(2, long_record);
+  auto const expected_long_bytes =
+      static_cast<SQLSMALLINT>(long_record.name.size() * wire_sz);
+  std::vector<uint32_t> large_storage(5002);
+  auto* large_wbuf = reinterpret_cast<SQLWCHAR*>(large_storage.data());
+  str_len = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLColAttributeW(&stmt_handle, 2, SQL_DESC_NAME, large_wbuf,
+                               static_cast<SQLSMALLINT>(5001 * wire_sz),
+                               &str_len, nullptr));
+  EXPECT_EQ(expected_long_bytes, str_len);
+  decoded = BqConvertSQLWCHARToString(large_wbuf, SQL_NTS);
+  ASSERT_TRUE(decoded.Ok());
+  EXPECT_EQ(long_record.name, *decoded);
 }
 
 namespace {

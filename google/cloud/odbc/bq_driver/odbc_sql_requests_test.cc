@@ -17,12 +17,18 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_execute_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <future>
+#include <string>
+#include <vector>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -829,6 +835,143 @@ TEST(SQLGSetCursorNameInternal, GetCursorNameTruncated) {
             stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
   EXPECT_EQ("String data, right truncated",
             stmt_handle.GetDiagnostics().GetStatusRecords()[0].message);
+}
+
+TEST(SQLGetCursorNameW, NullZeroNegativeEmptyAndTruncation) {
+  using google::cloud::odbc_bq_driver_internal::BqConvertSQLWCHARToString;
+  using google::cloud::odbc_bq_driver_internal::WireWcharSize;
+
+  StatementHandle stmt_handle = CreateStatementHandle();
+  std::string cursor_name = "my_cursor";
+  stmt_handle.SetCursorName(cursor_name);
+  size_t const wire_sz = WireWcharSize();
+
+  // NULL buffer length probes (both 0 and > 0 BufferLength) succeed without
+  // dereferencing nullptr.
+  SQLSMALLINT name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLGetCursorNameW(&stmt_handle, nullptr, 0, &name_len));
+  EXPECT_EQ(SQLSMALLINT{9}, name_len);
+  EXPECT_TRUE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLGetCursorNameW(&stmt_handle, nullptr, 32, &name_len));
+  EXPECT_EQ(SQLSMALLINT{9}, name_len);
+
+  // Non-null buffer with BufferLength == 0 returns 01004 without touching
+  // memory.
+  std::vector<uint32_t> storage(16);
+  auto* bytes = reinterpret_cast<uint8_t*>(storage.data());
+  auto* wbuf = reinterpret_cast<SQLWCHAR*>(storage.data());
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+            ::SQLGetCursorNameW(&stmt_handle, wbuf, 0, &name_len));
+  EXPECT_EQ(SQLSMALLINT{9}, name_len);
+  ASSERT_FALSE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_01004(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_TRUE(std::all_of(bytes, bytes + (storage.size() * sizeof(uint32_t)),
+                          [](uint8_t b) { return b == 0xAA; }));
+
+  // Negative BufferLength returns HY090 without touching memory (for both
+  // non-null and null buffers).
+  name_len = 77;
+  EXPECT_EQ(SQL_ERROR, ::SQLGetCursorNameW(&stmt_handle, wbuf, -1, &name_len));
+  ASSERT_FALSE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY090(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  EXPECT_EQ(0xAA, bytes[0]);
+
+  EXPECT_EQ(SQL_ERROR,
+            ::SQLGetCursorNameW(&stmt_handle, nullptr, -1, &name_len));
+  ASSERT_FALSE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+  EXPECT_EQ(SQLStates::k_HY090(),
+            stmt_handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+
+  // 1-character buffer writes only a wire NUL and returns 01004 for non-empty.
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+            ::SQLGetCursorNameW(&stmt_handle, wbuf, 1, &name_len));
+  EXPECT_EQ(SQLSMALLINT{9}, name_len);
+  for (size_t i = 0; i < wire_sz; ++i) {
+    EXPECT_EQ(0, bytes[i]);
+  }
+  EXPECT_EQ(0xAA, bytes[wire_sz]);
+
+  // Truncation (5 characters) writes 4 chars + wire NUL and reports full
+  // length.
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+            ::SQLGetCursorNameW(&stmt_handle, wbuf, 5, &name_len));
+  EXPECT_EQ(SQLSMALLINT{9}, name_len);
+  auto decoded = BqConvertSQLWCHARToString(wbuf, SQL_NTS);
+  ASSERT_TRUE(decoded.Ok());
+  EXPECT_EQ("my_c", *decoded);
+  EXPECT_EQ(0xAA, bytes[5 * wire_sz]);
+
+  // Exact fit (10 characters) succeeds and clears prior diagnostics.
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLGetCursorNameW(&stmt_handle, wbuf, 10, &name_len));
+  EXPECT_EQ(SQLSMALLINT{9}, name_len);
+  decoded = BqConvertSQLWCHARToString(wbuf, SQL_NTS);
+  ASSERT_TRUE(decoded.Ok());
+  EXPECT_EQ("my_cursor", *decoded);
+  EXPECT_EQ(0xAA, bytes[10 * wire_sz]);
+  EXPECT_TRUE(stmt_handle.GetDiagnostics().GetStatusRecords().empty());
+
+  // Multi-byte UTF-8 cursor name reports wide character count accurately.
+  std::string mb_name = "tea\xC3\xA9";
+  stmt_handle.SetCursorName(mb_name);
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  SQLSMALLINT const expected_mb_chars = (wire_sz == 1) ? 5 : 4;
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS, ::SQLGetCursorNameW(&stmt_handle, wbuf, 16, nullptr));
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLGetCursorNameW(&stmt_handle, nullptr, 0, &name_len));
+  EXPECT_EQ(expected_mb_chars, name_len);
+
+  // Empty cursor name: nullptr probe and 1-char buffer succeed with length 0;
+  // non-null 0-char buffer cannot hold NUL and returns 01004 untouched.
+  std::string empty_name;
+  stmt_handle.SetCursorName(empty_name);
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLGetCursorNameW(&stmt_handle, nullptr, 0, &name_len));
+  EXPECT_EQ(SQLSMALLINT{0}, name_len);
+
+  std::memset(bytes, 0xAA, storage.size() * sizeof(uint32_t));
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS_WITH_INFO,
+            ::SQLGetCursorNameW(&stmt_handle, wbuf, 0, &name_len));
+  EXPECT_EQ(SQLSMALLINT{0}, name_len);
+  EXPECT_EQ(0xAA, bytes[0]);
+
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS, ::SQLGetCursorNameW(&stmt_handle, wbuf, 1, &name_len));
+  EXPECT_EQ(SQLSMALLINT{0}, name_len);
+  for (size_t i = 0; i < wire_sz; ++i) {
+    EXPECT_EQ(0, bytes[i]);
+  }
+  EXPECT_EQ(0xAA, bytes[wire_sz]);
+
+  // > 4096-character cursor name does not overflow a fixed staging buffer.
+  std::string long_name(5000, 'K');
+  stmt_handle.SetCursorName(long_name);
+  std::vector<uint32_t> large_storage(5002);
+  auto* large_wbuf = reinterpret_cast<SQLWCHAR*>(large_storage.data());
+  name_len = -1;
+  EXPECT_EQ(SQL_SUCCESS,
+            ::SQLGetCursorNameW(&stmt_handle, large_wbuf, 5001, &name_len));
+  EXPECT_EQ(SQLSMALLINT{5000}, name_len);
+  decoded = BqConvertSQLWCHARToString(large_wbuf, SQL_NTS);
+  ASSERT_TRUE(decoded.Ok());
+  EXPECT_EQ(long_name, *decoded);
 }
 
 TEST(SQLMoreResultsInternal, FailNullhandle) {

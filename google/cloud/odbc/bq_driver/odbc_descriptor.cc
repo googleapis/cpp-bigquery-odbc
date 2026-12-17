@@ -602,34 +602,22 @@ SQLRETURN SQLGetDescFieldInternal(SQLHDESC descriptor_handle,
   return LogAndReturnCode(*(*handle_result), status_record_or);
 }
 
-SQLRETURN SQLGetDescFieldStringInternal(SQLHDESC descriptor_handle,
-                                        SQLSMALLINT rec_number,
-                                        SQLSMALLINT field_identifier,
-                                        SQLINTEGER value_buffer_len,
-                                        std::string* out_value) {
-  LOG(INFO) << "SQLGetDescFieldStringInternal:: Start";
-  StatusRecordOr<DescriptorHandle*> handle_result =
-      ValidateDescriptorHandle(descriptor_handle);
-  if (!handle_result) {
-    LOG(ERROR) << "SQLGetDescField::ValidateDescriptorHandle:: "
-               << handle_result.GetStatusRecord().message;
-    return handle_result.GetCalculatedReturnCode();
-  }
-  DescriptorHandle* handle = *handle_result;
-
+StatusRecordOr<SQLRETURN> GetDescFieldString(DescriptorHandle* handle,
+                                             SQLSMALLINT rec_number,
+                                             SQLSMALLINT field_identifier,
+                                             SQLINTEGER value_buffer_len,
+                                             std::string* out_value) {
   std::vector<int> vec = kAllowedFieldsToGet.at(Convert(handle->GetType()));
   if (std::find(vec.begin(), vec.end(), field_identifier) == vec.end()) {
     LOG(ERROR) << "GetDescField:: Invalid descriptor field identifier ";
-    return LogAndReturnCode(
-        *handle, StatusRecord{SQLStates::k_HY091(),
-                              "Invalid descriptor field identifier"});
+    return StatusRecord{SQLStates::k_HY091(),
+                        "Invalid descriptor field identifier"};
   }
 
   if (rec_number < 0) {
     LOG(ERROR) << "GetDescField:: Invalid descriptor index (negative) ";
-    return LogAndReturnCode(
-        *handle, StatusRecord{SQLStates::k_07009(),
-                              "Invalid descriptor index (negative)"});
+    return StatusRecord{SQLStates::k_07009(),
+                        "Invalid descriptor index (negative)"};
   }
   HeaderRecord& header_record = handle->GetHeaderRecord();
   if (rec_number > header_record.count) {
@@ -637,8 +625,7 @@ SQLRETURN SQLGetDescFieldStringInternal(SQLHDESC descriptor_handle,
         SQLStates::k_07009(),
         "Invalid descriptor index (greater than SQL_DESC_COUNT)"};
     LOG(ERROR) << "GetDescField:: " << status_record.message;
-    return LogAndReturnCode(
-        *handle, StatusRecordOr<SQLRETURN>{status_record, SQL_NO_DATA});
+    return StatusRecordOr<SQLRETURN>{status_record, SQL_NO_DATA};
   }
 
   if (handle->GetType() == DescriptorType::kIRD &&
@@ -646,15 +633,13 @@ SQLRETURN SQLGetDescFieldStringInternal(SQLHDESC descriptor_handle,
     auto* stmt_handle = handle->GetAssociatedStatementHandles().begin()->first;
     if (stmt_handle->GetStmtState() == StmtStates::kStatementNotPrepared) {
       LOG(ERROR) << "GetDescField:: Associated statement is not prepared ";
-      return LogAndReturnCode(
-          *handle, StatusRecord{SQLStates::k_HY007(),
-                                "Associated statement is not prepared"});
+      return StatusRecord{SQLStates::k_HY007(),
+                          "Associated statement is not prepared"};
     }
   }
 
   if (value_buffer_len < 0) {
-    return LogAndReturnCode(*handle, StatusRecord{SQLStates::k_HY090(),
-                                                  "Buffer length is negative"});
+    return StatusRecord{SQLStates::k_HY090(), "Buffer length is negative"};
   }
 
   DescriptorRecord default_descriptor_record;
@@ -699,15 +684,33 @@ SQLRETURN SQLGetDescFieldStringInternal(SQLHDESC descriptor_handle,
       selected = &descriptor_record.type_name;
       break;
     default:
-      return LogAndReturnCode(
-          *handle, StatusRecord{SQLStates::k_HY091(),
-                                "Invalid descriptor field identifier"});
+      return StatusRecord{SQLStates::k_HY091(),
+                          "Invalid descriptor field identifier"};
   }
 
   if (out_value && selected) {
     *out_value = *selected;
   }
   return SQL_SUCCESS;
+}
+
+SQLRETURN SQLGetDescFieldStringInternal(SQLHDESC descriptor_handle,
+                                        SQLSMALLINT rec_number,
+                                        SQLSMALLINT field_identifier,
+                                        SQLINTEGER value_buffer_len,
+                                        std::string* out_value) {
+  LOG(INFO) << "SQLGetDescFieldStringInternal:: Start";
+  StatusRecordOr<DescriptorHandle*> handle_result =
+      ValidateDescriptorHandle(descriptor_handle);
+  if (!handle_result) {
+    LOG(ERROR) << "SQLGetDescField::ValidateDescriptorHandle:: "
+               << handle_result.GetStatusRecord().message;
+    return handle_result.GetCalculatedReturnCode();
+  }
+  return LogAndReturnCode(
+      *(*handle_result),
+      GetDescFieldString(*handle_result, rec_number, field_identifier,
+                         value_buffer_len, out_value));
 }
 
 SQLRETURN SetDescRec(DescriptorHandle* handle, SQLSMALLINT rec_number,

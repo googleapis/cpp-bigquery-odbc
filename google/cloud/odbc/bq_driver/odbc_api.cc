@@ -67,6 +67,7 @@ using google::cloud::odbc_bq_driver_internal::ConnectionAttr;
 using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
 using google::cloud::odbc_bq_driver_internal::ConnectionValueType;
 using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
+using google::cloud::odbc_bq_driver_internal::DescriptorType;
 using google::cloud::odbc_bq_driver_internal::GetEffectiveWireEncoding;
 using google::cloud::odbc_bq_driver_internal::IsDiagIdentifierString;
 using google::cloud::odbc_bq_driver_internal::IsFieldIdentifierString;
@@ -121,19 +122,6 @@ StatusRecordOr<std::string> ConvertSQLPointerToSQLChar(SQLPOINTER in_val,
     return utf8_in_val.GetStatusRecord();
   }
   return utf8_in_val;
-}
-
-// Converts input pointer value which is a SQLCHAR* to SQLWCHAR*
-// and returns the converted value.
-StatusRecordOr<std::wstring> ConvertSQLPointerToSQLWChar(
-    SQLPOINTER in_val, SQLINTEGER in_val_len) {
-  SQLCHAR* in_sqlchar_val = reinterpret_cast<SQLCHAR*>(in_val);
-  std::string in_str_val(ToCharStr(in_sqlchar_val));
-  StatusRecordOr<std::wstring> utf16_in_val = Utf8ToUtf16(in_str_val);
-  if (!utf16_in_val) {
-    return utf16_in_val.GetStatusRecord();
-  }
-  return utf16_in_val;
 }
 
 SQLRETURN RecordHandleDiagnostic(SQLHANDLE handle,
@@ -1676,34 +1664,39 @@ SQLRETURN SQL_API SQLGetCursorNameW(SQLHSTMT statementHandle,
                                     SQLWCHAR* cursorName,
                                     SQLSMALLINT cursorNameBufferLen,
                                     SQLSMALLINT* cursorNameStringLen) try {
-  SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
     HandleLockError(SQL_HANDLE_STMT, statementHandle, "SQLGetCursorNameW");
     return SQL_ERROR;
   }
 
-  // Handle Unicode conversion of input parameters.
-  SQLCHAR cursor_name[kBufferLength] = {0};
-  SQLSMALLINT cursor_name_len = 0;
-
-  // Call to common internal function for SQLGetCursorName and SQLGetCursorNameW
-  // in odbc_sql_requests.h.
-  rc = ::google::cloud::odbc_bq_driver::SQLGetCursorNameInternal(
-      statementHandle, cursor_name, cursorNameBufferLen, &cursor_name_len);
-
-  // Handle Unicode conversion of output parameters.
-  if (SQL_SUCCEEDED(rc) && cursor_name_len > 0) {
-    StatusRecordOr<std::wstring> utf16_cur_name =
-        Utf8ToUtf16((char*)cursor_name);
-    if (!utf16_cur_name) {
-      return utf16_cur_name.GetCalculatedReturnCode();
-    }
-    WriteWideToWireBuffer(*utf16_cur_name, cursorName, utf16_cur_name->size(),
-                          /*null_terminate=*/true);
+  StatusRecordOr<StatementHandle*> handle_result =
+      ::google::cloud::odbc_bq_driver::ValidateStatementHandle(statementHandle);
+  if (!handle_result) {
+    return handle_result.GetCalculatedReturnCode();
   }
-  if (cursorNameStringLen) *cursorNameStringLen = cursor_name_len;
+  if (cursorNameBufferLen < 0) {
+    return google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
+        *(*handle_result),
+        StatusRecord{SQLStates::k_HY090(), "Buffer length is negative"});
+  }
 
+  std::string const utf8_cursor_name = (*handle_result)->GetCursorName();
+  OutputBuffer const out_buf{
+      cursorName,
+      cursorName != nullptr
+          ? WireCharsToBytes(static_cast<size_t>(cursorNameBufferLen))
+          : 0};
+  size_t wire_bytes = 0;
+  SQLRETURN const rc = WriteUtf8AsWideOutput(statementHandle, utf8_cursor_name,
+                                             out_buf, &wire_bytes);
+  if (!SQL_SUCCEEDED(rc)) {
+    return rc;
+  }
+  if (cursorNameStringLen != nullptr) {
+    *cursorNameStringLen =
+        SaturatingLength<SQLSMALLINT>(wire_bytes / WireWcharSize());
+  }
   return rc;
 } catch (...) {
   return ReportApiException(SQL_HANDLE_STMT, statementHandle,
@@ -2309,8 +2302,6 @@ SQLRETURN SQL_API SQLColAttributeW(SQLHSTMT statementHandle,
                                    SQLSMALLINT characterAttributeBufferLen,
                                    SQLSMALLINT* characterAttributeStringLen,
                                    SQLLEN* numericAttribute) try {
-  SQLRETURN rc = SQL_SUCCESS;
-  SQLSMALLINT character_attribute_string_len = 0;
   InitializeTracing("SQLColAttributeW");
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
@@ -2318,55 +2309,47 @@ SQLRETURN SQL_API SQLColAttributeW(SQLHSTMT statementHandle,
     return SQL_ERROR;
   }
 
-  SQLPOINTER updated_character_attrib_val;
-  SQLCHAR character_attrib_val[kBufferLength] = "Not Set";
-  StatusRecordOr<std::wstring> updated_out_character_attr_status;
-  updated_character_attrib_val = (SQLPOINTER)character_attrib_val;
-  // reset characterAttribute buffer to make sure it doesn't contain garbage or
-  // cache value.
-  std::memset(characterAttribute, '\0', characterAttributeBufferLen);
-
-  // Handle Unicode conversion of input parameters.
-  // Call to common internal function for SQLColAttribute and SQLColAttributeW
-  // in odbc_sql_results.h.
-  rc = ::google::cloud::odbc_bq_driver::SQLColAttributeInternal(
-      statementHandle, columnNumber, fieldIdentifier,
-      updated_character_attrib_val, characterAttributeBufferLen,
-      &character_attribute_string_len, numericAttribute);
-
-  // Handle Unicode conversion of output parameters.
-  if (SQL_SUCCEEDED(rc) && character_attribute_string_len >= 0) {
-    if (IsFieldIdentifierString(fieldIdentifier)) {
-      updated_out_character_attr_status = ConvertSQLPointerToSQLWChar(
-          updated_character_attrib_val, characterAttributeBufferLen);
-      if (!updated_out_character_attr_status) {
-        return updated_out_character_attr_status.GetCalculatedReturnCode();
-      }
-      std::wstring const& wstr = *updated_out_character_attr_status;
-      size_t const wire_sz = WireWcharSize();
-      size_t const dest_chars =
-          static_cast<size_t>(characterAttributeBufferLen) / wire_sz;
-      size_t const to_copy = std::min<size_t>(wstr.size(), dest_chars);
-      bool const can_null_terminate =
-          static_cast<size_t>(characterAttributeBufferLen) >= wire_sz &&
-          to_copy < dest_chars;
-      WriteWideToWireBuffer(wstr, characterAttribute, to_copy,
-                            can_null_terminate);
-      character_attribute_string_len = static_cast<SQLSMALLINT>(wstr.size());
-
-    } else {
-      std::memcpy(characterAttribute, (SQLPOINTER)updated_character_attrib_val,
-                  characterAttributeBufferLen);
-    }
-  }
-  if (characterAttributeStringLen) {
-    *characterAttributeStringLen = character_attribute_string_len;
-#ifdef WIN32
-    *characterAttributeStringLen =
-        character_attribute_string_len * WireWcharSize();
-#endif  // WIN32
+  if (!IsFieldIdentifierString(static_cast<SQLSMALLINT>(fieldIdentifier))) {
+    return ::google::cloud::odbc_bq_driver::SQLColAttributeInternal(
+        statementHandle, columnNumber, fieldIdentifier, characterAttribute,
+        characterAttributeBufferLen, characterAttributeStringLen,
+        numericAttribute);
   }
 
+  StatusRecordOr<StatementHandle*> handle_result =
+      ::google::cloud::odbc_bq_driver::ValidateStatementHandle(statementHandle);
+  if (!handle_result) {
+    return handle_result.GetCalculatedReturnCode();
+  }
+  StatementHandle& stmt_handle = *(*handle_result);
+  DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+
+  std::string utf8_char_attr;
+  StatusRecordOr<SQLRETURN> field_result =
+      ::google::cloud::odbc_bq_driver::GetDescFieldString(
+          &ird, static_cast<SQLSMALLINT>(columnNumber),
+          static_cast<SQLSMALLINT>(fieldIdentifier),
+          static_cast<SQLINTEGER>(characterAttributeBufferLen),
+          &utf8_char_attr);
+  SQLRETURN rc = google::cloud::odbc_bq_driver_internal::LogAndReturnCode(
+      stmt_handle, field_result);
+  if (rc != SQL_SUCCESS) {
+    return rc;
+  }
+
+  OutputBuffer const out_buf{
+      characterAttribute, characterAttribute != nullptr
+                              ? static_cast<size_t>(characterAttributeBufferLen)
+                              : 0};
+  size_t wire_bytes = 0;
+  rc = WriteUtf8AsWideOutput(statementHandle, utf8_char_attr, out_buf,
+                             &wire_bytes);
+  if (!SQL_SUCCEEDED(rc)) {
+    return rc;
+  }
+  if (characterAttributeStringLen != nullptr) {
+    *characterAttributeStringLen = SaturatingLength<SQLSMALLINT>(wire_bytes);
+  }
   return rc;
 } catch (...) {
   return ReportApiException(SQL_HANDLE_STMT, statementHandle,
