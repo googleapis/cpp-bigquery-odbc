@@ -28,6 +28,7 @@
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include <algorithm>
+#include <string>
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -85,6 +86,21 @@ using google::cloud::odbc_internal::StatusRecordOr;
 
 // Internal helper functions.
 namespace {
+
+std::string GetCurrentCatalog(ConnectionHandle& conn_handle) {
+  SQLINTEGER catalog_len = 0;
+  SQLCHAR current_catalog[256] = {0};
+  StatusRecord status =
+      conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
+                               sizeof(current_catalog), &catalog_len);
+  if ((!status.ok() && status.sql_state != SQLStates::k_01004()) ||
+      catalog_len <= 0) {
+    return {};
+  }
+  SQLINTEGER const copy_len = std::min<SQLINTEGER>(
+      catalog_len, static_cast<SQLINTEGER>(sizeof(current_catalog) - 1));
+  return SqlCharToString(current_catalog, copy_len);
+}
 
 StatusRecord InvalidType(char const* mesg, SQLUSMALLINT info_type) {
   std::string message = mesg;
@@ -357,14 +373,9 @@ SQLRETURN SQLPrimaryKeysInternal(SQLHSTMT stmt_handle,
 
   std::string catalog_str;
   if (catalog_name == nullptr || catalog_name_len == 0) {
-    SQLINTEGER catalog_len = 0;
-    SQLCHAR current_catalog[256] = {0};
     if (handle.GetConnectionHandle() != nullptr) {
-      handle.GetConnectionHandle()->GetAttribute(
-          SQL_ATTR_CURRENT_CATALOG, current_catalog, sizeof(current_catalog),
-          &catalog_len);
-      catalog_str.assign(reinterpret_cast<char*>(current_catalog), catalog_len);
-      catalog_name = reinterpret_cast<SQLCHAR*>(catalog_str.data());
+      catalog_str = GetCurrentCatalog(*handle.GetConnectionHandle());
+      catalog_name = reinterpret_cast<SQLCHAR const*>(catalog_str.data());
       catalog_name_len = static_cast<SQLSMALLINT>(catalog_str.size());
     }
   }
@@ -562,22 +573,19 @@ SQLRETURN SQLForeignKeysInternal(
   std::string fk_catalog_str;
   if (pk_catalog_name == nullptr || pk_catalog_name_len == 0 ||
       fk_catalog_name == nullptr || fk_catalog_name_len == 0) {
-    SQLINTEGER catalog_len = 0;
-    SQLCHAR current_catalog[256] = {0};
     if (handle.GetConnectionHandle() != nullptr) {
-      handle.GetConnectionHandle()->GetAttribute(
-          SQL_ATTR_CURRENT_CATALOG, current_catalog, sizeof(current_catalog),
-          &catalog_len);
+      std::string const current_catalog =
+          GetCurrentCatalog(*handle.GetConnectionHandle());
       if (pk_catalog_name == nullptr || pk_catalog_name_len == 0) {
-        pk_catalog_str.assign(reinterpret_cast<char*>(current_catalog),
-                              catalog_len);
-        pk_catalog_name = reinterpret_cast<SQLCHAR*>(pk_catalog_str.data());
+        pk_catalog_str = current_catalog;
+        pk_catalog_name =
+            reinterpret_cast<SQLCHAR const*>(pk_catalog_str.data());
         pk_catalog_name_len = static_cast<SQLSMALLINT>(pk_catalog_str.size());
       }
       if (fk_catalog_name == nullptr || fk_catalog_name_len == 0) {
-        fk_catalog_str.assign(reinterpret_cast<char*>(current_catalog),
-                              catalog_len);
-        fk_catalog_name = reinterpret_cast<SQLCHAR*>(fk_catalog_str.data());
+        fk_catalog_str = current_catalog;
+        fk_catalog_name =
+            reinterpret_cast<SQLCHAR const*>(fk_catalog_str.data());
         fk_catalog_name_len = static_cast<SQLSMALLINT>(fk_catalog_str.size());
       }
     }
@@ -688,13 +696,8 @@ SQLRETURN SQLTablesInternal(SQLHSTMT stmt_handle, SQLCHAR* catalog_name,
   ConnectionHandle& conn_handle = *(handle.GetConnectionHandle());
   std::string catalog_str;
   if (catalog_name == nullptr || catalog_name_len == 0) {
-    SQLINTEGER catalog_len = 0;
-    SQLCHAR current_catalog[256] = {0};
-    conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
-                             sizeof(current_catalog), &catalog_len);
-
-    if (catalog_len > 0) {
-      catalog_str.assign(reinterpret_cast<char*>(current_catalog), catalog_len);
+    catalog_str = GetCurrentCatalog(conn_handle);
+    if (!catalog_str.empty()) {
       catalog_name = reinterpret_cast<SQLCHAR*>(catalog_str.data());
       catalog_name_len = static_cast<SQLSMALLINT>(catalog_str.size());
     }
@@ -841,12 +844,7 @@ SQLRETURN SQLColumnsInternal(SQLHSTMT stmt_handle, SQLCHAR* catalog_name,
   std::string catalog_str;
   if ((catalog_name == nullptr && IsValidStringLength(catalog_name_len)) ||
       catalog_name_len == 0) {
-    SQLINTEGER catalog_len = 0;
-    SQLCHAR current_catalog[256] = {0};
-    conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
-                             sizeof(current_catalog), &catalog_len);
-
-    catalog_str.assign(reinterpret_cast<char*>(current_catalog), catalog_len);
+    catalog_str = GetCurrentCatalog(conn_handle);
     catalog_name = reinterpret_cast<SQLCHAR*>(catalog_str.data());
     catalog_name_len = static_cast<SQLSMALLINT>(catalog_str.size());
   }
@@ -1007,11 +1005,7 @@ SQLRETURN SQLProcedureInternal(SQLHSTMT stmt_handle, SQLCHAR* catalog_name,
   std::string catalog_str;
   if ((catalog_name == nullptr && IsValidStringLength(catalog_name_len)) ||
       catalog_name_len == 0) {
-    SQLINTEGER catalog_len = 0;
-    SQLCHAR current_catalog[256] = {0};
-    conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
-                             sizeof(current_catalog), &catalog_len);
-    catalog_str.assign(reinterpret_cast<char*>(current_catalog), catalog_len);
+    catalog_str = GetCurrentCatalog(conn_handle);
     catalog_name = reinterpret_cast<SQLCHAR*>(catalog_str.data());
     catalog_name_len = static_cast<SQLSMALLINT>(catalog_str.size());
   }
@@ -1125,11 +1119,7 @@ SQLRETURN SQLProcedureColumnsInternal(
   std::string catalog_str;
   if ((catalog_name == nullptr && IsValidStringLength(catalog_name_len)) ||
       catalog_name_len == 0) {
-    SQLINTEGER catalog_len = 0;
-    SQLCHAR current_catalog[256] = {0};
-    conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
-                             sizeof(current_catalog), &catalog_len);
-    catalog_str.assign(reinterpret_cast<char*>(current_catalog), catalog_len);
+    catalog_str = GetCurrentCatalog(conn_handle);
     catalog_name = reinterpret_cast<SQLCHAR*>(catalog_str.data());
     catalog_name_len = static_cast<SQLSMALLINT>(catalog_str.size());
   }
@@ -1252,14 +1242,7 @@ SQLRETURN SQLStatisticsInternal(
   // pattern. When null/empty, use the connection's current catalog.
   std::string s_catalog_name;
   if (catalog_name == nullptr || catalog_name_len == 0) {
-    SQLINTEGER catalog_len = 0;
-    SQLCHAR current_catalog[256] = {0};
-    conn_handle.GetAttribute(SQL_ATTR_CURRENT_CATALOG, current_catalog,
-                             sizeof(current_catalog), &catalog_len);
-    s_catalog_name = SqlCharToString(
-        current_catalog,
-        std::min<SQLINTEGER>(
-            catalog_len, static_cast<SQLINTEGER>(sizeof(current_catalog) - 1)));
+    s_catalog_name = GetCurrentCatalog(conn_handle);
   } else {
     s_catalog_name = SqlCharToString(catalog_name, catalog_name_len);
   }

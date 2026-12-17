@@ -53,6 +53,11 @@ google::cloud::odbc_internal::StatusRecordOr<SQLRETURN> GetDescField(
     SQLINTEGER value_buffer_len, SQLSMALLINT* value_string_len,
     bool is_type_sqllen = false);
 
+google::cloud::odbc_internal::StatusRecordOr<SQLRETURN> GetDescFieldString(
+    google::cloud::odbc_bq_driver_internal::DescriptorHandle* handle,
+    SQLSMALLINT rec_number, SQLSMALLINT field_identifier,
+    SQLINTEGER value_buffer_len, std::string* out_value);
+
 SQLRETURN SQLGetDescFieldInternal(SQLHDESC descriptor_handle,
                                   SQLSMALLINT rec_number,
                                   SQLSMALLINT field_identifier,

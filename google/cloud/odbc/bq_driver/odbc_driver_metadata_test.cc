@@ -23,6 +23,7 @@
 #include "google/cloud/odbc/testing/bq_driver_utils/status_utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <string>
 #include <vector>
 
 namespace google::cloud::odbc_bq_driver {
@@ -1370,6 +1371,106 @@ TEST(SQLColumnsW, HonorsSchemaLengthAndRejectsNegativeLengths) {
   EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY000());
 
   FreeHandles();
+}
+
+TEST(CatalogMetadata, OversizedCurrentCatalogClampedWithoutOverread) {
+  OdbcMetadataConnectionHandleTest conn;
+  conn.SetConnected();
+
+  // Place '%' at index 255 (past the 255-byte clamped prefix) so catalog APIs
+  // that reject wildcard patterns confirm clamping even without ASan. Also
+  // verify a length > INT16_MAX does not wrap SQLSMALLINT negative.
+  std::string const expected_prefix(255, 'a');
+  std::vector<std::string> const oversized_catalogs = {
+      expected_prefix + "%" + std::string(100, 'b'),
+      std::string(40000, 'a'),
+  };
+
+  for (std::string const& catalog : oversized_catalogs) {
+    Section dsn_section;
+    dsn_section["DESCRIPTION"] = kDsnDescription;
+    dsn_section["DRIVER"] = kDsnDriver;
+    dsn_section["CATALOG"] = catalog;
+    conn.SetUp(dsn_section, kDsnName);
+    StatementHandle handle(&conn);
+
+    SQLCHAR empty[] = "";
+    std::string prefix_copy = expected_prefix;
+    auto* prefix_ptr = reinterpret_cast<SQLCHAR*>(prefix_copy.data());
+    auto const prefix_len = static_cast<SQLSMALLINT>(prefix_copy.size());
+
+    // SQLPrimaryKeysInternal: null and zero-length catalog reach null client.
+    EXPECT_EQ(SQL_ERROR, SQLPrimaryKeysInternal(&handle, nullptr, 0,
+                                                kSqlDataset, kSqlDatasetLen,
+                                                kSqlPKTable, kSqlPKTableLen));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    EXPECT_EQ(SQL_ERROR, SQLPrimaryKeysInternal(&handle, empty, 0, kSqlDataset,
+                                                kSqlDatasetLen, kSqlPKTable,
+                                                kSqlPKTableLen));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    // SQLForeignKeysInternal: both null, PK-only null, and FK-only null match
+    // the clamped 255-byte prefix and reach null client (not HY090/HYC00).
+    EXPECT_EQ(SQL_ERROR,
+              SQLForeignKeysInternal(
+                  &handle, nullptr, 0, kSqlDataset, kSqlDatasetLen, kSqlPKTable,
+                  kSqlPKTableLen, nullptr, 0, kSqlDataset, kSqlDatasetLen,
+                  kSqlFKTable, kSqlFKTableLen));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    EXPECT_EQ(SQL_ERROR,
+              SQLForeignKeysInternal(
+                  &handle, nullptr, 0, kSqlDataset, kSqlDatasetLen, kSqlPKTable,
+                  kSqlPKTableLen, prefix_ptr, prefix_len, kSqlDataset,
+                  kSqlDatasetLen, kSqlFKTable, kSqlFKTableLen));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    EXPECT_EQ(SQL_ERROR,
+              SQLForeignKeysInternal(
+                  &handle, prefix_ptr, prefix_len, kSqlDataset, kSqlDatasetLen,
+                  kSqlPKTable, kSqlPKTableLen, nullptr, 0, kSqlDataset,
+                  kSqlDatasetLen, kSqlFKTable, kSqlFKTableLen));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    // SQLTablesInternal: null and zero-length catalog reach null client.
+    EXPECT_EQ(SQL_ERROR, SQLTablesInternal(&handle, nullptr, 0, kSqlDataset,
+                                           kSqlDatasetLen, kSqlPKTable,
+                                           kSqlPKTableLen, nullptr, 0));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    EXPECT_EQ(SQL_ERROR,
+              SQLTablesInternal(&handle, empty, 0, kSqlDataset, kSqlDatasetLen,
+                                kSqlPKTable, kSqlPKTableLen, nullptr, 0));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    // SQLColumnsInternal: passes wildcard & length checks, reaches null client.
+    EXPECT_EQ(SQL_ERROR,
+              SQLColumnsInternal(&handle, nullptr, 0, kSqlDataset,
+                                 kSqlDatasetLen, kSqlPKTable, kSqlPKTableLen,
+                                 kSqlColumn, kSqlColumnLen));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    // SQLProcedureInternal: passes wildcard & length checks.
+    EXPECT_EQ(SQL_ERROR, SQLProcedureInternal(&handle, nullptr, 0, kSqlDataset,
+                                              kSqlDatasetLen, kSqlProcedure,
+                                              kSqlProcedureLen));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    // SQLProcedureColumnsInternal: passes wildcard & length checks.
+    EXPECT_EQ(SQL_ERROR,
+              SQLProcedureColumnsInternal(
+                  &handle, nullptr, 0, kSqlDataset, kSqlDatasetLen,
+                  kSqlProcedure, kSqlProcedureLen, kSqlColumn, kSqlColumnLen));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+
+    // SQLStatisticsInternal: remains consistent and reaches null client.
+    EXPECT_EQ(SQL_ERROR,
+              SQLStatisticsInternal(&handle, nullptr, 0, kSqlDataset,
+                                    kSqlDatasetLen, kSqlPKTable, kSqlPKTableLen,
+                                    SQL_INDEX_ALL, SQL_QUICK));
+    EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
+  }
 }
 
 }  // namespace google::cloud::odbc_bq_driver
