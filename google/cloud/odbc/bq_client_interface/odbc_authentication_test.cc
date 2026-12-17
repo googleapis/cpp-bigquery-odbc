@@ -19,6 +19,7 @@
 #include "google/cloud/common_options.h"
 #include "google/cloud/internal/credentials_impl.h"
 #include "google/cloud/internal/getenv.h"
+#include "google/cloud/internal/oauth2_google_application_default_credentials_file.h"
 #include "google/cloud/internal/oauth2_service_account_credentials.h"
 #include "google/cloud/oauth2/access_token_generator.h"
 #include "google/cloud/options.h"
@@ -46,8 +47,6 @@ constexpr char const* kSelfSignedJwtEnvVar =
 constexpr char const* kUniverseDomainEnvVar = "GOOGLE_CLOUD_UNIVERSE_DOMAIN";
 constexpr char const* kGoogleApplicationCredentialsEnvVar =
     "GOOGLE_APPLICATION_CREDENTIALS";
-constexpr char const* kGoogleGcloudAdcPathOverrideEnvVar =
-    "GOOGLE_GCLOUD_ADC_PATH_OVERRIDE";
 
 class ScopedEnvVar {
  public:
@@ -93,6 +92,51 @@ class ScopedTempFile {
 
  private:
   std::filesystem::path path_;
+};
+
+class ScopedWellKnownAdcFile {
+ public:
+  ScopedWellKnownAdcFile(std::string const& dir_name,
+                         std::string const& contents)
+      : home_dir_(std::filesystem::path(::testing::TempDir()) / dir_name),
+        home_guard_(::google::cloud::oauth2_internal::GoogleAdcHomeEnvVar(),
+                    home_dir_.string()) {
+    std::error_code ec;
+    std::filesystem::remove_all(home_dir_, ec);
+    ec.clear();
+#ifdef _WIN32
+    std::filesystem::path const adc_path =
+        home_dir_ / "gcloud" / "application_default_credentials.json";
+#else
+    std::filesystem::path const adc_path =
+        home_dir_ / ".config" / "gcloud" /
+        "application_default_credentials.json";
+#endif
+    std::filesystem::create_directories(adc_path.parent_path(), ec);
+    EXPECT_FALSE(ec) << "Failed to create directory for " << adc_path << ": "
+                     << ec.message();
+    std::ofstream out(adc_path);
+    out << contents;
+    out.flush();
+    EXPECT_TRUE(out.good()) << "Failed to write temp file: " << adc_path;
+    EXPECT_EQ(
+        std::filesystem::path(::google::cloud::oauth2_internal::
+                                  GoogleAdcFilePathFromWellKnownPathOrEmpty())
+            .lexically_normal(),
+        adc_path.lexically_normal());
+  }
+
+  ~ScopedWellKnownAdcFile() {
+    std::error_code ec;
+    std::filesystem::remove_all(home_dir_, ec);
+  }
+
+  ScopedWellKnownAdcFile(ScopedWellKnownAdcFile const&) = delete;
+  ScopedWellKnownAdcFile& operator=(ScopedWellKnownAdcFile const&) = delete;
+
+ private:
+  std::filesystem::path home_dir_;
+  ScopedEnvVar home_guard_;
 };
 
 class OptionsExtractorVisitor
@@ -514,11 +558,9 @@ TEST(ValidationCredentials,
 
 TEST(ValidationCredentials, AdcWellKnownPathCustomUniverseDoesNotSetOption) {
   ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
-  ScopedTempFile key_file(
-      "odbc_auth_test_adc_well_known_custom_universe.json",
+  ScopedWellKnownAdcFile adc_file(
+      "odbc_auth_test_adc_well_known_custom_universe",
       R"({"type":"service_account","universe_domain":"my-custom-universe.example"})");
-  ScopedEnvVar gcloud_adc_guard(kGoogleGcloudAdcPathOverrideEnvVar,
-                                key_file.path());
   ConnProps conn_props{};
   conn_props.auth_mechanism = OauthMechanism::kApplicationDefault;
 
@@ -552,11 +594,9 @@ TEST(ValidationCredentials, AdcWellKnownPathCustomUniverseDoesNotSetOption) {
 TEST(ValidationCredentials, AdcWellKnownPathDefaultUniverseKeepsOption) {
   ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
   ScopedEnvVar adc_guard(kGoogleApplicationCredentialsEnvVar, absl::nullopt);
-  ScopedTempFile key_file(
-      "odbc_auth_test_adc_well_known_default_universe.json",
+  ScopedWellKnownAdcFile adc_file(
+      "odbc_auth_test_adc_well_known_default_universe",
       R"({"type":"service_account","universe_domain":"googleapis.com"})");
-  ScopedEnvVar gcloud_adc_guard(kGoogleGcloudAdcPathOverrideEnvVar,
-                                key_file.path());
   ConnProps conn_props{};
   conn_props.auth_mechanism = OauthMechanism::kApplicationDefault;
 
