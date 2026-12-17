@@ -16,6 +16,8 @@
 #include "google/cloud/odbc/internal/version.h"
 #include <gmock/gmock.h>
 #include <nlohmann/json.hpp>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #ifdef _WIN32
@@ -1785,39 +1787,97 @@ TEST(SQLGetFunctionsInternal,
             SQLGetFunctions(conn->hdbc, SQL_API_ODBC3_ALL_FUNCTIONS, nullptr));
 }
 
-TEST(ConnectionTest, CheckTraceLogFileExist) {
-#ifdef _WIN32
-  std::string log_path = "C:\\b";
-  std::string log_file = log_path + "\\odbcdriverforbigquery_0.log";
-#else
-  std::string log_path = "/tmp";
-  std::string log_file = log_path + "/odbcdriverforbigquery_0.log";
-#endif  // _WIN32
+TEST(ConnectionTest, ConnStrTraceOptionsIgnoredByDefault) {
+  std::error_code ec;
+  auto const suffix = std::to_string(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+  auto const log_dir = std::filesystem::temp_directory_path(ec) /
+                       ("bq_odbc_conn_str_trace_" + suffix);
+  ASSERT_FALSE(ec);
+  std::filesystem::remove_all(log_dir, ec);
+  ASSERT_TRUE(std::filesystem::create_directories(log_dir, ec));
+  ASSERT_FALSE(ec);
+
+  struct DirCleanup {
+    std::filesystem::path dir;
+    ~DirCleanup() {
+      std::error_code cleanup_ec;
+      std::filesystem::remove_all(dir, cleanup_ec);
+    }
+  } cleanup{log_dir};
+
   auto conn_str =
-      kDefaultConnectionString + ";LogPath=" + log_path + ";LogLevel=3";
+      kDefaultConnectionString + ";LogPath=" + log_dir.string() + ";LogLevel=3";
 
   auto conn = std::make_shared<ODBCHandles>();
   EXPECT_EQ(Connect(conn_str, conn), SQL_SUCCESS);
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
-  // check if the file exists
-  EXPECT_TRUE(std::filesystem::exists(log_file));
-  // Check that the file is not empty
+
+  // Connection-string trace options are ignored unless explicitly enabled via
+  // driver configuration (AllowConnectionStringTraceOptions=1).
+  EXPECT_TRUE(std::filesystem::is_empty(log_dir, ec));
+  EXPECT_FALSE(ec);
+}
+
+#ifndef _WIN32
+TEST(ConnectionTest, DriverConfigTraceCreatesLogFile) {
+  std::error_code ec;
+  auto const suffix = std::to_string(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+  auto const log_dir = std::filesystem::temp_directory_path(ec) /
+                       ("bq_odbc_driver_cfg_trace_" + suffix);
+  ASSERT_FALSE(ec);
+  std::filesystem::remove_all(log_dir, ec);
+  ASSERT_TRUE(std::filesystem::create_directories(log_dir, ec));
+  ASSERT_FALSE(ec);
+
+  struct EnvAndDirCleanup {
+    std::filesystem::path dir;
+    bool had_orig_ini = false;
+    std::string orig_ini;
+    ~EnvAndDirCleanup() {
+      if (had_orig_ini) {
+        ::setenv("GOOGLEBIGQUERYODBCINI", orig_ini.c_str(), 1);
+      } else {
+        ::unsetenv("GOOGLEBIGQUERYODBCINI");
+      }
+      std::error_code cleanup_ec;
+      std::filesystem::remove_all(dir, cleanup_ec);
+    }
+  };
+
+  EnvAndDirCleanup cleanup{log_dir};
+  if (char const* orig = std::getenv("GOOGLEBIGQUERYODBCINI")) {
+    cleanup.had_orig_ini = true;
+    cleanup.orig_ini = orig;
+  }
+
+  auto const driver_ini = log_dir / "googlebigqueryodbc.ini";
+  {
+    std::ofstream ini_out(driver_ini);
+    ASSERT_TRUE(ini_out.is_open());
+    ini_out << "[Driver]\n"
+            << "LogLevel=3\n"
+            << "LogPath=" << log_dir.string() << "\n";
+  }
+  ASSERT_EQ(::setenv("GOOGLEBIGQUERYODBCINI", driver_ini.c_str(), 1), 0);
+
+  auto conn = std::make_shared<ODBCHandles>();
+  EXPECT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+
+  auto const log_file = log_dir / "odbcdriverforbigquery_0.log";
+  EXPECT_TRUE(std::filesystem::exists(log_file, ec));
+  EXPECT_FALSE(ec);
+
   std::ifstream file(log_file, std::ios::binary);
   ASSERT_TRUE(file.is_open());
-
-  file.seekg(0, std::ios::end);
-  auto size = file.tellg();
-  EXPECT_GT(size, 0);
-
-  file.seekg(0, std::ios::beg);
-  // Read the file contents
   std::string content((std::istreambuf_iterator<char>(file)),
                       std::istreambuf_iterator<char>());
-  file.close();
-  auto contains_text =
-      content.find("SQLFreeHandle:: DBC handle is free") != std::string::npos;
-  EXPECT_TRUE(contains_text);
+  EXPECT_GT(content.size(), 0U);
+  EXPECT_THAT(content, HasSubstr("SQLFreeHandle:: DBC handle is free"));
 }
+#endif  // !_WIN32
 
 #ifdef _WIN32
 // RAII guard to guarantee cleanup of temporary registry keys/values on test

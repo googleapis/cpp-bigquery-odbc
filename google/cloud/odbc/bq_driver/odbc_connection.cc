@@ -23,6 +23,8 @@
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/internal/getenv.h"
+#include "absl/strings/numbers.h"
+#include <mutex>
 #include <string_view>
 #include <utility>
 #ifdef _WIN32
@@ -36,6 +38,7 @@ using google::cloud::odbc_bigquery_client_interface::OauthMechanism;
 using google::cloud::odbc_bq_driver_internal::Authentication;
 using google::cloud::odbc_bq_driver_internal::BoundedCharLength;
 using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
+using google::cloud::odbc_bq_driver_internal::ConnStrTraceOptionsAllowed;
 using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
 using google::cloud::odbc_bq_driver_internal::Dsn;
 using google::cloud::odbc_bq_driver_internal::EnvironmentHandle;
@@ -46,8 +49,10 @@ using google::cloud::odbc_bq_driver_internal::GetUpperStr;
 using google::cloud::odbc_bq_driver_internal::LogAndReturnCode;
 using google::cloud::odbc_bq_driver_internal::PopulateOutputConnectionString;
 using google::cloud::odbc_bq_driver_internal::RedactConnectionAttribute;
+using google::cloud::odbc_bq_driver_internal::RemoveTraceOptionKeys;
 using google::cloud::odbc_bq_driver_internal::Section;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
+using google::cloud::odbc_bq_driver_internal::UpdateMaxThreadsOption;
 using google::cloud::odbc_bq_driver_internal::UpdateTraceOption;
 using google::cloud::odbc_bq_driver_internal::ValidateAllowedAttributes;
 using google::cloud::odbc_bq_driver_internal::ValidateConnectionStringBuffers;
@@ -140,10 +145,12 @@ StatusRecord ConfigTraceFromSection(Section const& section) {
   std::optional<std::string> log_path;
   std::optional<int> log_file_count;
   std::optional<int> log_file_size;
-  std::optional<std::uint32_t> max_threads;
 
   if (auto it = section.find("LOGLEVEL"); it != section.end()) {
-    log_level = std::stoi(it->second);
+    int parsed = 0;
+    if (absl::SimpleAtoi(it->second, &parsed)) {
+      log_level = parsed;
+    }
   }
 
   if (auto it = section.find("LOGPATH"); it != section.end()) {
@@ -151,22 +158,33 @@ StatusRecord ConfigTraceFromSection(Section const& section) {
   }
 
   if (auto it = section.find("LOGFILESIZE"); it != section.end()) {
-    log_file_size = std::stoi(it->second);
+    int parsed = 0;
+    if (absl::SimpleAtoi(it->second, &parsed) && parsed > 0) {
+      log_file_size = parsed;
+    }
   }
 
   if (auto it = section.find("LOGFILECOUNT"); it != section.end()) {
-    log_file_count = std::stoi(it->second);
+    int parsed = 0;
+    if (absl::SimpleAtoi(it->second, &parsed) && parsed > 0) {
+      log_file_count = parsed;
+    }
   }
 
-  if (auto it = section.find("MAXTHREADS"); it != section.end()) {
-    max_threads = std::stoull(it->second);  // handles large number
-  }
-
-  if (log_level || log_path || log_file_size || log_file_count || max_threads) {
+  if (log_level || log_path || log_file_size || log_file_count) {
     UpdateTraceOption(log_level, log_path, log_file_size, log_file_count,
-                      max_threads);
+                      std::nullopt);
   }
   return StatusRecord::Ok();
+}
+
+void ApplyMaxThreadsFromSection(Section const& section) {
+  if (auto it = section.find("MAXTHREADS"); it != section.end()) {
+    std::uint32_t parsed = 0;
+    if (absl::SimpleAtoi(it->second, &parsed) && parsed > 0) {
+      UpdateMaxThreadsOption(parsed);
+    }
+  }
 }
 
 #ifdef _WIN32
@@ -337,6 +355,17 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
   }
 
   auto connection_params_resp = *connection_params_resp_status;
+  bool const allow_conn_str_trace = ConnStrTraceOptionsAllowed();
+  if (!allow_conn_str_trace) {
+    auto removed_keys = RemoveTraceOptionKeys(connection_params_resp);
+    for (auto const& key : removed_keys) {
+      LOG(WARNING) << "SQLDriverConnectInternal:: Ignoring connection-string "
+                      "trace option '"
+                   << key
+                   << "' because AllowConnectionStringTraceOptions is not "
+                      "enabled in driver configuration.";
+    }
+  }
 
   Section dsn_section;
   for (auto const& it : connection_params_resp) {
@@ -345,8 +374,11 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
     GetUpperStr(property);
     dsn_section[property] = value;
   }
-  // Tracing specified via connection string takes priority
-  auto config_res = ConfigTraceFromSection(dsn_section);
+  // Tracing specified via connection string takes priority only when
+  // explicitly enabled in driver configuration.
+  if (allow_conn_str_trace) {
+    ConfigTraceFromSection(dsn_section);
+  }
 
   // Any parameters defined in the env should
   //  override the DSN section properties.
@@ -361,11 +393,17 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
     }
     if (GetTraceOptsFile().Ok()) {
       auto const& trace_options = GetTraceOptsFile().GetValue();
-      if (!trace_options->logging_enabled) {
-        config_res = ConfigTraceFromSection(dsn_section);
+      bool logging_enabled = false;
+      {
+        std::lock_guard<std::mutex> lock(trace_options->m);
+        logging_enabled = trace_options->logging_enabled;
+      }
+      if (!logging_enabled) {
+        ConfigTraceFromSection(dsn_section);
       }
     }
   }
+  ApplyMaxThreadsFromSection(dsn_section);
   // Populate the DSN info inside the handle.
   // This wasn't being called before.
   handle_ref->SetUp(dsn_section, dsn_name);

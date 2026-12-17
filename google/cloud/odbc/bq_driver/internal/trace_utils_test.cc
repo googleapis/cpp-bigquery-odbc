@@ -16,7 +16,19 @@
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/internal/getenv.h"
 #include "absl/strings/str_format.h"
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <thread>
+#include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif  // !_WIN32
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -194,6 +206,427 @@ TEST(ClearOldLogFiles, IgnoresMissingOldFile) {
 
   // Should not throw or crash
   EXPECT_NO_THROW(ClearOldLogFiles(dir, 12, 5));
+}
+
+namespace {
+
+class ScopedTempDir {
+ public:
+  explicit ScopedTempDir(std::string const& prefix) {
+    auto suffix = std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    std::error_code ec;
+    path_ = std::filesystem::temp_directory_path(ec) / (prefix + "_" + suffix);
+    std::filesystem::remove_all(path_, ec);
+    std::filesystem::create_directories(path_, ec);
+  }
+  ~ScopedTempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path_, ec);
+  }
+  [[nodiscard]] std::filesystem::path const& path() const { return path_; }
+
+ private:
+  std::filesystem::path path_;
+};
+
+class TraceOptionsResetGuard {
+ public:
+  TraceOptionsResetGuard() {
+    // Ensure one-time static GetTraceOptsFile initialization happens before
+    // tests override options_file_ via CreateTraceOptionsFile.
+    (void)GetTraceOptsFile();
+  }
+  ~TraceOptionsResetGuard() { TraceOptions::ResetForTesting(); }
+};
+
+}  // namespace
+
+TEST(TraceLoggingFile, DefaultsUsedWhenLimitsOmitted) {
+  TraceOptionsResetGuard guard;
+  auto sections = std::make_shared<Sections>(
+      Sections{{"Driver", {{kLogLevel, "3"}, {kLogPath, "/tmp"}}}});
+
+  auto opts_or = TraceOptions::CreateTraceOptionsFile(sections);
+  ASSERT_STATUS_RECORD_OK(opts_or);
+  auto opts = *opts_or;
+  std::lock_guard<std::mutex> lock(opts->m);
+  EXPECT_EQ(opts->log_level, 3);
+  EXPECT_EQ(opts->log_path, "/tmp");
+  EXPECT_EQ(opts->max_file_count, kDefaultLogFileCount);
+  EXPECT_EQ(opts->max_file_size, kDefaultLogFileSizeKb);
+  EXPECT_EQ(opts->max_threads, kDefaultMaxThreads);
+  EXPECT_FALSE(opts->allow_conn_str_trace_options);
+}
+
+TEST(TraceLoggingFile, InvalidAndNonPositiveLimitsFallBackToDefaults) {
+  TraceOptionsResetGuard guard;
+  auto sections =
+      std::make_shared<Sections>(Sections{{"Driver",
+                                           {{kLogLevel, "3"},
+                                            {kLogPath, "/tmp"},
+                                            {kLogFileCount, "-5"},
+                                            {kLogFileSize, "not_a_number"},
+                                            {kMaxThreadsParam, "abc"}}}});
+
+  auto opts_or = TraceOptions::CreateTraceOptionsFile(sections);
+  ASSERT_STATUS_RECORD_OK(opts_or);
+  auto opts = *opts_or;
+  std::lock_guard<std::mutex> lock(opts->m);
+  EXPECT_EQ(opts->max_file_count, kDefaultLogFileCount);
+  EXPECT_EQ(opts->max_file_size, kDefaultLogFileSizeKb);
+  EXPECT_EQ(opts->max_threads, kDefaultMaxThreads);
+}
+
+TEST(TraceLoggingFile, UpdateTraceOptionIgnoresNonPositiveLimits) {
+  TraceOptionsResetGuard guard;
+  ScopedTempDir tmp("bq_odbc_update_limits");
+  UpdateTraceOption(3, tmp.path().string(), 1024, 10, 4);
+  UpdateTraceOption(std::nullopt, std::nullopt, 0, -3, 0);
+
+  auto opts = TraceOptions::GetTraceOption();
+  ASSERT_NE(opts, nullptr);
+  std::lock_guard<std::mutex> lock(opts->m);
+  EXPECT_EQ(opts->max_file_size, 1024);
+  EXPECT_EQ(opts->max_file_count, 10);
+  EXPECT_EQ(opts->max_threads, 4U);
+}
+
+TEST(TraceLoggingFile, AllowConnectionStringTraceOptionsDefaultAndOptIn) {
+  TraceOptionsResetGuard guard;
+
+  auto default_sections = std::make_shared<Sections>(Sections{{"Driver", {}}});
+  ASSERT_STATUS_RECORD_OK(
+      TraceOptions::CreateTraceOptionsFile(default_sections));
+  EXPECT_FALSE(ConnStrTraceOptionsAllowed());
+
+  for (std::string const& non_opt_in : {"", "0", "true", "yes", "2"}) {
+    auto sections = std::make_shared<Sections>(Sections{
+        {"Driver", {{kAllowConnectionStringTraceOptions, non_opt_in}}}});
+    ASSERT_STATUS_RECORD_OK(TraceOptions::CreateTraceOptionsFile(sections));
+    EXPECT_FALSE(ConnStrTraceOptionsAllowed()) << "value=" << non_opt_in;
+  }
+
+  auto enabled_sections = std::make_shared<Sections>(
+      Sections{{"Driver", {{kAllowConnectionStringTraceOptions, "1"}}}});
+  ASSERT_STATUS_RECORD_OK(
+      TraceOptions::CreateTraceOptionsFile(enabled_sections));
+  EXPECT_TRUE(ConnStrTraceOptionsAllowed());
+}
+
+TEST(TraceLoggingFile, RemoveTraceOptionKeysCaseInsensitiveExactMatch) {
+  Section section = {
+      {"LogLevel", "3"},         {"logpath", "/tmp/evil"},
+      {"LOGFILESIZE", "100"},    {"LogFileCount", "5"},
+      {"maxThreads", "64"},      {"DSN", "MyDsn"},
+      {"Catalog", "my-project"}, {"LogLevel2", "keep"},
+      {"MyLogPath", "keep"},
+  };
+
+  auto removed = RemoveTraceOptionKeys(section);
+  EXPECT_THAT(removed,
+              ::testing::UnorderedElementsAre("LogLevel", "logpath",
+                                              "LOGFILESIZE", "LogFileCount"));
+  EXPECT_EQ(section.size(), 5U);
+  EXPECT_EQ(section["maxThreads"], "64");
+  EXPECT_EQ(section["DSN"], "MyDsn");
+  EXPECT_EQ(section["Catalog"], "my-project");
+  EXPECT_EQ(section["LogLevel2"], "keep");
+  EXPECT_EQ(section["MyLogPath"], "keep");
+}
+
+TEST(TraceLoggingFile, ClampAndUpdateMaxThreads) {
+  TraceOptionsResetGuard guard;
+
+  EXPECT_EQ(ClampMaxThreads(0), kDefaultMaxThreads);
+  EXPECT_EQ(ClampMaxThreads(1), 1U);
+  EXPECT_EQ(ClampMaxThreads(16), 16U);
+  EXPECT_EQ(ClampMaxThreads(kMaxThreadsUpperBound), kMaxThreadsUpperBound);
+  EXPECT_EQ(ClampMaxThreads(kMaxThreadsUpperBound + 1), kMaxThreadsUpperBound);
+  EXPECT_EQ(ClampMaxThreads(std::numeric_limits<std::uint32_t>::max()),
+            kMaxThreadsUpperBound);
+
+  auto sections = std::make_shared<Sections>(Sections{
+      {"Driver",
+       {{kLogLevel, "3"}, {kLogPath, "/tmp"}, {kMaxThreadsParam, "999999"}}}});
+  auto opts_or = TraceOptions::CreateTraceOptionsFile(sections);
+  ASSERT_STATUS_RECORD_OK(opts_or);
+  {
+    std::lock_guard<std::mutex> lock((*opts_or)->m);
+    EXPECT_EQ((*opts_or)->max_threads, kMaxThreadsUpperBound);
+  }
+
+  TraceOptions::ResetForTesting();
+  UpdateMaxThreadsOption(16);
+  auto opts = TraceOptions::GetTraceOption();
+  ASSERT_NE(opts, nullptr);
+  {
+    std::lock_guard<std::mutex> lock(opts->m);
+    EXPECT_EQ(opts->max_threads, 16U);
+    EXPECT_FALSE(opts->logging_enabled);
+    EXPECT_EQ(opts->log_level, 0);
+  }
+
+  UpdateMaxThreadsOption(1000);
+  {
+    std::lock_guard<std::mutex> lock(opts->m);
+    EXPECT_EQ(opts->max_threads, kMaxThreadsUpperBound);
+  }
+
+  // Zero is ignored and leaves the previous setting intact.
+  UpdateMaxThreadsOption(0);
+  {
+    std::lock_guard<std::mutex> lock(opts->m);
+    EXPECT_EQ(opts->max_threads, kMaxThreadsUpperBound);
+  }
+}
+
+TEST(LogFileSizeLimitBytes, PreventsSignedOverflowAndNonPositiveFallback) {
+  // 2097152 * 1024 overflows 32-bit signed int (2147483648).
+  EXPECT_EQ(LogFileSizeLimitBytes(2097152),
+            std::uintmax_t{2097152} * std::uintmax_t{1024});
+  EXPECT_EQ(LogFileSizeLimitBytes(std::numeric_limits<int>::max()),
+            static_cast<std::uintmax_t>(std::numeric_limits<int>::max()) *
+                std::uintmax_t{1024});
+  EXPECT_EQ(LogFileSizeLimitBytes(0),
+            static_cast<std::uintmax_t>(kDefaultLogFileSizeKb) *
+                std::uintmax_t{1024});
+  EXPECT_EQ(LogFileSizeLimitBytes(-10),
+            static_cast<std::uintmax_t>(kDefaultLogFileSizeKb) *
+                std::uintmax_t{1024});
+}
+
+TEST(OpenLogFileForAppend, CreatesOwnerOnlyFileAndAppendsWithInitialSize) {
+  ScopedTempDir tmp("bq_odbc_open_append");
+  auto log_file = tmp.path() / "trace.log";
+
+  std::uintmax_t initial_size = 999;
+  FILE* fp = OpenLogFileForAppend(log_file.string(), &initial_size);
+  ASSERT_NE(fp, nullptr);
+  EXPECT_EQ(initial_size, 0U);
+  std::fputs("hello", fp);
+  std::fclose(fp);
+
+#ifndef _WIN32
+  struct stat st {};
+  ASSERT_EQ(::stat(log_file.c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 0777, 0600);
+  EXPECT_EQ(st.st_uid, ::geteuid());
+#endif  // !_WIN32
+
+  initial_size = 0;
+  fp = OpenLogFileForAppend(log_file.string(), &initial_size);
+  ASSERT_NE(fp, nullptr);
+  EXPECT_EQ(initial_size, 5U);
+  std::fputs("_world", fp);
+  std::fclose(fp);
+
+  std::ifstream ifs(log_file, std::ios::binary);
+  std::string contents((std::istreambuf_iterator<char>(ifs)),
+                       std::istreambuf_iterator<char>());
+  EXPECT_EQ(contents, "hello_world");
+}
+
+TEST(OpenLogFileForAppend, RejectsDirectory) {
+  ScopedTempDir tmp("bq_odbc_open_dir");
+  EXPECT_EQ(OpenLogFileForAppend(tmp.path().string()), nullptr);
+}
+
+TEST(OpenLogFileForAppend, RejectsHardLink) {
+  ScopedTempDir tmp("bq_odbc_open_hardlink");
+  auto target = tmp.path() / "target.txt";
+  auto link = tmp.path() / "link.log";
+  CreateDummyFile(target.string());
+
+  std::error_code ec;
+  std::filesystem::create_hard_link(target, link, ec);
+  ASSERT_FALSE(ec);
+
+  EXPECT_EQ(OpenLogFileForAppend(link.string()), nullptr);
+}
+
+#ifndef _WIN32
+TEST(OpenLogFileForAppend, RejectsSymlinkAndDanglingSymlink) {
+  ScopedTempDir tmp("bq_odbc_open_symlink");
+  auto target = tmp.path() / "target.txt";
+  CreateDummyFile(target.string());
+  auto symlink_path = tmp.path() / "symlink.log";
+  std::error_code ec;
+  std::filesystem::create_symlink(target, symlink_path, ec);
+  ASSERT_FALSE(ec);
+
+  EXPECT_EQ(OpenLogFileForAppend(symlink_path.string()), nullptr);
+  // Target must remain untouched.
+  std::ifstream ifs(target);
+  std::string contents((std::istreambuf_iterator<char>(ifs)),
+                       std::istreambuf_iterator<char>());
+  EXPECT_EQ(contents, "test");
+
+  auto dangling_target = tmp.path() / "should_not_exist.txt";
+  auto dangling_symlink = tmp.path() / "dangling.log";
+  std::filesystem::create_symlink(dangling_target, dangling_symlink, ec);
+  ASSERT_FALSE(ec);
+
+  EXPECT_EQ(OpenLogFileForAppend(dangling_symlink.string()), nullptr);
+  EXPECT_FALSE(std::filesystem::exists(dangling_target, ec));
+}
+
+TEST(ClearOldLogFiles, DoesNotRemoveSymlinkOrDirectory) {
+  ScopedTempDir tmp("bq_odbc_clear_nonregular");
+  auto target = tmp.path() / "precious.txt";
+  CreateDummyFile(target.string());
+
+  auto symlink_entry = tmp.path() / (kLogTraceFileName + "_0.log");
+  std::error_code ec;
+  std::filesystem::create_symlink(target, symlink_entry, ec);
+  ASSERT_FALSE(ec);
+
+  EXPECT_NO_THROW(ClearOldLogFiles(tmp.path().string(), 4, 5));
+  EXPECT_TRUE(std::filesystem::is_symlink(
+      std::filesystem::symlink_status(symlink_entry, ec)));
+  EXPECT_TRUE(std::filesystem::exists(target, ec));
+
+  auto dir_entry = tmp.path() / (kLogTraceFileName + "_1.log");
+  ASSERT_TRUE(std::filesystem::create_directory(dir_entry, ec));
+  EXPECT_NO_THROW(ClearOldLogFiles(tmp.path().string(), 5, 5));
+  EXPECT_TRUE(std::filesystem::is_directory(dir_entry, ec));
+}
+#endif  // !_WIN32
+
+TEST(FileLogSink, RotatesLogFileWhenSizeLimitReached) {
+  TraceOptionsResetGuard guard;
+  ScopedTempDir tmp("bq_odbc_rotate");
+  UpdateTraceOption(3, tmp.path().string(), /*log_file_size=*/1,
+                    /*log_file_count=*/2, kDefaultMaxThreads);
+
+  std::string const payload(256, 'x');
+  // 4 entries (~1.2 KB total) trigger a single rotation from _0.log to _1.log.
+  for (int i = 0; i < 4; ++i) {
+    LOG(INFO) << "rotate_entry_" << i << "_" << payload;
+  }
+
+  std::error_code ec;
+  auto const file0 = tmp.path() / (kLogTraceFileName + "_0.log");
+  auto const file1 = tmp.path() / (kLogTraceFileName + "_1.log");
+  auto const file2 = tmp.path() / (kLogTraceFileName + "_2.log");
+  EXPECT_TRUE(std::filesystem::exists(file0, ec));
+  EXPECT_TRUE(std::filesystem::exists(file1, ec));
+
+  // 4 more entries rotate to _2.log and prune _0.log under max_file_count=2.
+  for (int i = 4; i < 8; ++i) {
+    LOG(INFO) << "rotate_entry_" << i << "_" << payload;
+  }
+  EXPECT_FALSE(std::filesystem::exists(file0, ec));
+  EXPECT_TRUE(std::filesystem::exists(file1, ec));
+  EXPECT_TRUE(std::filesystem::exists(file2, ec));
+}
+
+#ifndef _WIN32
+TEST(FileLogSink, RotationRefusesSymlinkTarget) {
+  TraceOptionsResetGuard guard;
+  ScopedTempDir tmp("bq_odbc_rotate_symlink");
+
+  auto const victim = tmp.path() / "victim.txt";
+  CreateDummyFile(victim.string());
+  auto const rotated_symlink = tmp.path() / (kLogTraceFileName + "_1.log");
+  std::error_code ec;
+  std::filesystem::create_symlink(victim, rotated_symlink, ec);
+  ASSERT_FALSE(ec);
+
+  UpdateTraceOption(3, tmp.path().string(), /*log_file_size=*/1,
+                    /*log_file_count=*/2, kDefaultMaxThreads);
+
+  std::string const payload(256, 'y');
+  for (int i = 0; i < 8; ++i) {
+    LOG(INFO) << "symlink_rotate_" << i << "_" << payload;
+  }
+
+  // Verify initial log file was written (proving logging ran and rotation to
+  // _1.log was attempted) and victim file received no rotated output.
+  auto const file0 = tmp.path() / (kLogTraceFileName + "_0.log");
+  auto const file2 = tmp.path() / (kLogTraceFileName + "_2.log");
+  EXPECT_TRUE(std::filesystem::exists(file0, ec));
+  EXPECT_GT(std::filesystem::file_size(file0, ec), 0U);
+  EXPECT_FALSE(std::filesystem::exists(file2, ec));
+
+  std::ifstream ifs(victim);
+  std::string contents((std::istreambuf_iterator<char>(ifs)),
+                       std::istreambuf_iterator<char>());
+  EXPECT_EQ(contents, "test");
+}
+#endif  // !_WIN32
+
+TEST(TraceLoggingFile, DisableActiveSinkStopsFileLogging) {
+  TraceOptionsResetGuard guard;
+  ScopedTempDir tmp("bq_odbc_disable_sink");
+
+  UpdateTraceOption(3, tmp.path().string(), kDefaultLogFileSizeKb,
+                    kDefaultLogFileCount, kDefaultMaxThreads);
+  EXPECT_TRUE(TraceOptions::InitializeLogging(false));
+  LOG(INFO) << "before_disable_marker";
+
+  UpdateTraceOption(0, std::nullopt, std::nullopt, std::nullopt, std::nullopt);
+  EXPECT_FALSE(TraceOptions::InitializeLogging(false));
+  // Repeated call exercises the lock-free fast path.
+  EXPECT_FALSE(TraceOptions::InitializeLogging(false));
+  LOG(INFO) << "after_disable_marker";
+
+  auto const log_file = tmp.path() / (kLogTraceFileName + "_0.log");
+  std::ifstream ifs(log_file);
+  ASSERT_TRUE(ifs.is_open());
+  std::string contents((std::istreambuf_iterator<char>(ifs)),
+                       std::istreambuf_iterator<char>());
+  EXPECT_THAT(contents, ::testing::HasSubstr("before_disable_marker"));
+  EXPECT_THAT(contents,
+              ::testing::Not(::testing::HasSubstr("after_disable_marker")));
+}
+
+TEST(FileLogSinkConcurrency, ConcurrentInitializeFileLogIsSafe) {
+  TraceOptionsResetGuard guard;
+  ScopedTempDir tmp("bq_odbc_concurrent_sink");
+  UpdateTraceOption(3, tmp.path().string(), 2000, 50, kDefaultMaxThreads);
+  auto opts = TraceOptions::GetTraceOption();
+  ASSERT_NE(opts, nullptr);
+
+  constexpr int kThreads = 8;
+  constexpr int kIterations = 50;
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t]() {
+      for (int i = 0; i < kIterations; ++i) {
+        if (i % 5 == 0) {
+          FileLogSink::InitializeFileLog(opts);
+        } else if (i % 5 == 1) {
+          TraceOptions::InitializeLogging(false);
+        } else if (i % 5 == 2) {
+          UpdateTraceOption(3, tmp.path().string(), 2000, 50,
+                            kDefaultMaxThreads);
+        } else if (i % 5 == 3) {
+          UpdateTraceOption(0, std::nullopt, std::nullopt, std::nullopt,
+                            std::nullopt);
+        } else {
+          LOG(INFO) << "concurrent log thread=" << t << " iter=" << i;
+        }
+      }
+    });
+  }
+  for (auto& th : threads) {
+    th.join();
+  }
+
+  // Re-enabling after concurrent enable/disable churn must leave an active
+  // sink that writes subsequent log entries to disk.
+  UpdateTraceOption(3, tmp.path().string(), 2000, 50, kDefaultMaxThreads);
+  EXPECT_TRUE(TraceOptions::InitializeLogging(false));
+  LOG(INFO) << "post_concurrent_enable_marker";
+
+  auto const log_file = GetLogFileWithIndex(tmp.path().string());
+  std::ifstream ifs(log_file);
+  ASSERT_TRUE(ifs.is_open()) << "expected log file at " << log_file;
+  std::string contents((std::istreambuf_iterator<char>(ifs)),
+                       std::istreambuf_iterator<char>());
+  EXPECT_THAT(contents, ::testing::HasSubstr("post_concurrent_enable_marker"));
 }
 
 #ifdef WIN32
