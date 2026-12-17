@@ -33,13 +33,6 @@ using google::cloud::odbc_internal::StatusRecordOr;
 using google::cloud::odbc_testing_utils::StatusRecordIs;
 using ::testing::HasSubstr;
 
-TEST(UrlEncodeSegment, EncodesReservedCharactersForPathSegment) {
-  EXPECT_EQ("", UrlEncodeSegment(""));
-  EXPECT_EQ("spark%20connector", UrlEncodeSegment("spark connector"));
-  EXPECT_EQ("table%2Fname", UrlEncodeSegment("table/name"));
-  EXPECT_EQ("table_name-01~ok", UrlEncodeSegment("table_name-01~ok"));
-}
-
 TEST(GetTable, GetTableSuccess) {
   Options options;
   std::string project_id = "project_id";
@@ -68,7 +61,7 @@ TEST(GetTable, GetTableSuccess) {
   EXPECT_EQ(actual->id, table.id);
 }
 
-TEST(GetTable, GetTableUrlEncodesTableId) {
+TEST(GetTable, GetTablePassesRawTableId) {
   Options options;
   std::string project_id = "project_id";
   std::string dataset_id = "dataset_id";
@@ -82,7 +75,7 @@ TEST(GetTable, GetTableUrlEncodesTableId) {
   EXPECT_CALL(*mock, GetTable).WillOnce([&](GetTableRequest const& request) {
     EXPECT_EQ(project_id, request.project_id());
     EXPECT_EQ(dataset_id, request.dataset_id());
-    EXPECT_EQ("spark%20connector", request.table_id());
+    EXPECT_EQ(table_id, request.table_id());
     EXPECT_EQ(table_filter.selected_fields, request.selected_fields());
     EXPECT_EQ(table_filter.view.value, request.view().value);
     return make_status_or(table);
