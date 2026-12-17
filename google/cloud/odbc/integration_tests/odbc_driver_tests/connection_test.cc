@@ -653,6 +653,7 @@ TEST(ConnectionTest, VerifySQLANSIAttributes) {
   status = SQLSetConnectAttr(conn->hdbc, SQL_ATTR_ANSI_APP,
                              ToSqlPointer(SQL_AA_FALSE), 0);
   EXPECT_EQ(status, SQL_SUCCESS);
+  CleanupODBCHandles(*conn);
 }
 #endif  // _WIN32
 
@@ -2164,10 +2165,14 @@ TEST(ConnectionTest, SQLDriverConnectW_Utf16EncodingOverride) {
     return connected;
   };
 
-  // Test Case 1: Default configuration (should FAIL with 2-byte UTF-16 buffer)
+#ifndef ODBC_ADDRESS_SANITIZER
+  // Test Case 1: Default configuration (should FAIL with 2-byte UTF-16 buffer).
+  // Skipped under ASan because a 4-byte UTF-32 SQL_NTS scan intentionally reads
+  // past a 2-byte NUL terminator.
   EXPECT_FALSE(run_connect_attempt(saved_ini.c_str()))
       << "Test Case 1 (Default / No Override) failed: expected connection to "
          "fail with UTF-16LE buffer but it succeeded.";
+#endif  // ODBC_ADDRESS_SANITIZER
 
   // Test Case 2: UTF-16LE configuration (should SUCCEED)
   EXPECT_TRUE(run_connect_attempt(utf16_ini))
@@ -2272,11 +2277,14 @@ TEST(ConnectionTest, SQLDriverConnectW_Utf8EncodingOverride) {
     return connected;
   };
 
+#ifndef ODBC_ADDRESS_SANITIZER
   // Test Case 1: Connect with default configuration (should FAIL because
-  // 1-byte chars are parsed as 4-byte chars)
+  // 1-byte chars are parsed as 4-byte chars). Skipped under ASan because a
+  // 4-byte UTF-32 SQL_NTS scan intentionally reads past a 1-byte NUL.
   EXPECT_FALSE(run_connect_attempt(saved_ini.c_str()))
       << "Test Case 1 (Default / No Override) failed: expected connection to "
          "fail with UTF-8 buffer but it succeeded.";
+#endif  // ODBC_ADDRESS_SANITIZER
 
   // Test Case 2: Connect with UTF-8 configuration (should SUCCEED)
   EXPECT_TRUE(run_connect_attempt(utf8_ini))
