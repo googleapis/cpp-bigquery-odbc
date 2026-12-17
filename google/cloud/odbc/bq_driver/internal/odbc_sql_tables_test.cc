@@ -13,9 +13,97 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_tables.h"
+#include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+
+namespace google::cloud::odbc_bigquery_client_interface {
+
+// Test peer to construct an ODBCBQClient with stub connections whose REST
+// methods fail the test if ever called.
+class ODBCBQClientTestPeer {
+ public:
+  class FailingDatasetConnection
+      : public ::google::cloud::bigquery_v2_minimal_internal::
+            DatasetConnection {
+   public:
+    ::google::cloud::StreamRange<
+        ::google::cloud::bigquery_v2_minimal_internal::ListFormatDataset>
+    ListDatasets(::google::cloud::bigquery_v2_minimal_internal::
+                     ListDatasetsRequest const&) override {
+      ADD_FAILURE() << "Unexpected ListDatasets REST call";
+      return ::google::cloud::internal::MakeStreamRange<
+          ::google::cloud::bigquery_v2_minimal_internal::ListFormatDataset>(
+          []() {
+            return ::google::cloud::Status(
+                ::google::cloud::StatusCode::kInvalidArgument,
+                "unexpected call");
+          });
+    }
+  };
+
+  class FailingTableConnection
+      : public ::google::cloud::bigquery_v2_minimal_internal::TableConnection {
+   public:
+    ::google::cloud::StreamRange<
+        ::google::cloud::bigquery_v2_minimal_internal::ListFormatTable>
+    ListTables(
+        ::google::cloud::bigquery_v2_minimal_internal::ListTablesRequest const&)
+        override {
+      ADD_FAILURE() << "Unexpected ListTables REST call";
+      return ::google::cloud::internal::MakeStreamRange<
+          ::google::cloud::bigquery_v2_minimal_internal::ListFormatTable>([]() {
+        return ::google::cloud::Status(
+            ::google::cloud::StatusCode::kInvalidArgument, "unexpected call");
+      });
+    }
+  };
+
+  class FailingProjectConnection
+      : public ::google::cloud::bigquery_v2_minimal_internal::
+            ProjectConnection {
+   public:
+    ::google::cloud::StreamRange<
+        ::google::cloud::bigquery_v2_minimal_internal::Project>
+    ListProjects(::google::cloud::bigquery_v2_minimal_internal::
+                     ListProjectsRequest const&) override {
+      ADD_FAILURE() << "Unexpected ListProjects REST call";
+      return ::google::cloud::internal::MakeStreamRange<
+          ::google::cloud::bigquery_v2_minimal_internal::Project>([]() {
+        return ::google::cloud::Status(
+            ::google::cloud::StatusCode::kInvalidArgument, "unexpected call");
+      });
+    }
+  };
+
+  struct StubJobConnection
+      : ::google::cloud::bigquery_v2_minimal_internal::BigQueryJobConnection {};
+  struct StubProjectsConnection
+      : ::google::cloud::resourcemanager_v3::ProjectsConnection {};
+  struct StubServiceUsageConnection
+      : ::google::cloud::serviceusage_v1::ServiceUsageConnection {};
+  struct StubReadConnection
+      : ::google::cloud::bigquery_storage_v1::BigQueryReadConnection {};
+
+  static ODBCBQClient CreateNoOpFailingClient() {
+    namespace bq = ::google::cloud::bigquery_v2_minimal_internal;
+    return ODBCBQClient(
+        bq::DatasetClient(std::make_shared<FailingDatasetConnection>()),
+        bq::JobClient(std::make_shared<StubJobConnection>()),
+        bq::ProjectClient(std::make_shared<FailingProjectConnection>()),
+        ::google::cloud::resourcemanager_v3::ProjectsClient(
+            std::make_shared<StubProjectsConnection>()),
+        ::google::cloud::serviceusage_v1::ServiceUsageClient(
+            std::make_shared<StubServiceUsageConnection>()),
+        bq::TableClient(std::make_shared<FailingTableConnection>()),
+        std::shared_ptr<::google::cloud::oauth2::AccessTokenGenerator>{},
+        ::google::cloud::bigquery_storage_v1::BigQueryReadClient(
+            std::make_shared<StubReadConnection>()));
+  }
+};
+
+}  // namespace google::cloud::odbc_bigquery_client_interface
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -155,6 +243,67 @@ TEST(LiteralFromOdbcPattern, MetadataIdTrueIsAlwaysLiteral) {
       LiteralFromOdbcPattern("my\\_dataset\\%", SQL_TRUE);
   ASSERT_TRUE(literal_with_escapes.has_value());
   EXPECT_EQ(*literal_with_escapes, "my\\_dataset\\%");
+}
+
+TEST(LiteralFromOdbcPattern, TrailingEscapeOnlyAndEmptyMetadataIdResolveEmpty) {
+  auto lone_escape = LiteralFromOdbcPattern("\\", SQL_FALSE);
+  ASSERT_TRUE(lone_escape.has_value());
+  EXPECT_TRUE(lone_escape->empty());
+
+  auto empty_meta = LiteralFromOdbcPattern("", SQL_TRUE);
+  ASSERT_TRUE(empty_meta.has_value());
+  EXPECT_TRUE(empty_meta->empty());
+
+  auto spaces_meta = LiteralFromOdbcPattern("   ", SQL_TRUE);
+  ASSERT_TRUE(spaces_meta.has_value());
+  EXPECT_TRUE(spaces_meta->empty());
+}
+
+TEST(GetResultSetForTables, EmptyLiteralFiltersReturnEmptyResultSetNoRestCall) {
+  ConnectionHandle conn_handle =
+      google::cloud::odbc_testing_bq_driver_utils::CreateConnectionHandle(true);
+  StatementHandle stmt_handle(&conn_handle);
+  auto bq_client = google::cloud::odbc_bigquery_client_interface::
+      ODBCBQClientTestPeer::CreateNoOpFailingClient();
+
+  struct Case {
+    std::string project_filter;
+    std::string dataset_filter;
+    SQLULEN metadata_id;
+  };
+  std::vector<Case> const cases = {
+      {"", "my_dataset", SQL_TRUE},    {"   ", "my_dataset", SQL_TRUE},
+      {"my-project", "", SQL_TRUE},    {"my-project", "   ", SQL_TRUE},
+      {"\\", "my_dataset", SQL_FALSE}, {"my-project", "\\", SQL_FALSE},
+  };
+
+  for (auto const& tc : cases) {
+    auto result =
+        GetResultSetForTables(stmt_handle, bq_client, tc.project_filter,
+                              tc.dataset_filter, "%", "%", tc.metadata_id);
+    ASSERT_STATUS_RECORD_OK(result);
+    EXPECT_TRUE(result->rows.empty());
+    EXPECT_EQ(kSchema.size(), result->row_schema.size());
+  }
+}
+
+TEST(GetFilteredDatasetIdsAndTables, EmptyIdsReturnEmptyWithoutRestCall) {
+  auto bq_client = google::cloud::odbc_bigquery_client_interface::
+      ODBCBQClientTestPeer::CreateNoOpFailingClient();
+
+  auto datasets = GetFilteredDatasetIds(bq_client, "", "%", SQL_FALSE);
+  ASSERT_STATUS_RECORD_OK(datasets);
+  EXPECT_TRUE(datasets->empty());
+
+  auto tables_empty_proj =
+      GetFilteredTables(bq_client, "", "my_dataset", "%", "%", SQL_FALSE, 1);
+  ASSERT_STATUS_RECORD_OK(tables_empty_proj);
+  EXPECT_TRUE(tables_empty_proj->empty());
+
+  auto tables_empty_ds =
+      GetFilteredTables(bq_client, "my-project", "", "%", "%", SQL_FALSE, 1);
+  ASSERT_STATUS_RECORD_OK(tables_empty_ds);
+  EXPECT_TRUE(tables_empty_ds->empty());
 }
 
 TEST(ConstructQuery, ConstructWithTwoClausesMetadatafalse) {
