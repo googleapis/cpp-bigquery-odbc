@@ -859,9 +859,17 @@ TEST(StatementTest, SQLExecDirect_column_metadata) {
       ";AllowHtapiForLargeResults=1;UseDefaultLargeResultsDataset=0;";
   EXPECT_EQ(Connect(connection_string, conn), SQL_SUCCESS);
 
+  // Use a single non-cached SELECT that exceeds BigQuery's 10s jobs.query
+  // timeout (returning job_complete=false with an empty schema) while keeping
+  // the result set tiny so 32-bit/REST builds do not hit the 10 GB anonymous
+  // destination table limit.
   std::string query =
-      "SELECT * FROM "
-      "`bigquery-devtools-drivers`.`kirltest`.`random_string_data`";
+      "WITH RECURSIVE r AS ("
+      "  SELECT 1 AS n, CAST(CURRENT_TIMESTAMP() AS STRING) AS col1 "
+      "  UNION ALL "
+      "  SELECT n + 1, TO_HEX(SHA256(col1)) FROM r WHERE n < 250"
+      ") "
+      "SELECT col1, n AS col2, TRUE AS col3 FROM r ORDER BY n DESC LIMIT 1";
 
   SQLRETURN status =
       SQLExecDirect(conn->hstmt, (SQLCHAR*)query.c_str(), SQL_NTS);
@@ -870,7 +878,7 @@ TEST(StatementTest, SQLExecDirect_column_metadata) {
   SQLSMALLINT num_cols = 0;
   status = SQLNumResultCols(conn->hstmt, &num_cols);
   CheckError(status, "SQLNumResultCols", conn);
-  EXPECT_EQ(num_cols, 13);
+  EXPECT_EQ(num_cols, 3);
 
   SQLCHAR col_name[64] = {0};
   SQLSMALLINT name_len = 0;
