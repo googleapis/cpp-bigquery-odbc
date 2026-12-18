@@ -92,8 +92,8 @@ TEST_F(DriverFormTest, TestAuthDropdown) {
   HWND h_combo_box = GetDlgItem(form->GetHwnd(), kIdcAuthBox);
   ASSERT_NE(h_combo_box, nullptr) << "Auth dropdown should be created.";
 
-  ASSERT_EQ(SendMessage(h_combo_box, CB_GETCOUNT, 0, 0), 4)
-      << "Auth dropdown should have 4 items.";
+  ASSERT_EQ(SendMessage(h_combo_box, CB_GETCOUNT, 0, 0), 3)
+      << "Auth dropdown should have 3 items.";
 
   int selected_index = SendMessage(h_combo_box, CB_GETCURSEL, 0, 0);
   ASSERT_EQ(selected_index, 0) << "First item should be selected by default.";
@@ -104,8 +104,12 @@ TEST_F(DriverFormTest, TestAuthDropdown) {
       << "First item text should be 'Service Authentication'.";
 
   SendMessage(h_combo_box, CB_GETLBTEXT, 1, (LPARAM)buffer);
-  ASSERT_STREQ(buffer, "User Authentication")
-      << "Second item text should be 'User Authentication'.";
+  ASSERT_STREQ(buffer, "Application Default Credentials")
+      << "Second item text should be 'Application Default Credentials'.";
+
+  SendMessage(h_combo_box, CB_GETLBTEXT, 2, (LPARAM)buffer);
+  ASSERT_STREQ(buffer, "External Account Authentication")
+      << "Third item text should be 'External Account Authentication'.";
 }
 
 TEST_F(DriverFormTest, SetValuesUserAuthentication) {
@@ -154,7 +158,9 @@ TEST_F(DriverFormTest, SetValuesUserAuthenticationEncrypted) {
   EXPECT_EQ(form->GetDatasetName(), "test_dataset");
 }
 
-TEST_F(DriverFormTest, TestUserAuthDynamicControls) {
+// Temporarily disabled while "User Authentication" is omitted from the dropdown
+// until the sign-on UI is merged.
+TEST_F(DriverFormTest, DISABLED_TestUserAuthDynamicControls) {
   HWND hwnd = form->GetHwnd();
   HWND h_combo_box = GetDlgItem(hwnd, kIdcAuthBox);
   ASSERT_NE(h_combo_box, nullptr);
