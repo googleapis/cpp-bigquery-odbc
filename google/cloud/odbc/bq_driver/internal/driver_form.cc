@@ -817,8 +817,9 @@ void DriverForm::InitControls() {
 
   SendMessage(h_auth_combo_box, CB_ADDSTRING, 0,
               (LPARAM) "Service Authentication");
-  SendMessage(h_auth_combo_box, CB_ADDSTRING, 0,
-              (LPARAM) "User Authentication");
+  // Temporarily disabled until the User Authentication sign-on UI is merged.
+  // SendMessage(h_auth_combo_box, CB_ADDSTRING, 0,
+  //             (LPARAM) "User Authentication");
   SendMessage(h_auth_combo_box, CB_ADDSTRING, 0,
               (LPARAM) "Application Default Credentials");
   SendMessage(h_auth_combo_box, CB_ADDSTRING, 0,
