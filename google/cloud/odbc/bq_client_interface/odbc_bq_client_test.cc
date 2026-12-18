@@ -525,8 +525,10 @@ TEST(ODBCBQClient, PscOAuth2EndpointOverridesServiceAccountTokenUri) {
         ::google::cloud::internal::ErrorCredentialsConfig const&) override {}
     void visit(
         ::google::cloud::internal::InsecureCredentialsConfig const&) override {}
-    void visit(::google::cloud::internal::GoogleDefaultCredentialsConfig const&)
-        override {}
+    void visit(::google::cloud::internal::GoogleDefaultCredentialsConfig const&
+                   cfg) override {
+      adc_options_ = cfg.options();
+    }
     void visit(::google::cloud::internal::AccessTokenConfig const&) override {}
     void visit(::google::cloud::internal::ImpersonateServiceAccountConfig const&
                    cfg) override {
@@ -542,18 +544,25 @@ TEST(ODBCBQClient, PscOAuth2EndpointOverridesServiceAccountTokenUri) {
       options_ = cfg.options();
     }
     void visit(
-        ::google::cloud::internal::ExternalAccountConfig const&) override {}
+        ::google::cloud::internal::ExternalAccountConfig const& cfg) override {
+      external_options_ = cfg.options();
+    }
     void visit(::google::cloud::internal::ApiKeyConfig const&) override {}
     void visit(::google::cloud::internal::ComputeEngineCredentialsConfig const&)
         override {}
     void visit(
-        ::google::cloud::internal::AuthorizedUserConfig const&) override {}
+        ::google::cloud::internal::AuthorizedUserConfig const& cfg) override {
+      authorized_user_options_ = cfg.options();
+    }
     void visit(
         ::google::cloud::internal::GDCHServiceAccountConfig const&) override {}
 
     bool seen_ = false;
     std::optional<std::string> json_object_;
     Options options_;
+    std::optional<Options> adc_options_;
+    std::optional<Options> external_options_;
+    std::optional<Options> authorized_user_options_;
   };
 
   auto inspect_sa = [](auto const& conns) {
@@ -606,21 +615,57 @@ TEST(ODBCBQClient, PscOAuth2EndpointOverridesServiceAccountTokenUri) {
                 .get<google::cloud::EndpointOption>(),
             "serviceusage.googleapis.com");
 
-  // Other valid allowlisted forms: explicit :443, default oauth2 host, and
-  // mixed-case scheme/host.
-  for (char const* good_oauth : {
-           "https://oauth2-psc.p.googleapis.com:443/token",
-           "https://oauth2.googleapis.com/token",
-           "https://oauth2.googleapis.com:443/token",
-           "HTTPS://OAuth2-PSC.P.Googleapis.COM/token",
+  // Other valid allowlisted forms (PSC, REP, default host; optional https://,
+  // optional :443, empty path / "/" / "/token", mixed case) normalize to
+  // canonical https://<lower_host>[:443]/token.
+  struct OAuth2Case {
+    char const* input;
+    char const* expected;
+  };
+  for (OAuth2Case const& tc : {
+           OAuth2Case{"https://oauth2-psc.p.googleapis.com:443/token",
+                      "https://oauth2-psc.p.googleapis.com:443/token"},
+           OAuth2Case{"https://oauth2-psc.p.googleapis.com",
+                      "https://oauth2-psc.p.googleapis.com/token"},
+           OAuth2Case{"https://oauth2-psc.p.googleapis.com/",
+                      "https://oauth2-psc.p.googleapis.com/token"},
+           OAuth2Case{"oauth2-psc.p.googleapis.com",
+                      "https://oauth2-psc.p.googleapis.com/token"},
+           OAuth2Case{"oauth2-psc.p.googleapis.com:443",
+                      "https://oauth2-psc.p.googleapis.com:443/token"},
+           OAuth2Case{"oauth2-psc.p.googleapis.com/token",
+                      "https://oauth2-psc.p.googleapis.com/token"},
+           OAuth2Case{"oauth2.us-east4.rep.googleapis.com",
+                      "https://oauth2.us-east4.rep.googleapis.com/token"},
+           OAuth2Case{"oauth2.us-east4.rep.googleapis.com/",
+                      "https://oauth2.us-east4.rep.googleapis.com/token"},
+           OAuth2Case{"oauth2.us-east4.rep.googleapis.com:443",
+                      "https://oauth2.us-east4.rep.googleapis.com:443/token"},
+           OAuth2Case{"https://oauth2.us-east4.rep.googleapis.com",
+                      "https://oauth2.us-east4.rep.googleapis.com/token"},
+           OAuth2Case{"https://oauth2.us-east4.rep.googleapis.com/token",
+                      "https://oauth2.us-east4.rep.googleapis.com/token"},
+           OAuth2Case{"oauth2.googleapis.com",
+                      "https://oauth2.googleapis.com/token"},
+           OAuth2Case{"https://oauth2.googleapis.com",
+                      "https://oauth2.googleapis.com/token"},
+           OAuth2Case{"https://oauth2.googleapis.com/token",
+                      "https://oauth2.googleapis.com/token"},
+           OAuth2Case{"https://oauth2.googleapis.com:443/token",
+                      "https://oauth2.googleapis.com:443/token"},
+           OAuth2Case{"HTTPS://OAuth2-PSC.P.Googleapis.COM/token",
+                      "https://oauth2-psc.p.googleapis.com/token"},
+           OAuth2Case{"OAUTH2.US-EAST4.REP.GOOGLEAPIS.COM",
+                      "https://oauth2.us-east4.rep.googleapis.com/token"},
        }) {
     ConnProps good_props = props;
-    good_props.psc = std::string("OAUTH2=") + good_oauth;
+    good_props.psc = std::string("OAUTH2=") + tc.input;
     auto good_conns = ODBCBQClientTestPeer::CreateClientConnections(good_props);
-    ASSERT_STATUS_RECORD_OK(good_conns) << good_oauth;
+    ASSERT_STATUS_RECORD_OK(good_conns) << tc.input;
     EXPECT_EQ(inspect_sa(*good_conns)
                   .options_.get<ServiceAccountCredentialsTokenUriOption>(),
-              good_oauth);
+              tc.expected)
+        << tc.input;
   }
 
   // Omitted OAUTH2= leaves ServiceAccountCredentialsTokenUriOption unset.
@@ -652,14 +697,79 @@ TEST(ODBCBQClient, PscOAuth2EndpointOverridesServiceAccountTokenUri) {
         << dup_psc;
   }
 
-  // OAUTH2= is rejected for non-default universe domains.
+  // ADC (OAuthMechanism=3) on googleapis.com also validates and normalizes
+  // OAUTH2= because SA-backed ADC consumes the option.
   {
+    ScopedEnvVar adc_guard(kGoogleApplicationCredentialsEnvVar, sa_file.path());
+    ConnProps adc_props{};
+    adc_props.auth_mechanism = OauthMechanism::kApplicationDefault;
+    adc_props.psc = "OAUTH2=oauth2.us-east4.rep.googleapis.com";
+    auto adc_conns = ODBCBQClientTestPeer::CreateClientConnections(adc_props);
+    ASSERT_STATUS_RECORD_OK(adc_conns);
+    auto adc_visitor = inspect_sa(*adc_conns);
+    ASSERT_TRUE(adc_visitor.adc_options_.has_value());
+    EXPECT_EQ(adc_visitor.adc_options_
+                  ->get<ServiceAccountCredentialsTokenUriOption>(),
+              "https://oauth2.us-east4.rep.googleapis.com/token");
+
+    adc_props.psc = "OAUTH2=https://evil.example/token";
+    EXPECT_THAT(ODBCBQClientTestPeer::CreateClientConnections(adc_props),
+                StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
+                               HasSubstr("Invalid PrivateServiceConnectUris "
+                                         "OAUTH2 value")));
+  }
+
+  // OAUTH2= is ignored (and never applied) on non-default universe domains,
+  // preserving compatibility with TPC+PSC DSNs.
+  for (char const* tpc_psc : {
+           "OAUTH2=https://oauth2.s3nsapis.fr,"
+           "BIGQUERY=https://bigquery.s3nsapis.fr",
+           "OAUTH2=https://oauth2.s3nsapis.fr,OAUTH2=http://evil.example",
+       }) {
     ConnProps custom_ud_props = props;
     custom_ud_props.gcd.universe_domain = "s3nsapis.fr";
-    custom_ud_props.psc = "OAUTH2=https://oauth2-psc.p.googleapis.com/token";
-    EXPECT_THAT(ODBCBQClientTestPeer::CreateClientConnections(custom_ud_props),
-                StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
-                               HasSubstr("default universe domain")));
+    custom_ud_props.psc = tpc_psc;
+    auto custom_ud_conns =
+        ODBCBQClientTestPeer::CreateClientConnections(custom_ud_props);
+    ASSERT_STATUS_RECORD_OK(custom_ud_conns) << tpc_psc;
+    auto custom_ud_visitor = inspect_sa(*custom_ud_conns);
+    ASSERT_TRUE(custom_ud_visitor.seen_);
+    EXPECT_FALSE(custom_ud_visitor.options_
+                     .has<ServiceAccountCredentialsTokenUriOption>());
+  }
+
+  // OAUTH2= is ignored (and never applied) for auth mechanisms that do not use
+  // ServiceAccountCredentialsTokenUriOption.
+  {
+    ScopedTempFile const user_file(
+        "odbc_bq_client_test_psc_user.json",
+        R"({"type":"authorized_user","client_id":"cid","client_secret":"csec","refresh_token":"rt"})");
+    ConnProps user_props{};
+    user_props.auth_mechanism = OauthMechanism::kUserAccount;
+    user_props.credentials_file_path = user_file.path();
+    user_props.psc = "OAUTH2=http://evil.example/token,OAUTH2=http://other";
+    auto user_conns = ODBCBQClientTestPeer::CreateClientConnections(user_props);
+    ASSERT_STATUS_RECORD_OK(user_conns);
+    auto user_visitor = inspect_sa(*user_conns);
+    ASSERT_TRUE(user_visitor.authorized_user_options_.has_value());
+    EXPECT_FALSE(user_visitor.authorized_user_options_
+                     ->has<ServiceAccountCredentialsTokenUriOption>());
+
+    ConnProps ext_props{};
+    ext_props.auth_mechanism = OauthMechanism::kExternalUser;
+    ext_props.byoid_aud_url =
+        "//iam.googleapis.com/projects/123/locations/global/"
+        "workloadIdentityPools/pool/providers/provider";
+    ext_props.byoid_creds_src =
+        R"({"file": "/nonexistent/byoid-subject-token-file"})";
+    ext_props.byoid_subj_token_type = kSubTokenTypeDefault;
+    ext_props.psc = "OAUTH2=http://evil.example/token";
+    auto ext_conns = ODBCBQClientTestPeer::CreateClientConnections(ext_props);
+    ASSERT_STATUS_RECORD_OK(ext_conns);
+    auto ext_visitor = inspect_sa(*ext_conns);
+    ASSERT_TRUE(ext_visitor.external_options_.has_value());
+    EXPECT_FALSE(ext_visitor.external_options_
+                     ->has<ServiceAccountCredentialsTokenUriOption>());
   }
 
   // Empty, non-https, non-allowlisted, or malformed OAUTH2= URIs fail closed
@@ -668,31 +778,56 @@ TEST(ODBCBQClient, PscOAuth2EndpointOverridesServiceAccountTokenUri) {
            "",
            "   ",
            "http://oauth2-psc.p.googleapis.com/token",
-           "oauth2-psc.p.googleapis.com/token",
+           "http://oauth2-psc.p.googleapis.com",
+           "ftp://oauth2.googleapis.com/token",
+           "http:oauth2.googleapis.com",
+           "https:oauth2.googleapis.com",
+           "://oauth2.googleapis.com/token",
+           "//oauth2.googleapis.com/token",
+           "///token",
            "https://",
            "https:///token",
            "https://:443/token",
            "https://user@oauth2-psc.p.googleapis.com/token",
+           "user@oauth2.googleapis.com",
            "https://evil.example/token",
+           "evil.example",
            "https://oauth2-psc.p.googleapis.com.evil.example/token",
            "https://sub.oauth2-psc.p.googleapis.com/token",
            "https://oauth2-a.b.p.googleapis.com/token",
            "https://oauth2-.p.googleapis.com/token",
            "https://oauth2.p.googleapis.com/token",
            "https://bigquery-psc.p.googleapis.com/token",
+           "oauth2.rep.googleapis.com",
+           "oauth2..rep.googleapis.com",
+           "oauth2.us.east4.rep.googleapis.com",
+           "sub.oauth2.us-east4.rep.googleapis.com",
+           "oauth2.-us.rep.googleapis.com",
+           "oauth2.us-.rep.googleapis.com",
+           "oauth2-us-east4.rep.googleapis.com",
+           "bigquery.us-east4.rep.googleapis.com",
+           "oauth2.us-east4.rep.googleapis.com.evil.example",
+           "oauth2.us-east4.p.googleapis.com",
+           "oauth2.googleapis.com.",
            "https://127.0.0.1/token",
            "https://[::1]/token",
            "https://169.254.169.254/token",
            "https://%6fauth2-psc.p.googleapis.com/token",
            R"(https://evil.example\oauth2-psc.p.googleapis.com/token)",
            "https://oauth2-psc.p.googleapis.com:8443/token",
+           "oauth2.googleapis.com:8443",
            "https://oauth2-psc.p.googleapis.com:/token",
            "https://oauth2-psc.p.googleapis.com:0443/token",
            "https://oauth2-psc.p.googleapis.com:443:443/token",
            "https://oauth2-psc.p.googleapis.com:443?x=/token",
            "https://oauth2-psc.p.googleapis.com?x=/token",
-           "https://oauth2-psc.p.googleapis.com",
-           "https://oauth2-psc.p.googleapis.com/",
+           "oauth2.googleapis.com?foo=bar",
+           "oauth2.googleapis.com#frag",
+           "oauth2.googleapis.com:443?x=1",
+           "oauth2.googleapis.com:443?x=https://evil.example",
+           "https://oauth2.googleapis.com//",
+           "https://oauth2.googleapis.com/?foo=bar",
+           "https://oauth2.googleapis.com/#frag",
            "https://oauth2-psc.p.googleapis.com/token/",
            "https://oauth2-psc.p.googleapis.com/TOKEN",
            "https://oauth2-psc.p.googleapis.com/other",

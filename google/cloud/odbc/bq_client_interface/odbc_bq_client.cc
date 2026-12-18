@@ -42,6 +42,7 @@
 #include <chrono>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace google::cloud::odbc_bigquery_client_interface {
@@ -281,48 +282,83 @@ StatusRecord ValidateAdcUniverseDomain(Credentials const& credentials,
   return StatusRecord::Ok();
 }
 
-bool IsValidOAuth2Endpoint(absl::string_view uri) {
-  constexpr absl::string_view kHttpsPrefix = "https://";
-  constexpr absl::string_view kTokenPath = "/token";
+bool IsAllowedOAuth2Host(absl::string_view lower_host) {
   constexpr absl::string_view kDefaultOAuth2Host = "oauth2.googleapis.com";
   constexpr absl::string_view kPscOAuth2Prefix = "oauth2-";
   constexpr absl::string_view kPscSuffix = ".p.googleapis.com";
+  constexpr absl::string_view kRepOAuth2Prefix = "oauth2.";
+  constexpr absl::string_view kRepSuffix = ".rep.googleapis.com";
 
-  if (!absl::StartsWithIgnoreCase(uri, kHttpsPrefix)) {
-    return false;
-  }
-  absl::string_view const rest = uri.substr(kHttpsPrefix.size());
-  // Require the exact "/token" path (no query string, fragment, or extra path).
-  std::size_t const slash = rest.find('/');
-  if (slash == absl::string_view::npos || rest.substr(slash) != kTokenPath) {
-    return false;
-  }
-  absl::string_view const authority = rest.substr(0, slash);
-  absl::string_view host = authority;
-  std::size_t const colon = authority.find(':');
-  if (colon != absl::string_view::npos) {
-    if (authority.substr(colon + 1) != "443") {
-      return false;
-    }
-    host = authority.substr(0, colon);
-  }
-  // Enforces strict RFC 1123 ASCII DNS labels (rejecting empty labels, IP
-  // literals, '@', '\\', '%', '?', '#', whitespace, and control characters).
-  if (!IsValidUniverseDomain(host)) {
-    return false;
-  }
-  std::string const lower_host = absl::AsciiStrToLower(host);
   if (lower_host == kDefaultOAuth2Host) {
     return true;
   }
-  if (!absl::EndsWith(lower_host, kPscSuffix)) {
-    return false;
+  if (absl::StartsWith(lower_host, kPscOAuth2Prefix) &&
+      absl::EndsWith(lower_host, kPscSuffix) &&
+      lower_host.size() > kPscOAuth2Prefix.size() + kPscSuffix.size()) {
+    absl::string_view endpoint_suffix = lower_host;
+    endpoint_suffix.remove_prefix(kPscOAuth2Prefix.size());
+    endpoint_suffix.remove_suffix(kPscSuffix.size());
+    return !absl::StrContains(endpoint_suffix, '.');
   }
-  absl::string_view endpoint_label = lower_host;
-  endpoint_label.remove_suffix(kPscSuffix.size());
-  return absl::StartsWith(endpoint_label, kPscOAuth2Prefix) &&
-         endpoint_label.size() > kPscOAuth2Prefix.size() &&
-         !absl::StrContains(endpoint_label, '.');
+  if (absl::StartsWith(lower_host, kRepOAuth2Prefix) &&
+      absl::EndsWith(lower_host, kRepSuffix) &&
+      lower_host.size() > kRepOAuth2Prefix.size() + kRepSuffix.size()) {
+    absl::string_view region_label = lower_host;
+    region_label.remove_prefix(kRepOAuth2Prefix.size());
+    region_label.remove_suffix(kRepSuffix.size());
+    return !absl::StrContains(region_label, '.');
+  }
+  return false;
+}
+
+// Validates and normalizes an OAUTH2 entry from PrivateServiceConnectUris into
+// https://<host>[:443]/token. Accepts optional https:// (no other scheme),
+// optional :443, and an empty path, "/", or "/token".
+std::optional<std::string> NormalizeOAuth2Endpoint(absl::string_view uri) {
+  constexpr absl::string_view kHttpsPrefix = "https://";
+  constexpr absl::string_view kTokenPath = "/token";
+  constexpr absl::string_view kSchemeSep = "://";
+
+  absl::string_view rest = uri;
+  if (absl::StrContains(uri, kSchemeSep)) {
+    if (!absl::StartsWithIgnoreCase(uri, kHttpsPrefix)) {
+      return std::nullopt;
+    }
+    rest.remove_prefix(kHttpsPrefix.size());
+  }
+
+  absl::string_view authority = rest;
+  std::size_t const slash = rest.find('/');
+  if (slash != absl::string_view::npos) {
+    absl::string_view const path = rest.substr(slash);
+    if (path != "/" && path != kTokenPath) {
+      return std::nullopt;
+    }
+    authority = rest.substr(0, slash);
+  }
+
+  absl::string_view host = authority;
+  bool has_explicit_port = false;
+  std::size_t const colon = authority.find(':');
+  if (colon != absl::string_view::npos) {
+    if (authority.substr(colon + 1) != "443") {
+      return std::nullopt;
+    }
+    host = authority.substr(0, colon);
+    has_explicit_port = true;
+  }
+
+  // Enforces strict RFC 1123 ASCII DNS labels (rejecting empty labels, IP
+  // literals, '@', '\\', '%', '?', '#', whitespace, and control characters).
+  if (!IsValidUniverseDomain(host)) {
+    return std::nullopt;
+  }
+  std::string const lower_host = absl::AsciiStrToLower(host);
+  if (!IsAllowedOAuth2Host(lower_host)) {
+    return std::nullopt;
+  }
+  return absl::StrCat(kHttpsPrefix, lower_host, has_explicit_port ? ":443" : "",
+                      kTokenPath);
 }
 
 }  // namespace
@@ -393,6 +429,13 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
   std::string bigquery_endpoint;
   std::string readapi_endpoint;
   std::string oauth2_endpoint;
+  // Only Service Account and SA-backed ADC credentials consume
+  // ServiceAccountCredentialsTokenUriOption, and only on googleapis.com
+  // (non-default universe domains use self-signed JWTs).
+  bool const supports_oauth2_override =
+      (conn_props.auth_mechanism == OauthMechanism::kServiceAccount ||
+       conn_props.auth_mechanism == OauthMechanism::kApplicationDefault) &&
+      *effective_universe_domain == kDefaultUniverseDomain;
   bool seen_oauth2 = false;
 
   if (!conn_props.psc.empty()) {
@@ -409,6 +452,16 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
           readapi_endpoint = std::move(value);
         } else if (absl::EqualsIgnoreCase(absl::StripAsciiWhitespace(key),
                                           "OAUTH2")) {
+          if (!supports_oauth2_override) {
+            if (!seen_oauth2) {
+              LOG(WARNING) << "CreateClientConnections:: Ignoring OAUTH2 "
+                              "endpoint in PrivateServiceConnectUris (only "
+                              "applies to Service Account / ADC auth on "
+                           << kDefaultUniverseDomain << ")";
+              seen_oauth2 = true;
+            }
+            continue;
+          }
           if (seen_oauth2) {
             LOG(ERROR) << "CreateClientConnections:: Duplicate OAUTH2 endpoint "
                           "in PrivateServiceConnectUris";
@@ -424,29 +477,22 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
     }
   }
 
-  if (seen_oauth2) {
-    if (*effective_universe_domain != kDefaultUniverseDomain) {
-      LOG(ERROR) << "CreateClientConnections:: OAUTH2 endpoint in "
-                    "PrivateServiceConnectUris is only supported for "
-                 << kDefaultUniverseDomain;
-      return StatusRecord{
-          SQLStates::k_HY024(),
-          absl::StrCat("Invalid PrivateServiceConnectUris OAUTH2 value: only "
-                       "supported for default universe domain (",
-                       kDefaultUniverseDomain, ")")};
-    }
-    if (!IsValidOAuth2Endpoint(oauth2_endpoint)) {
+  if (supports_oauth2_override && seen_oauth2) {
+    std::optional<std::string> normalized_oauth2 =
+        NormalizeOAuth2Endpoint(oauth2_endpoint);
+    if (!normalized_oauth2) {
       LOG(ERROR) << "CreateClientConnections:: Invalid OAUTH2 endpoint in "
                     "PrivateServiceConnectUris";
       return StatusRecord{
           SQLStates::k_HY024(),
           "Invalid PrivateServiceConnectUris OAUTH2 value: must be "
-          "https://oauth2-<endpoint>.p.googleapis.com[:443]/token or "
-          "https://oauth2.googleapis.com[:443]/token"};
+          "[https://]oauth2-<endpoint>.p.googleapis.com[:443][/token], "
+          "[https://]oauth2.<region>.rep.googleapis.com[:443][/token], or "
+          "[https://]oauth2.googleapis.com[:443][/token]"};
     }
     options.set<::google::cloud::oauth2_internal::
                     ServiceAccountCredentialsTokenUriOption>(
-        std::move(oauth2_endpoint));
+        std::move(*normalized_oauth2));
   }
 
   StatusRecordOr<std::shared_ptr<Credentials>> credentials =
