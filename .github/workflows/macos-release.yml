@@ -46,54 +46,15 @@ jobs:
         env:
           CLOUDSDK_PYTHON: ${{ steps.py311.outputs.python-path }}
 
-      - name: Dynamic Configuration
-        id: dynamic
+      - name: Create dummy macOS driver artifact (DO NOT MERGE)
         shell: bash
         run: |
-          echo "vcpkg-version=$(cat ci/etc/vcpkg-version.txt)" >> "${GITHUB_OUTPUT}"
-
-      - name: Install bash >= 5.x and Ninja
-        run: brew install bash ninja
-
-      - name: Download cmake formula (3.29.0) and install
-        run: |
-          brew unlink cmake || true
-          curl -L https://github.com/Kitware/CMake/releases/download/v3.29.0/cmake-3.29.0-macos-universal.tar.gz -o cmake.tar.gz
-          tar -xzf cmake.tar.gz
-          sudo mkdir -p /usr/local/bin /usr/local/share
-          sudo cp -r cmake-3.29.0-macos-universal/CMake.app/Contents/bin/* /usr/local/bin/
-          sudo cp -r cmake-3.29.0-macos-universal/CMake.app/Contents/share/cmake-3.29 /usr/local/share/
-          cmake --version
-
-      - name: cmake version
-        run: cmake --version
-
-      - name: Install bison flex for 'arrow'
-        run: brew install bison flex
-
-      - name: Download and Install vcpkg
-        working-directory: "${{runner.temp}}"
-        env:
-          VCPKG_VERSION: ${{ steps.dynamic.outputs.vcpkg-version }}
-        run: |
-          git clone --branch "$VCPKG_VERSION" https://github.com/microsoft/vcpkg.git
-          vcpkg/bootstrap-vcpkg.sh -disableMetrics
-
-      - name: Install iODBC
-        run: |
-          brew install libiodbc
-
-      - name: Setup and Build cpp-bigquery-odbc driver
-        env:
-          CLOUDSDK_PYTHON: ${{ steps.py311.outputs.python-path }}
-        run: |
-          export VCPKG_ROOT="${{ runner.temp }}/vcpkg"
-          export PATH="$VCPKG_ROOT:/opt/homebrew/bin:$PATH"
-          export LDFLAGS="-L$(brew --prefix libiodbc)/lib -liconv"
-          export PATH="$(dirname "$CLOUDSDK_PYTHON"):$PATH"
-          bash ci/gha/builds/macos-release-setup.sh
-          export ODBC_INCLUDE_PATH="/opt/homebrew/opt/libiodbc/include"
-          bash ci/gha/builds/macos-cmake.sh
+          set -euo pipefail
+          TAG=${GITHUB_REF#refs/tags/}
+          VERSION=${TAG#v}
+          mkdir -p cmake-out/google/cloud/odbc
+          printf 'dummy macos dylib for GCS upload smoke test\n' > cmake-out/google/cloud/odbc/libgoogle_cloud_odbc_bq_driver.dylib
+          printf '#define DRIVER_VERSION "%s"\n' "$VERSION" > google/cloud/odbc/internal/version.h
 
       - name: Validate DRIVER_VERSION with github tag.
         id: version
