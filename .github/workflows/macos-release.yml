@@ -154,6 +154,20 @@ jobs:
         with:
           subject-path: ODBCDriverforBigQuery_macos_${{ steps.version.outputs.version }}.tar.gz
 
+      - name: Upload TAR to GCS
+        shell: bash
+        env:
+          GCS_BUCKET: bq-dev-tools-testing-drivers
+          DRIVER_VERSION: ${{ steps.version.outputs.version }}
+          CLOUDSDK_PYTHON: ${{ steps.py311.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          TAR_FILE="ODBCDriverforBigQuery_macos_${DRIVER_VERSION}.tar.gz"
+          echo "Uploading ${TAR_FILE} to gs://${GCS_BUCKET}/odbc-macos/ ..."
+          gcloud storage cp \
+            "${TAR_FILE}" \
+            "gs://${GCS_BUCKET}/odbc-macos/${TAR_FILE}"
+
 
     env:  
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
