@@ -289,7 +289,7 @@ bool IsValidOAuth2Endpoint(std::string_view uri) {
   std::string_view const rest = uri.substr(kHttpsPrefix.size());
   std::string_view const authority = rest.substr(0, rest.find_first_of("/?#"));
   if (authority.empty() || authority.front() == ':' ||
-      authority.find('@') != std::string_view::npos) {
+      absl::StrContains(authority, '@')) {
     return false;
   }
   return std::none_of(uri.begin(), uri.end(), [](unsigned char c) {
