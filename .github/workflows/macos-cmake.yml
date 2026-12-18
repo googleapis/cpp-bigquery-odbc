@@ -89,6 +89,38 @@ jobs:
         export PATH="$(dirname "$CLOUDSDK_PYTHON"):$PATH"
         bash ci/dependencies/driver-manager-setup-osx.sh
 
+    - name: Package and Upload macOS TAR to GCS
+      if: matrix.shard == 'BqDriver'
+      shell: bash
+      env:
+        GCS_BUCKET: odbc-integration-builds
+        DRIVER_VERSION: 99.99.99
+        BRANCH_NAME: ${{ github.ref_name }}
+        CLOUDSDK_PYTHON: ${{ steps.py311.outputs.python-path }}
+      run: |
+        set -euo pipefail
+        if [[ -z "${BRANCH_NAME}" ]]; then
+          echo "BRANCH_NAME environment variable is not set or empty." >&2
+          exit 1
+        fi
+
+        rm -rf release_package
+        mkdir -p release_package/lib
+        cp -rv cmake-out/google/cloud/odbc/libgoogle_cloud_odbc_bq_driver.dylib release_package/lib/
+        cp -rv ci/gha/builds/release/odbc.ini release_package/odbc.ini
+        cp -rv ci/gha/builds/release/odbcinst.ini release_package/odbcinst.ini
+        cp -rv ci/gha/builds/release/googlebigqueryodbc.ini release_package/googlebigqueryodbc.ini
+        cp -rv ci/etc/roots.pem release_package/lib/roots.pem
+
+        TAR_FILE="ODBCDriverforBigQuery_macos_${DRIVER_VERSION}.tar.gz"
+        tar -czvf "${TAR_FILE}" -C release_package .
+
+        SANITIZED_BRANCH="$(printf '%s\n' "${BRANCH_NAME}" | sed -E 's/[^a-zA-Z0-9-]/_/g')"
+        echo "Uploading ${TAR_FILE} to gs://${GCS_BUCKET}/${SANITIZED_BRANCH}/${TAR_FILE} ..."
+        gcloud storage cp \
+          "${TAR_FILE}" \
+          "gs://${GCS_BUCKET}/${SANITIZED_BRANCH}/${TAR_FILE}"
+
     - name: Build cpp-bigquery-odbc
       env:
         CLOUDSDK_PYTHON: ${{ steps.py311.outputs.python-path }}
