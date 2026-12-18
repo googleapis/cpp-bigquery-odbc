@@ -653,6 +653,7 @@ TEST(ConnectionTest, VerifySQLANSIAttributes) {
   status = SQLSetConnectAttr(conn->hdbc, SQL_ATTR_ANSI_APP,
                              ToSqlPointer(SQL_AA_FALSE), 0);
   EXPECT_EQ(status, SQL_SUCCESS);
+  CleanupODBCHandles(*conn);
 }
 #endif  // _WIN32
 
@@ -1393,9 +1394,13 @@ TEST(ConnectionTest, SQLBrowseConnect_InvalidConnectionAttribute) {
                 HasSubstr("Catalog:Catalog=?;OAuthMechanism:OAuthMechanism=?"));
 #endif  // _WIN32
   }
+#ifdef _WIN32
   // Pass `false` to indicate that the Driver Manager (DM) will automatically
   // free the environment handle when the last connection handle is released.
   CleanupODBCHandles(*conn, false);
+#else
+  CleanupODBCHandles(*conn);
+#endif  // _WIN32
 }
 
 TEST(ConnectionTest, SQLBrowseConnect_InvalidConnectionString) {
@@ -2129,6 +2134,9 @@ TEST(ConnectionTest, SQLDriverConnectW_Utf16EncodingOverride) {
     utf16_conn.push_back(static_cast<uint16_t>(c));
   }
   utf16_conn.push_back(0);  // NUL terminator
+  // Pad so a 4-byte (UTF-32) SQL_NTS scan also finds an aligned NUL in bounds.
+  utf16_conn.push_back(0);
+  utf16_conn.push_back(0);
 
   auto run_connect_attempt = [&](char const* ini_path) -> bool {
     if (ini_path && ini_path[0] != '\0') {
@@ -2235,7 +2243,10 @@ TEST(ConnectionTest, SQLDriverConnectW_Utf8EncodingOverride) {
               sql_disconnect && sql_free_handle);
 
   // Construct a UTF-8 connection string buffer (1 byte per char).
+  // Pad with 7 trailing NULs so a 4-byte (UTF-32) SQL_NTS scan also finds an
+  // aligned NUL in bounds during the default-encoding negative test.
   std::string conn_str = kDefaultConnectionString;
+  conn_str.append(7, '\0');
 
   auto run_connect_attempt = [&](char const* ini_path) -> bool {
     if (ini_path && ini_path[0] != '\0') {
