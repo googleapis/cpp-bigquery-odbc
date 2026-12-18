@@ -28,6 +28,7 @@
 #include "google/cloud/credentials.h"
 #include "google/cloud/grpc_options.h"
 #include "google/cloud/internal/getenv.h"
+#include "google/cloud/internal/oauth2_service_account_credentials.h"
 #include "google/cloud/internal/unified_rest_credentials.h"
 #include "google/cloud/status.h"
 #include "google/cloud/universe_domain_options.h"
@@ -35,10 +36,13 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include <grpcpp/security/tls_credentials_options.h>
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace google::cloud::odbc_bigquery_client_interface {
@@ -278,6 +282,85 @@ StatusRecord ValidateAdcUniverseDomain(Credentials const& credentials,
   return StatusRecord::Ok();
 }
 
+bool IsAllowedOAuth2Host(absl::string_view lower_host) {
+  constexpr absl::string_view kDefaultOAuth2Host = "oauth2.googleapis.com";
+  constexpr absl::string_view kPscOAuth2Prefix = "oauth2-";
+  constexpr absl::string_view kPscSuffix = ".p.googleapis.com";
+  constexpr absl::string_view kRepOAuth2Prefix = "oauth2.";
+  constexpr absl::string_view kRepSuffix = ".rep.googleapis.com";
+
+  if (lower_host == kDefaultOAuth2Host) {
+    return true;
+  }
+  if (absl::StartsWith(lower_host, kPscOAuth2Prefix) &&
+      absl::EndsWith(lower_host, kPscSuffix) &&
+      lower_host.size() > kPscOAuth2Prefix.size() + kPscSuffix.size()) {
+    absl::string_view endpoint_suffix = lower_host;
+    endpoint_suffix.remove_prefix(kPscOAuth2Prefix.size());
+    endpoint_suffix.remove_suffix(kPscSuffix.size());
+    return !absl::StrContains(endpoint_suffix, '.');
+  }
+  if (absl::StartsWith(lower_host, kRepOAuth2Prefix) &&
+      absl::EndsWith(lower_host, kRepSuffix) &&
+      lower_host.size() > kRepOAuth2Prefix.size() + kRepSuffix.size()) {
+    absl::string_view region_label = lower_host;
+    region_label.remove_prefix(kRepOAuth2Prefix.size());
+    region_label.remove_suffix(kRepSuffix.size());
+    return !absl::StrContains(region_label, '.');
+  }
+  return false;
+}
+
+// Validates and normalizes an OAUTH2 entry from PrivateServiceConnectUris into
+// https://<host>[:443]/token. Accepts optional https:// (no other scheme),
+// optional :443, and an empty path, "/", or "/token".
+std::optional<std::string> NormalizeOAuth2Endpoint(absl::string_view uri) {
+  constexpr absl::string_view kHttpsPrefix = "https://";
+  constexpr absl::string_view kTokenPath = "/token";
+  constexpr absl::string_view kSchemeSep = "://";
+
+  absl::string_view rest = uri;
+  if (absl::StrContains(uri, kSchemeSep)) {
+    if (!absl::StartsWithIgnoreCase(uri, kHttpsPrefix)) {
+      return std::nullopt;
+    }
+    rest.remove_prefix(kHttpsPrefix.size());
+  }
+
+  absl::string_view authority = rest;
+  std::size_t const slash = rest.find('/');
+  if (slash != absl::string_view::npos) {
+    absl::string_view const path = rest.substr(slash);
+    if (path != "/" && path != kTokenPath) {
+      return std::nullopt;
+    }
+    authority = rest.substr(0, slash);
+  }
+
+  absl::string_view host = authority;
+  bool has_explicit_port = false;
+  std::size_t const colon = authority.find(':');
+  if (colon != absl::string_view::npos) {
+    if (authority.substr(colon + 1) != "443") {
+      return std::nullopt;
+    }
+    host = authority.substr(0, colon);
+    has_explicit_port = true;
+  }
+
+  // Enforces strict RFC 1123 ASCII DNS labels (rejecting empty labels, IP
+  // literals, '@', '\\', '%', '?', '#', whitespace, and control characters).
+  if (!IsValidUniverseDomain(host)) {
+    return std::nullopt;
+  }
+  std::string const lower_host = absl::AsciiStrToLower(host);
+  if (!IsAllowedOAuth2Host(lower_host)) {
+    return std::nullopt;
+  }
+  return absl::StrCat(kHttpsPrefix, lower_host, has_explicit_port ? ":443" : "",
+                      kTokenPath);
+}
+
 }  // namespace
 
 StatusRecordOr<ODBCBQClient::ClientConnections>
@@ -340,6 +423,78 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
   options.set<google::cloud::internal::UniverseDomainOption>(
       *effective_universe_domain);
 
+  // Parse Private Service Connect URIs before creating credentials so OAUTH2=
+  // can override the service account token-exchange URL while preserving the
+  // JWT audience from the key file's token_uri.
+  std::string bigquery_endpoint;
+  std::string readapi_endpoint;
+  std::string oauth2_endpoint;
+  // Only Service Account and SA-backed ADC credentials consume
+  // ServiceAccountCredentialsTokenUriOption, and only on googleapis.com
+  // (non-default universe domains use self-signed JWTs).
+  bool const supports_oauth2_override =
+      (conn_props.auth_mechanism == OauthMechanism::kServiceAccount ||
+       conn_props.auth_mechanism == OauthMechanism::kApplicationDefault) &&
+      *effective_universe_domain == kDefaultUniverseDomain;
+  bool seen_oauth2 = false;
+
+  if (!conn_props.psc.empty()) {
+    std::stringstream ss(conn_props.psc);
+    std::string token;
+    while (std::getline(ss, token, ',')) {
+      auto pos = token.find('=');
+      if (pos != std::string::npos) {
+        auto key = token.substr(0, pos);
+        auto value = token.substr(pos + 1);
+        if (key == "BIGQUERY") {
+          bigquery_endpoint = std::move(value);
+        } else if (key == "READ_API") {
+          readapi_endpoint = std::move(value);
+        } else if (absl::EqualsIgnoreCase(absl::StripAsciiWhitespace(key),
+                                          "OAUTH2")) {
+          if (!supports_oauth2_override) {
+            if (!seen_oauth2) {
+              LOG(WARNING) << "CreateClientConnections:: Ignoring OAUTH2 "
+                              "endpoint in PrivateServiceConnectUris (only "
+                              "applies to Service Account / ADC auth on "
+                           << kDefaultUniverseDomain << ")";
+              seen_oauth2 = true;
+            }
+            continue;
+          }
+          if (seen_oauth2) {
+            LOG(ERROR) << "CreateClientConnections:: Duplicate OAUTH2 endpoint "
+                          "in PrivateServiceConnectUris";
+            return StatusRecord{
+                SQLStates::k_HY024(),
+                "Invalid PrivateServiceConnectUris OAUTH2 value: duplicate "
+                "OAUTH2 entry"};
+          }
+          seen_oauth2 = true;
+          oauth2_endpoint = std::string(absl::StripAsciiWhitespace(value));
+        }
+      }
+    }
+  }
+
+  if (supports_oauth2_override && seen_oauth2) {
+    std::optional<std::string> normalized_oauth2 =
+        NormalizeOAuth2Endpoint(oauth2_endpoint);
+    if (!normalized_oauth2) {
+      LOG(ERROR) << "CreateClientConnections:: Invalid OAUTH2 endpoint in "
+                    "PrivateServiceConnectUris";
+      return StatusRecord{
+          SQLStates::k_HY024(),
+          "Invalid PrivateServiceConnectUris OAUTH2 value: must be "
+          "[https://]oauth2-<endpoint>.p.googleapis.com[:443][/token], "
+          "[https://]oauth2.<region>.rep.googleapis.com[:443][/token], or "
+          "[https://]oauth2.googleapis.com[:443][/token]"};
+    }
+    options.set<::google::cloud::oauth2_internal::
+                    ServiceAccountCredentialsTokenUriOption>(
+        std::move(*normalized_oauth2));
+  }
+
   StatusRecordOr<std::shared_ptr<Credentials>> credentials =
       CreateConnectionCredentials(conn_props, options);
   if (!credentials.Ok()) {
@@ -371,24 +526,6 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
 
   if (!conn_props.quota_project_id.empty()) {
     options.set<google::cloud::UserProjectOption>(conn_props.quota_project_id);
-  }
-
-  // Handle Private Service Connect URIs
-  std::string bigquery_endpoint;
-  std::string readapi_endpoint;
-
-  if (!conn_props.psc.empty()) {
-    std::stringstream ss(conn_props.psc);
-    std::string token;
-    while (std::getline(ss, token, ',')) {
-      auto pos = token.find('=');
-      if (pos != std::string::npos) {
-        auto key = token.substr(0, pos);
-        auto value = token.substr(pos + 1);
-        if (key == "BIGQUERY") bigquery_endpoint = value;
-        if (key == "READ_API") readapi_endpoint = value;
-      }
-    }
   }
 
   // REST client options (BIGQUERY PSC)
