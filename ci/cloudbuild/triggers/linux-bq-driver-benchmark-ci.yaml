@@ -24,6 +24,7 @@ substitutions:
   _DEPENDENCIES: 'iODBC,DRIVER_MANAGER_SETUP_GOOGLE_DRIVER'
   _DISTRO: ubuntu-22.04-install
   _TRIGGER_TYPE: ci
+  _WORKER_POOL: cpp-bigquery-odbc-benchmark-pool
 includeBuildLogs: INCLUDE_BUILD_LOGS_WITH_STATUS
 tags:
 - ci
