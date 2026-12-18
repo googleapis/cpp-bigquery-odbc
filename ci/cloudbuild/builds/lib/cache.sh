@@ -30,23 +30,41 @@ source module ci/lib/io.sh
 # build name when CACHE_BUCKET is set, and prepares VCPKG_DOWNLOADS. Existing
 # cache environment variables are preserved so callers can override individual
 # caches.
+#
+# Cache scope precedence: PR_NUMBER -> TRIGGER_TYPE=pr -> TRIGGER_SOURCE ->
+# BRANCH_NAME -> main. PR builds intentionally ignore BRANCH_NAME (and fall
+# back to pr-unknown if PR_NUMBER is unset) so PRs can never write to main
+# caches.
 function cache::configure() {
   local distro="${1:-${DISTRO:-}}"
   local build_name="${2:-}"
   local bucket="${CACHE_BUCKET:-}"
-  local branch="${BRANCH_NAME:-main}"
-  local sanitized_branch="${branch//\//-}"
+  local cache_scope=""
+  if [[ -n "${PR_NUMBER:-}" ]]; then
+    cache_scope="pr-${PR_NUMBER}"
+  elif [[ "${TRIGGER_TYPE:-}" == "pr" ]]; then
+    cache_scope="pr-unknown"
+  elif [[ -n "${TRIGGER_SOURCE:-}" ]]; then
+    cache_scope="${TRIGGER_SOURCE}"
+  else
+    cache_scope="${BRANCH_NAME:-main}"
+  fi
+  local sanitized_scope
+  sanitized_scope="$(printf '%s' "${cache_scope}" | sed -E 's/[^a-zA-Z0-9._-]+/-/g; s/\.\.+/-/g; s/^-+//; s/-+$//')"
+  if [[ -z "${sanitized_scope}" ]]; then
+    sanitized_scope="unknown"
+  fi
 
   if [[ -n "${bucket}" && -n "${distro}" && -n "${build_name}" ]]; then
     local main_cache_id="main-${distro}-${build_name}"
-    local branch_cache_id="${sanitized_branch}-${distro}-${build_name}"
-    io::log "Configuring GCS build caches in gs://${bucket} (${branch_cache_id})"
+    local scoped_cache_id="${sanitized_scope}-${distro}-${build_name}"
+    io::log "Configuring GCS build caches in gs://${bucket} (${scoped_cache_id})"
 
-    export VCPKG_BINARY_SOURCES="${VCPKG_BINARY_SOURCES:-clear;x-gcs,gs://${bucket}/vcpkg-cache/${main_cache_id},read;x-gcs,gs://${bucket}/vcpkg-cache/${branch_cache_id},readwrite}"
+    export VCPKG_BINARY_SOURCES="${VCPKG_BINARY_SOURCES:-clear;x-gcs,gs://${bucket}/vcpkg-cache/${main_cache_id},read;x-gcs,gs://${bucket}/vcpkg-cache/${scoped_cache_id},readwrite}"
     export VCPKG_DOWNLOADS="${VCPKG_DOWNLOADS:-${HOME:-/root}/.cache/vcpkg/downloads}"
-    export BAZEL_REMOTE_CACHE="${BAZEL_REMOTE_CACHE:-https://storage.googleapis.com/${bucket}/bazel-cache/${branch_cache_id}}"
+    export BAZEL_REMOTE_CACHE="${BAZEL_REMOTE_CACHE:-https://storage.googleapis.com/${bucket}/bazel-cache/${scoped_cache_id}}"
     export SCCACHE_GCS_BUCKET="${SCCACHE_GCS_BUCKET:-${bucket}}"
-    export SCCACHE_GCS_KEY_PREFIX="${SCCACHE_GCS_KEY_PREFIX:-sccache/${branch_cache_id}}"
+    export SCCACHE_GCS_KEY_PREFIX="${SCCACHE_GCS_KEY_PREFIX:-sccache/${scoped_cache_id}}"
     export SCCACHE_GCS_RW_MODE="${SCCACHE_GCS_RW_MODE:-READ_WRITE}"
     if [[ -z "${SCCACHE_GCS_KEY_PATH:-}" && -n "${GCLOUD_SERVICE_ACCOUNT_KEY_FILE:-}" ]]; then
       export SCCACHE_GCS_KEY_PATH="${GCLOUD_SERVICE_ACCOUNT_KEY_FILE}"
