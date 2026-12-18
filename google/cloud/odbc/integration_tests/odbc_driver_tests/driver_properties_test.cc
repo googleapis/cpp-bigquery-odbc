@@ -12,15 +12,37 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <vector>
+
 #include "google/cloud/odbc/testing/odbc_utils/connection.h"
 #include "google/cloud/odbc/testing/odbc_utils/properties.h"
 
 namespace google::cloud::odbc_tests {
+namespace {
+// Allocates padded, 16-byte-aligned storage for SQLBindCol targets and
+// indicators so adding a non-negative row bind offset stays inside the buffer
+// without forming out-of-bounds pointers before stack variables.
+template <typename T>
+class OffsetBoundBuffer {
+ public:
+  explicit OffsetBoundBuffer(SQLLEN bind_offset)
+      : bind_offset_(bind_offset),
+        pad_(bind_offset > 0
+                 ? static_cast<size_t>(((bind_offset + 15) / 16) * 16)
+                 : 0),
+        storage_(pad_ + sizeof(T), 0) {}
 
-#if defined(__clang__) || defined(__GNUC__)
-// Disable ASan for this function on Clang/GCC
-__attribute__((no_sanitize("address")))
-#endif
+  void* bind_ptr() { return storage_.data() + pad_ - bind_offset_; }
+  SQLLEN* bind_len_ptr() { return reinterpret_cast<SQLLEN*>(bind_ptr()); }
+  T* value_ptr() { return reinterpret_cast<T*>(storage_.data() + pad_); }
+
+ private:
+  SQLLEN bind_offset_;
+  size_t pad_;
+  std::vector<char> storage_;
+};
+}  // namespace
+
 void CheckDataTypes(
     std::shared_ptr<ODBCHandles> conn, SQLSMALLINT in_data_type = SQL_ALL_TYPES,
     bool is_supported = true, bool use_ansi = false, SQLLEN bind_offset = 0) {
@@ -34,145 +56,171 @@ void CheckDataTypes(
   }
   CheckError(status, "SQLGetTypeInfo", conn, use_ansi);
 
-  SQLCHAR type_name[kBufferLength];
-  SQLSMALLINT data_type;
-  SQLINTEGER col_size;
-  SQLCHAR literal_prefix[kBufferLength];
-  SQLCHAR literal_suffix[kBufferLength];
-  SQLCHAR create_params[kBufferLength];
-  SQLSMALLINT nullable;
-  SQLSMALLINT case_sensitive;
-  SQLSMALLINT searchable;
-  SQLSMALLINT unsigned_attribute;
-  SQLSMALLINT fixed_prec_scale;
-  SQLSMALLINT auto_unique_value;
-  SQLCHAR local_type_name[kBufferLength];
-  SQLSMALLINT minimum_scale;
-  SQLSMALLINT maximum_scale;
+  OffsetBoundBuffer<SQLCHAR[kBufferLength]> type_name_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> data_type_buf(bind_offset);
+  OffsetBoundBuffer<SQLINTEGER> col_size_buf(bind_offset);
+  OffsetBoundBuffer<SQLCHAR[kBufferLength]> literal_prefix_buf(bind_offset);
+  OffsetBoundBuffer<SQLCHAR[kBufferLength]> literal_suffix_buf(bind_offset);
+  OffsetBoundBuffer<SQLCHAR[kBufferLength]> create_params_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> nullable_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> case_sensitive_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> searchable_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> unsigned_attribute_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> fixed_prec_scale_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> auto_unique_value_buf(bind_offset);
+  OffsetBoundBuffer<SQLCHAR[kBufferLength]> local_type_name_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> minimum_scale_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> maximum_scale_buf(bind_offset);
 
-  SQLSMALLINT sql_data_type;
-  SQLSMALLINT sql_datetime_sub;
-  SQLINTEGER num_prec_radix;
-  SQLSMALLINT interval_precision;
+  OffsetBoundBuffer<SQLSMALLINT> sql_data_type_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> sql_datetime_sub_buf(bind_offset);
+  OffsetBoundBuffer<SQLINTEGER> num_prec_radix_buf(bind_offset);
+  OffsetBoundBuffer<SQLSMALLINT> interval_precision_buf(bind_offset);
 
-  SQLLEN type_name_len;
-  SQLLEN data_type_len;
-  SQLLEN col_size_len;
-  SQLLEN literal_prefix_len;
-  SQLLEN literal_suffix_len;
-  SQLLEN create_params_len;
-  SQLLEN nullable_len;
-  SQLLEN case_sensitive_len;
-  SQLLEN searchable_len;
-  SQLLEN unsigned_attribute_len;
-  SQLLEN fixed_prec_scale_len;
-  SQLLEN auto_unique_value_len;
-  SQLLEN local_type_name_len;
-  SQLLEN minimum_scale_len;
-  SQLLEN maximum_scale_len;
-  SQLLEN sql_data_type_len;
-  SQLLEN sql_datetime_sub_len;
-  SQLLEN num_prec_radix_len;
-  SQLLEN interval_precision_len;
+  OffsetBoundBuffer<SQLLEN> type_name_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> data_type_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> col_size_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> literal_prefix_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> literal_suffix_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> create_params_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> nullable_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> case_sensitive_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> searchable_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> unsigned_attribute_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> fixed_prec_scale_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> auto_unique_value_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> local_type_name_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> minimum_scale_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> maximum_scale_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> sql_data_type_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> sql_datetime_sub_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> num_prec_radix_len_buf(bind_offset);
+  OffsetBoundBuffer<SQLLEN> interval_precision_len_buf(bind_offset);
+
+  SQLCHAR* type_name = *type_name_buf.value_ptr();
+  SQLSMALLINT& data_type = *data_type_buf.value_ptr();
+  SQLINTEGER& col_size = *col_size_buf.value_ptr();
+  SQLCHAR* literal_prefix = *literal_prefix_buf.value_ptr();
+  SQLCHAR* literal_suffix = *literal_suffix_buf.value_ptr();
+  SQLCHAR* create_params = *create_params_buf.value_ptr();
+  SQLSMALLINT& nullable = *nullable_buf.value_ptr();
+  SQLSMALLINT& case_sensitive = *case_sensitive_buf.value_ptr();
+  SQLSMALLINT& searchable = *searchable_buf.value_ptr();
+  SQLSMALLINT& unsigned_attribute = *unsigned_attribute_buf.value_ptr();
+  SQLSMALLINT& fixed_prec_scale = *fixed_prec_scale_buf.value_ptr();
+  SQLSMALLINT& auto_unique_value = *auto_unique_value_buf.value_ptr();
+  SQLCHAR* local_type_name = *local_type_name_buf.value_ptr();
+  SQLSMALLINT& minimum_scale = *minimum_scale_buf.value_ptr();
+  SQLSMALLINT& maximum_scale = *maximum_scale_buf.value_ptr();
+  SQLSMALLINT& sql_data_type = *sql_data_type_buf.value_ptr();
+  SQLSMALLINT& sql_datetime_sub = *sql_datetime_sub_buf.value_ptr();
+  SQLINTEGER& num_prec_radix = *num_prec_radix_buf.value_ptr();
+  SQLSMALLINT& interval_precision = *interval_precision_buf.value_ptr();
 
   // No ANSI version for SQLBindCol.
 
-  status = SQLBindCol(conn->hstmt, 1, SQL_C_CHAR,
-                      reinterpret_cast<char*>(type_name) - bind_offset,
-                      (SQLLEN)sizeof(type_name), &type_name_len);
+  status = SQLBindCol(conn->hstmt, 1, SQL_C_CHAR, type_name_buf.bind_ptr(),
+                      (SQLLEN)kBufferLength, type_name_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_CHAR)", conn);
 
-  status = SQLBindCol(conn->hstmt, 2, SQL_C_SSHORT,
-                      reinterpret_cast<char*>(&data_type) - bind_offset,
-                      (SQLLEN)sizeof(data_type), &data_type_len);
+  status = SQLBindCol(conn->hstmt, 2, SQL_C_SSHORT, data_type_buf.bind_ptr(),
+                      (SQLLEN)sizeof(data_type),
+                      data_type_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
-  status = SQLBindCol(conn->hstmt, 3, SQL_C_SLONG,
-                      reinterpret_cast<char*>(&col_size) - bind_offset,
-                      (SQLLEN)sizeof(col_size), &col_size_len);
+  status = SQLBindCol(conn->hstmt, 3, SQL_C_SLONG, col_size_buf.bind_ptr(),
+                      (SQLLEN)sizeof(col_size),
+                      col_size_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SLONG)", conn);
 
   status = SQLBindCol(conn->hstmt, 4, SQL_C_CHAR,
-                      reinterpret_cast<char*>(&literal_prefix) - bind_offset,
-                      (SQLLEN)sizeof(literal_prefix), &literal_prefix_len);
+                      literal_prefix_buf.bind_ptr(), (SQLLEN)kBufferLength,
+                      literal_prefix_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_CHAR)", conn);
 
   status = SQLBindCol(conn->hstmt, 5, SQL_C_CHAR,
-                      reinterpret_cast<char*>(&literal_suffix) - bind_offset,
-                      (SQLLEN)sizeof(literal_suffix), &literal_suffix_len);
+                      literal_suffix_buf.bind_ptr(), (SQLLEN)kBufferLength,
+                      literal_suffix_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_CHAR)", conn);
 
   status = SQLBindCol(conn->hstmt, 6, SQL_C_CHAR,
-                      reinterpret_cast<char*>(&create_params) - bind_offset,
-                      (SQLLEN)sizeof(create_params), &create_params_len);
+                      create_params_buf.bind_ptr(), (SQLLEN)kBufferLength,
+                      create_params_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_CHAR)", conn);
 
-  status = SQLBindCol(conn->hstmt, 7, SQL_C_SSHORT,
-                      reinterpret_cast<char*>(&nullable) - bind_offset,
-                      (SQLLEN)sizeof(nullable), &nullable_len);
+  status = SQLBindCol(conn->hstmt, 7, SQL_C_SSHORT, nullable_buf.bind_ptr(),
+                      (SQLLEN)sizeof(nullable),
+                      nullable_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
   status = SQLBindCol(conn->hstmt, 8, SQL_C_SSHORT,
-                      reinterpret_cast<char*>(&case_sensitive) - bind_offset,
-                      (SQLLEN)sizeof(case_sensitive), &case_sensitive_len);
+                      case_sensitive_buf.bind_ptr(),
+                      (SQLLEN)sizeof(case_sensitive),
+                      case_sensitive_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
-  status = SQLBindCol(conn->hstmt, 9, SQL_C_SSHORT,
-                      reinterpret_cast<char*>(&searchable) - bind_offset,
-                      (SQLLEN)sizeof(searchable), &searchable_len);
+  status = SQLBindCol(conn->hstmt, 9, SQL_C_SSHORT, searchable_buf.bind_ptr(),
+                      (SQLLEN)sizeof(searchable),
+                      searchable_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
-  status =
-      SQLBindCol(conn->hstmt, 10, SQL_C_SSHORT,
-                 reinterpret_cast<char*>(&unsigned_attribute) - bind_offset,
-                 (SQLLEN)sizeof(unsigned_attribute), &unsigned_attribute_len);
+  status = SQLBindCol(conn->hstmt, 10, SQL_C_SSHORT,
+                      unsigned_attribute_buf.bind_ptr(),
+                      (SQLLEN)sizeof(unsigned_attribute),
+                      unsigned_attribute_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
   status = SQLBindCol(conn->hstmt, 11, SQL_C_SSHORT,
-                      reinterpret_cast<char*>(&fixed_prec_scale) - bind_offset,
-                      (SQLLEN)sizeof(fixed_prec_scale), &fixed_prec_scale_len);
+                      fixed_prec_scale_buf.bind_ptr(),
+                      (SQLLEN)sizeof(fixed_prec_scale),
+                      fixed_prec_scale_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
-  status =
-      SQLBindCol(conn->hstmt, 12, SQL_C_SSHORT,
-                 reinterpret_cast<char*>(&auto_unique_value) - bind_offset,
-                 (SQLLEN)sizeof(auto_unique_value), &auto_unique_value_len);
+  status = SQLBindCol(conn->hstmt, 12, SQL_C_SSHORT,
+                      auto_unique_value_buf.bind_ptr(),
+                      (SQLLEN)sizeof(auto_unique_value),
+                      auto_unique_value_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
   status = SQLBindCol(conn->hstmt, 13, SQL_C_CHAR,
-                      reinterpret_cast<char*>(&local_type_name) - bind_offset,
-                      (SQLLEN)sizeof(local_type_name), &local_type_name_len);
+                      local_type_name_buf.bind_ptr(), (SQLLEN)kBufferLength,
+                      local_type_name_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
   status = SQLBindCol(conn->hstmt, 14, SQL_C_SSHORT,
-                      reinterpret_cast<char*>(&minimum_scale) - bind_offset,
-                      (SQLLEN)sizeof(minimum_scale), &minimum_scale_len);
+                      minimum_scale_buf.bind_ptr(),
+                      (SQLLEN)sizeof(minimum_scale),
+                      minimum_scale_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
   status = SQLBindCol(conn->hstmt, 15, SQL_C_SSHORT,
-                      reinterpret_cast<char*>(&maximum_scale) - bind_offset,
-                      (SQLLEN)sizeof(maximum_scale), &maximum_scale_len);
+                      maximum_scale_buf.bind_ptr(),
+                      (SQLLEN)sizeof(maximum_scale),
+                      maximum_scale_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
   status = SQLBindCol(conn->hstmt, 16, SQL_C_SSHORT,
-                      reinterpret_cast<char*>(&sql_data_type) - bind_offset,
-                      (SQLLEN)sizeof(sql_data_type), &sql_data_type_len);
+                      sql_data_type_buf.bind_ptr(),
+                      (SQLLEN)sizeof(sql_data_type),
+                      sql_data_type_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
   status = SQLBindCol(conn->hstmt, 17, SQL_C_SSHORT,
-                      reinterpret_cast<char*>(&sql_datetime_sub) - bind_offset,
-                      (SQLLEN)sizeof(sql_datetime_sub), &sql_datetime_sub_len);
+                      sql_datetime_sub_buf.bind_ptr(),
+                      (SQLLEN)sizeof(sql_datetime_sub),
+                      sql_datetime_sub_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
   status = SQLBindCol(conn->hstmt, 18, SQL_C_SLONG,
-                      reinterpret_cast<char*>(&num_prec_radix) - bind_offset,
-                      (SQLLEN)sizeof(num_prec_radix), &num_prec_radix_len);
+                      num_prec_radix_buf.bind_ptr(),
+                      (SQLLEN)sizeof(num_prec_radix),
+                      num_prec_radix_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SLONG)", conn);
 
-  status =
-      SQLBindCol(conn->hstmt, 19, SQL_C_SSHORT,
-                 reinterpret_cast<char*>(&interval_precision) - bind_offset,
-                 (SQLLEN)sizeof(interval_precision), &interval_precision_len);
+  status = SQLBindCol(conn->hstmt, 19, SQL_C_SSHORT,
+                      interval_precision_buf.bind_ptr(),
+                      (SQLLEN)sizeof(interval_precision),
+                      interval_precision_len_buf.bind_len_ptr());
   CheckError(status, "SQLBindCol(SQL_C_SSHORT)", conn);
 
   bool fetched_some_data = false;
@@ -271,9 +319,6 @@ TEST(SQLGetTypeInfoTest, all_datatypes) {
 // reach this TEST
 // TODO(b/477506552): Fix memory issue in SQLGetTypeInfoTest bind offset
 TEST(SQLGetTypeInfoTest, all_datatypes_with_offset) {
-#ifdef ODBC_ADDRESS_SANITIZER
-  GTEST_SKIP() << "The row-bind-offset test is not ASAN-safe.";
-#endif
 #ifdef NDEBUG
   GTEST_SKIP();
 #endif  // NDEBUG

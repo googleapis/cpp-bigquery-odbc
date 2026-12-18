@@ -1394,7 +1394,13 @@ TEST(ConnectionTest, SQLBrowseConnect_InvalidConnectionAttribute) {
                 HasSubstr("Catalog:Catalog=?;OAuthMechanism:OAuthMechanism=?"));
 #endif  // _WIN32
   }
+#ifdef _WIN32
+  // Pass `false` to indicate that the Driver Manager (DM) will automatically
+  // free the environment handle when the last connection handle is released.
+  CleanupODBCHandles(*conn, false);
+#else
   CleanupODBCHandles(*conn);
+#endif  // _WIN32
 }
 
 TEST(ConnectionTest, SQLBrowseConnect_InvalidConnectionString) {
@@ -1653,9 +1659,6 @@ TEST(SQLDisconnect, CheckAllHandlesAreFreed) {
   EXPECT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
   auto status = SQLAllocHandle(SQL_HANDLE_DESC, conn->hdbc, &conn->ard);
   CheckError(status, "SQLAllocHandle(SQL_HANDLE_DESC)", conn);
-
-  status = SQLFreeHandle(SQL_HANDLE_DESC, conn->ard);
-  CheckError(status, "SQLFreeHandle(SQL_HANDLE_DESC)", conn);
 
   status = SQLDisconnect(conn->hdbc);
   CheckError(status, "SQLDisconnect", conn);
@@ -2131,6 +2134,9 @@ TEST(ConnectionTest, SQLDriverConnectW_Utf16EncodingOverride) {
     utf16_conn.push_back(static_cast<uint16_t>(c));
   }
   utf16_conn.push_back(0);  // NUL terminator
+  // Pad so a 4-byte (UTF-32) SQL_NTS scan also finds an aligned NUL in bounds.
+  utf16_conn.push_back(0);
+  utf16_conn.push_back(0);
 
   auto run_connect_attempt = [&](char const* ini_path) -> bool {
     if (ini_path && ini_path[0] != '\0') {
@@ -2165,14 +2171,10 @@ TEST(ConnectionTest, SQLDriverConnectW_Utf16EncodingOverride) {
     return connected;
   };
 
-#ifndef ODBC_ADDRESS_SANITIZER
-  // Test Case 1: Default configuration (should FAIL with 2-byte UTF-16 buffer).
-  // Skipped under ASan because a 4-byte UTF-32 SQL_NTS scan intentionally reads
-  // past a 2-byte NUL terminator.
+  // Test Case 1: Default configuration (should FAIL with 2-byte UTF-16 buffer)
   EXPECT_FALSE(run_connect_attempt(saved_ini.c_str()))
       << "Test Case 1 (Default / No Override) failed: expected connection to "
          "fail with UTF-16LE buffer but it succeeded.";
-#endif  // ODBC_ADDRESS_SANITIZER
 
   // Test Case 2: UTF-16LE configuration (should SUCCEED)
   EXPECT_TRUE(run_connect_attempt(utf16_ini))
@@ -2241,7 +2243,10 @@ TEST(ConnectionTest, SQLDriverConnectW_Utf8EncodingOverride) {
               sql_disconnect && sql_free_handle);
 
   // Construct a UTF-8 connection string buffer (1 byte per char).
+  // Pad with 7 trailing NULs so a 4-byte (UTF-32) SQL_NTS scan also finds an
+  // aligned NUL in bounds during the default-encoding negative test.
   std::string conn_str = kDefaultConnectionString;
+  conn_str.append(7, '\0');
 
   auto run_connect_attempt = [&](char const* ini_path) -> bool {
     if (ini_path && ini_path[0] != '\0') {
@@ -2277,14 +2282,11 @@ TEST(ConnectionTest, SQLDriverConnectW_Utf8EncodingOverride) {
     return connected;
   };
 
-#ifndef ODBC_ADDRESS_SANITIZER
   // Test Case 1: Connect with default configuration (should FAIL because
-  // 1-byte chars are parsed as 4-byte chars). Skipped under ASan because a
-  // 4-byte UTF-32 SQL_NTS scan intentionally reads past a 1-byte NUL.
+  // 1-byte chars are parsed as 4-byte chars)
   EXPECT_FALSE(run_connect_attempt(saved_ini.c_str()))
       << "Test Case 1 (Default / No Override) failed: expected connection to "
          "fail with UTF-8 buffer but it succeeded.";
-#endif  // ODBC_ADDRESS_SANITIZER
 
   // Test Case 2: Connect with UTF-8 configuration (should SUCCEED)
   EXPECT_TRUE(run_connect_attempt(utf8_ini))
