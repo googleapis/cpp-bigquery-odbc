@@ -1745,9 +1745,19 @@ TEST(ExtractPscReadApiEndpoint, ExtractsEndpointCorrectly) {
             "bigquerystorage.us-east1.rep.googleapis.com");
   EXPECT_EQ(ExtractPscReadApiEndpoint("READ_API=custom-psc.corp.internal:443"),
             "custom-psc.corp.internal:443");
-  EXPECT_EQ(ExtractPscReadApiEndpoint("BIGQUERY=https://custom.internal/, "
-                                      "READ_API=custom-psc.corp.internal"),
-            "custom-psc.corp.internal");
+  // Space-padded keys are ignored, matching
+  // ODBCBQClient::CreateClientConnections verbatim.
+  EXPECT_EQ(
+      ExtractPscReadApiEndpoint("BIGQUERY=https://custom.internal/, "
+                                "READ_API=bigquerystorage.googleapis.com"),
+      "");
+  EXPECT_EQ(
+      ExtractPscReadApiEndpoint("READ_API =bigquerystorage.googleapis.com"),
+      "");
+  EXPECT_EQ(
+      ExtractPscReadApiEndpoint("READ_API=custom-psc.corp.internal, "
+                                "READ_API=bigquerystorage.googleapis.com"),
+      "custom-psc.corp.internal");
   // Last READ_API entry wins, matching ODBCBQClient::CreateBQClient.
   EXPECT_EQ(ExtractPscReadApiEndpoint("READ_API=bigquerystorage.googleapis.com,"
                                       "READ_API=custom-psc.corp.internal"),
@@ -1799,9 +1809,16 @@ TEST(IsGoogleApisEndpoint, RejectsNonGoogleApisAndMalformedEndpoints) {
   EXPECT_FALSE(IsGoogleApisEndpoint(".googleapis.com"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bad-.googleapis.com"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:0"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:0443"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:65536"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com:abc"));
   EXPECT_FALSE(IsGoogleApisEndpoint("bigquerystorage.googleapis.com "));
+  EXPECT_FALSE(IsGoogleApisEndpoint(" bigquerystorage.googleapis.com"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("googleapis.com."));
+  EXPECT_FALSE(IsGoogleApisEndpoint("https://"));
+  EXPECT_FALSE(IsGoogleApisEndpoint("https:///"));
+  EXPECT_FALSE(
+      IsGoogleApisEndpoint("https://bigquerystorage.googleapis.com:443/extra"));
 }
 
 TEST(ExecuteParallelTasksTest, SuccessWithMultipleThreads) {

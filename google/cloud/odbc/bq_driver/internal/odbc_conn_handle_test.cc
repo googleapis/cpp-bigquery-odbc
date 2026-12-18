@@ -1360,5 +1360,77 @@ TEST(ConnectionHandle, ShouldValidateHtapiArrowBatchesPolicy) {
     handle.SetUp(dsn_section, "TestDSN");
     EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
   }
+
+  // Non-googleapis.com UniverseDomain with empty PSC and EnableGCD=0:
+  // validation enabled because BigQueryReadClient routes to
+  // bigquerystorage.<universe_domain>.
+  {
+    Section dsn_section;
+    dsn_section["UNIVERSEDOMAIN"] = "tpc.example.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+
+    dsn_section["ENABLEGCD"] = "1";
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+
+    dsn_section["SKIPHTAPIARROWVALIDATION"] = "1";
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // Default googleapis.com UniverseDomain with empty PSC: validation disabled.
+  for (std::string const& ud : {"googleapis.com", "GOOGLEAPIS.COM"}) {
+    Section dsn_section;
+    dsn_section["UNIVERSEDOMAIN"] = ud;
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches()) << "ud=" << ud;
+  }
+
+  // Spoofed UniverseDomain suffix with empty PSC: validation enabled.
+  {
+    Section dsn_section;
+    dsn_section["UNIVERSEDOMAIN"] = "evilgoogleapis.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // Explicit googleapis.com PSC READ_API overrides non-googleapis.com
+  // UniverseDomain: validation disabled.
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "READ_API=bigquerystorage.us-east1.rep.googleapis.com";
+    dsn_section["UNIVERSEDOMAIN"] = "tpc.example.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_FALSE(handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // Space-padded PSC READ_API keys are ignored by ODBCBQClient and must not
+  // bypass UniverseDomain or earlier custom PSC READ_API validation.
+  for (std::string const& psc : {"READ_API =bigquerystorage.googleapis.com",
+                                 "BIGQUERY=https://bigquery.tpc.example.com/, "
+                                 "READ_API=bigquerystorage.googleapis.com"}) {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] = psc;
+    dsn_section["UNIVERSEDOMAIN"] = "tpc.example.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches()) << "psc=" << psc;
+  }
+
+  {
+    Section dsn_section;
+    dsn_section["PRIVATESERVICECONNECTURIS"] =
+        "READ_API=custom-psc.corp.internal, "
+        "READ_API=bigquerystorage.googleapis.com";
+    ConnectionHandle handle;
+    handle.SetUp(dsn_section, "TestDSN");
+    EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
+  }
 }
 }  // namespace google::cloud::odbc_bq_driver_internal

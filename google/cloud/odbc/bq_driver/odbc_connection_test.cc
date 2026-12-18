@@ -715,7 +715,151 @@ TEST(SQLDriverConnectInternal, DsnTraceOptionsApplyWithoutConnStrOverride) {
   EXPECT_TRUE(std::filesystem::is_empty(conn_str_log_dir, ec));
   EXPECT_FALSE(ec);
 }
+
+TEST(SQLDriverConnectInternal,
+     DsnSkipHtapiArrowValidationPreservedAndNotOverriddenByConnStr) {
+  auto temp_dir = std::filesystem::temp_directory_path() /
+                  "bq_odbc_skip_htapi_arrow_validation_driver_connect_test";
+  std::error_code ec;
+  std::filesystem::remove_all(temp_dir, ec);
+  ASSERT_TRUE(std::filesystem::create_directories(temp_dir, ec));
+  auto const odbc_ini = temp_dir / "odbc.ini";
+  {
+    std::ofstream ofs(odbc_ini);
+    ASSERT_TRUE(ofs.is_open());
+    ofs << "[CustomPscDefaultDsn]\n"
+        << "PrivateServiceConnectUris=READ_API=custom-psc.corp.internal:443\n"
+        << "OAuthMechanism=0\n"
+        << "KeyFilePath=/nonexistent\n"
+        << "Catalog=dummy\n"
+        << "[CustomPscOptOutDsn]\n"
+        << "PrivateServiceConnectUris=READ_API=custom-psc.corp.internal:443\n"
+        << "SkipHtapiArrowValidation=1\n"
+        << "OAuthMechanism=0\n"
+        << "KeyFilePath=/nonexistent\n"
+        << "Catalog=dummy\n";
+  }
+  ScopedOdbcIniGuard odbcini_guard(temp_dir, odbc_ini.string());
+
+  // Connection string cannot inject SkipHtapiArrowValidation=1 onto a DSN.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DSN=CustomPscDefaultDsn;SkipHtapiArrowValidation=1;";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+
+    SQLRETURN status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    EXPECT_FALSE(conn_handle.GetDsn().skip_htapi_arrow_validation);
+    EXPECT_TRUE(conn_handle.ShouldValidateHtapiArrowBatches());
+  }
+
+  // DSN-configured SkipHtapiArrowValidation=1 is honored and cannot be
+  // overridden by a connection-string attribute.
+  for (std::string const& conn_str :
+       {"DSN=CustomPscOptOutDsn;",
+        "DSN=CustomPscOptOutDsn;SkipHtapiArrowValidation=0;"}) {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+
+    SQLRETURN status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    EXPECT_TRUE(conn_handle.GetDsn().skip_htapi_arrow_validation);
+    EXPECT_FALSE(conn_handle.ShouldValidateHtapiArrowBatches());
+  }
+}
+
+TEST(SQLBrowseConnectInternal,
+     RejectsConnStrSkipHtapiArrowValidationAndPreservesDsn) {
+  auto temp_dir = std::filesystem::temp_directory_path() /
+                  "bq_odbc_skip_htapi_arrow_validation_browse_connect_test";
+  std::error_code ec;
+  std::filesystem::remove_all(temp_dir, ec);
+  ASSERT_TRUE(std::filesystem::create_directories(temp_dir, ec));
+  auto const odbc_ini = temp_dir / "odbc.ini";
+  {
+    std::ofstream ofs(odbc_ini);
+    ASSERT_TRUE(ofs.is_open());
+    ofs << "[BrowseCustomPscDefaultDsn]\n"
+        << "PrivateServiceConnectUris=READ_API=custom-psc.corp.internal:443\n"
+        << "[BrowseCustomPscOptOutDsn]\n"
+        << "PrivateServiceConnectUris=READ_API=custom-psc.corp.internal:443\n"
+        << "SkipHtapiArrowValidation=1\n";
+  }
+  ScopedOdbcIniGuard odbcini_guard(temp_dir, odbc_ini.string());
+
+  // Connection string cannot disable HTAPI Arrow validation via
+  // SQLBrowseConnect and continues to be rejected as a non-requested attribute.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DSN=BrowseCustomPscDefaultDsn;skiphtapiarrowvalidation=true;";
+    SQLCHAR out_conn_str[1024] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+
+    SQLRETURN status = SQLBrowseConnectInternal(
+        &conn_handle, ToSqlChar(conn_str.c_str()),
+        static_cast<SQLSMALLINT>(conn_str.size()), out_conn_str,
+        sizeof(out_conn_str), &out_conn_str_len);
+    EXPECT_EQ(status, SQL_ERROR);
+    EXPECT_FALSE(conn_handle.GetDsn().skip_htapi_arrow_validation);
+  }
+
+  // DSN-configured SkipHtapiArrowValidation=1 is preserved via
+  // SQLBrowseConnect.
+  {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str = "DSN=BrowseCustomPscOptOutDsn;";
+    SQLCHAR out_conn_str[1024] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+
+    SQLRETURN status = SQLBrowseConnectInternal(
+        &conn_handle, ToSqlChar(conn_str.c_str()),
+        static_cast<SQLSMALLINT>(conn_str.size()), out_conn_str,
+        sizeof(out_conn_str), &out_conn_str_len);
+    EXPECT_EQ(status, SQL_NEED_DATA);
+    EXPECT_TRUE(conn_handle.GetDsn().skip_htapi_arrow_validation);
+    EXPECT_FALSE(conn_handle.ShouldValidateHtapiArrowBatches());
+  }
+}
 #endif  // !_WIN32
+
+TEST(SQLDriverConnectInternal, IgnoresConnStrSkipHtapiArrowValidation) {
+  for (std::string const& conn_str :
+       {"Driver=" + kExistingDriver +
+            ";PrivateServiceConnectUris=READ_API=custom-psc.corp.internal:443;"
+            "SkipHtapiArrowValidation=1;OAuthMechanism=0;"
+            "KeyFilePath=/nonexistent;Catalog=dummy;",
+        "Driver=" + kExistingDriver +
+            ";PrivateServiceConnectUris=READ_API=custom-psc.corp.internal:443;"
+            "skiphtapiarrowvalidation=true;OAuthMechanism=0;"
+            "KeyFilePath=/nonexistent;Catalog=dummy;",
+        "Driver=" + kExistingDriver +
+            ";UniverseDomain=tpc.example.com;SKIPHTAPIARROWVALIDATION=1;"
+            "OAuthMechanism=0;KeyFilePath=/nonexistent;Catalog=dummy;"}) {
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+
+    SQLRETURN status = SQLDriverConnectInternal(
+        &conn_handle, nullptr, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_NOPROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    EXPECT_FALSE(conn_handle.GetDsn().skip_htapi_arrow_validation)
+        << "conn_str=" << conn_str;
+    EXPECT_TRUE(conn_handle.ShouldValidateHtapiArrowBatches())
+        << "conn_str=" << conn_str;
+  }
+}
 
 TEST(SQLBrowseConnectInternal, FailInvalidconnectionhandle) {
   auto status =

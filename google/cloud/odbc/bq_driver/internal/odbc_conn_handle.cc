@@ -84,14 +84,13 @@ bool ShouldValidateHtapiArrowBatches(Dsn const& dsn) {
   if (dsn.skip_htapi_arrow_validation) {
     return false;
   }
-  if (dsn.psc.empty()) {
-    return false;
+  if (!dsn.psc.empty()) {
+    std::string const readapi_endpoint = ExtractPscReadApiEndpoint(dsn.psc);
+    if (!readapi_endpoint.empty()) {
+      return !IsGoogleApisEndpoint(readapi_endpoint);
+    }
   }
-  std::string const readapi_endpoint = ExtractPscReadApiEndpoint(dsn.psc);
-  if (!readapi_endpoint.empty()) {
-    return !IsGoogleApisEndpoint(readapi_endpoint);
-  }
-  // PSC is enabled without an explicit READ_API override, so HTAPI targets
+  // Without an explicit PSC READ_API override, HTAPI targets
   // bigquerystorage.<universe_domain> when UniverseDomain is configured.
   if (!dsn.universe_domain.empty()) {
     return !IsGoogleApisEndpoint(dsn.universe_domain);

@@ -23,6 +23,7 @@
 #include "google/cloud/odbc/internal/diagnostic_records.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/internal/getenv.h"
+#include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include <mutex>
 #include <optional>
@@ -81,6 +82,21 @@ std::string InputArgToString(SQLCHAR const* str, SQLSMALLINT len) {
   }
   return std::string(cstr,
                      BoundedCharLength<char>(cstr, static_cast<size_t>(len)));
+}
+
+void StripSkipHtapiArrowValidationKey(Section& section,
+                                      std::string_view caller) {
+  for (auto it = section.begin(); it != section.end();) {
+    if (absl::EqualsIgnoreCase(it->first, "SkipHtapiArrowValidation")) {
+      LOG(WARNING)
+          << caller << ":: Ignoring connection-string option '" << it->first
+          << "' because SkipHtapiArrowValidation may only be configured in a "
+             "DSN.";
+      it = section.erase(it);
+    } else {
+      ++it;
+    }
+  }
 }
 }  // namespace
 
@@ -356,6 +372,8 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
   }
 
   auto connection_params_resp = *connection_params_resp_status;
+  StripSkipHtapiArrowValidationKey(connection_params_resp,
+                                   "SQLDriverConnectInternal");
   bool const allow_conn_str_trace = ConnStrTraceOptionsAllowed();
   if (!allow_conn_str_trace) {
     auto removed_keys = RemoveTraceOptionKeys(connection_params_resp);
@@ -678,6 +696,12 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
                << validation_status.message;
     return LogAndReturnCode(*handle_ref, validation_status);
   }
+
+  // Defense-in-depth after ValidateAllowedAttributes so SQLBrowseConnect still
+  // rejects SkipHtapiArrowValidation as a non-requested attribute.
+  StripSkipHtapiArrowValidationKey(connection_params_resp,
+                                   "SQLBrowseConnectInternal");
+  StripSkipHtapiArrowValidationKey(dsn_section, "SQLBrowseConnectInternal");
 
   std::string dsn_name = dsn_section["DSN"];
   if (!dsn_name.empty()) {

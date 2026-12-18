@@ -953,6 +953,20 @@ TEST(HtapiArrowValidationTest, RejectsRowCountOutsideIntRange) {
   EXPECT_FALSE(status.ok());
   EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
   EXPECT_TRUE(rs.rows.empty());
+
+  // Row-count bounds must also be enforced when full validation is disabled
+  // (RecordBatchValidationMode::kNone) to prevent int32 narrowing/truncation.
+  status = ProcessRecordBatch(empty_schema, over_int_max, rs,
+                              /*validate_record_batch=*/false);
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+  EXPECT_TRUE(rs.rows.empty());
+
+  status = ProcessRecordBatch(empty_schema, negative_rows, rs,
+                              /*validate_record_batch=*/false);
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.sql_state, SQLStates::k_HY000());
+  EXPECT_TRUE(rs.rows.empty());
 }
 
 TEST(HtapiArrowValidationTest, RejectsUnbackedOrAliasedBuffers) {
@@ -1144,6 +1158,13 @@ TEST(HtapiArrowValidationTest,
                                     "READ_API=custom-psc.corp.internal"},
                                    {"SKIPHTAPIARROWVALIDATION", "1"}})
                   .ok());
+
+  // Non-googleapis.com UniverseDomain with empty PSC and EnableGCD=0:
+  // validation enforced.
+  StatusRecord non_google_ud_status =
+      run_stream_with_dsn({{"UNIVERSEDOMAIN", "tpc.example.com"}});
+  EXPECT_FALSE(non_google_ud_status.ok());
+  EXPECT_EQ(non_google_ud_status.sql_state, SQLStates::k_HY000());
 }
 #endif  // (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 
