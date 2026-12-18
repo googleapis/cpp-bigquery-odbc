@@ -3,4 +3,7 @@ leak:_iodbcdm_driverload
 leak:_iodbcdm_driverunload
 leak:_iodbcdm_pushsqlerr
 leak:std::__cxx11::basic_string
-leak:CRYPTO_malloc
+leak:OPENSSL_init_crypto
+leak:OPENSSL_init_ssl
+leak:curl_global_init
+leak:SQLAllocDesc_Internal

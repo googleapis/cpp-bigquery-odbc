@@ -17,6 +17,10 @@
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
+#include <mutex>
+#ifdef ODBC_HAS_OPENSSL
+#include <openssl/crypto.h>
+#endif
 
 namespace google::cloud::odbc_bq_driver {
 
@@ -28,6 +32,14 @@ using google::cloud::odbc_internal::StatusRecordOr;
 
 SQLRETURN
 SQLAllocEnvHandle(SQLHANDLE* out_env_handle) {
+#ifdef ODBC_HAS_OPENSSL
+  static std::once_flag openssl_init_once;
+  std::call_once(openssl_init_once, []() {
+    // Prevent OpenSSL from registering atexit(OPENSSL_cleanup), which can race
+    // with gRPC's WorkStealingThreadPool destroying SSL_CTX at process exit.
+    OPENSSL_init_crypto(OPENSSL_INIT_NO_ATEXIT, nullptr);
+  });
+#endif
   google::cloud::odbc_bq_driver_internal::TraceOptions::CreateTraceOptionsFile(
       google::cloud::odbc_bq_driver_internal::GetOdbcTraceConfigPath());
   auto* env_handle = new EnvironmentHandle();
