@@ -28,6 +28,7 @@
 #include "google/cloud/credentials.h"
 #include "google/cloud/grpc_options.h"
 #include "google/cloud/internal/getenv.h"
+#include "google/cloud/internal/oauth2_service_account_credentials.h"
 #include "google/cloud/internal/unified_rest_credentials.h"
 #include "google/cloud/status.h"
 #include "google/cloud/universe_domain_options.h"
@@ -38,8 +39,10 @@
 #include <grpcpp/security/tls_credentials_options.h>
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace google::cloud::odbc_bigquery_client_interface {
 
@@ -278,6 +281,22 @@ StatusRecord ValidateAdcUniverseDomain(Credentials const& credentials,
   return StatusRecord::Ok();
 }
 
+bool IsValidOAuth2Endpoint(std::string_view uri) {
+  constexpr std::string_view kHttpsPrefix = "https://";
+  if (!absl::StartsWithIgnoreCase(uri, kHttpsPrefix)) {
+    return false;
+  }
+  std::string_view const rest = uri.substr(kHttpsPrefix.size());
+  std::string_view const authority = rest.substr(0, rest.find_first_of("/?#"));
+  if (authority.empty() || authority.front() == ':' ||
+      authority.find('@') != std::string_view::npos) {
+    return false;
+  }
+  return std::none_of(uri.begin(), uri.end(), [](unsigned char c) {
+    return c <= 0x20 || c >= 0x7F || c == '#';
+  });
+}
+
 }  // namespace
 
 StatusRecordOr<ODBCBQClient::ClientConnections>
@@ -340,6 +359,47 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
   options.set<google::cloud::internal::UniverseDomainOption>(
       *effective_universe_domain);
 
+  // Parse Private Service Connect URIs before creating credentials so OAUTH2=
+  // can override the service account token-exchange URL while preserving the
+  // JWT audience from the key file's token_uri.
+  std::string bigquery_endpoint;
+  std::string readapi_endpoint;
+  std::string oauth2_endpoint;
+
+  if (!conn_props.psc.empty()) {
+    std::stringstream ss(conn_props.psc);
+    std::string token;
+    while (std::getline(ss, token, ',')) {
+      auto pos = token.find('=');
+      if (pos != std::string::npos) {
+        auto key = token.substr(0, pos);
+        auto value = token.substr(pos + 1);
+        if (key == "BIGQUERY") {
+          bigquery_endpoint = std::move(value);
+        } else if (key == "READ_API") {
+          readapi_endpoint = std::move(value);
+        } else if (absl::EqualsIgnoreCase(absl::StripAsciiWhitespace(key),
+                                          "OAUTH2")) {
+          oauth2_endpoint = std::string(absl::StripAsciiWhitespace(value));
+        }
+      }
+    }
+  }
+
+  if (!oauth2_endpoint.empty()) {
+    if (!IsValidOAuth2Endpoint(oauth2_endpoint)) {
+      LOG(ERROR) << "CreateClientConnections:: Invalid OAUTH2 endpoint in "
+                    "PrivateServiceConnectUris";
+      return StatusRecord{
+          SQLStates::k_HY024(),
+          "Invalid PrivateServiceConnectUris OAUTH2 value: must be a valid "
+          "https:// URI"};
+    }
+    options.set<::google::cloud::oauth2_internal::
+                    ServiceAccountCredentialsTokenUriOption>(
+        std::move(oauth2_endpoint));
+  }
+
   StatusRecordOr<std::shared_ptr<Credentials>> credentials =
       CreateConnectionCredentials(conn_props, options);
   if (!credentials.Ok()) {
@@ -371,24 +431,6 @@ ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
 
   if (!conn_props.quota_project_id.empty()) {
     options.set<google::cloud::UserProjectOption>(conn_props.quota_project_id);
-  }
-
-  // Handle Private Service Connect URIs
-  std::string bigquery_endpoint;
-  std::string readapi_endpoint;
-
-  if (!conn_props.psc.empty()) {
-    std::stringstream ss(conn_props.psc);
-    std::string token;
-    while (std::getline(ss, token, ',')) {
-      auto pos = token.find('=');
-      if (pos != std::string::npos) {
-        auto key = token.substr(0, pos);
-        auto value = token.substr(pos + 1);
-        if (key == "BIGQUERY") bigquery_endpoint = value;
-        if (key == "READ_API") readapi_endpoint = value;
-      }
-    }
   }
 
   // REST client options (BIGQUERY PSC)

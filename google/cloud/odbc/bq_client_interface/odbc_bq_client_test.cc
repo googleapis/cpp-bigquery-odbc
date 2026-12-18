@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_client_interface/odbc_bq_client.h"
+#include "google/cloud/odbc/bq_client_interface/odbc_authentication.h"
 #include "google/cloud/odbc/bq_client_interface/setenv.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/common_options.h"
@@ -20,6 +21,7 @@
 #include "google/cloud/internal/credentials_impl.h"
 #include "google/cloud/internal/getenv.h"
 #include "google/cloud/internal/oauth2_google_application_default_credentials_file.h"
+#include "google/cloud/internal/oauth2_service_account_credentials.h"
 #include "google/cloud/internal/unified_rest_credentials.h"
 #include "google/cloud/status.h"
 #include "google/cloud/universe_domain_options.h"
@@ -28,6 +30,7 @@
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -84,7 +87,8 @@ class ScopedTempFile {
   std::filesystem::path path_;
 };
 
-std::string MakeServiceAccountJson(std::string const& universe_domain = "") {
+std::string MakeServiceAccountJson(std::string const& universe_domain = "",
+                                   std::string const& token_uri = "") {
   nlohmann::json j = {
       {"type", "service_account"},
       {"project_id", "test-project"},
@@ -96,6 +100,9 @@ std::string MakeServiceAccountJson(std::string const& universe_domain = "") {
   };
   if (!universe_domain.empty()) {
     j["universe_domain"] = universe_domain;
+  }
+  if (!token_uri.empty()) {
+    j["token_uri"] = token_uri;
   }
   return j.dump();
 }
@@ -496,6 +503,147 @@ TEST(ODBCBQClient, InlineByoidUsesUniverseDomainForTokenUrlAndImpersonation) {
                 StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
                                HasSubstr("Invalid UniverseDomain")))
         << bad_ud;
+  }
+}
+
+TEST(ODBCBQClient, PscOAuth2EndpointOverridesServiceAccountTokenUri) {
+  using ::google::cloud::oauth2_internal::DisableSelfSignedJWTOption;
+  using ::google::cloud::oauth2_internal::
+      ServiceAccountCredentialsTokenUriOption;
+
+  ScopedEnvVar universe_guard(kUniverseDomainEnvVar, absl::nullopt);
+  constexpr char const* kDefaultOAuthTokenUri =
+      "https://oauth2.googleapis.com/token";
+  ScopedTempFile const sa_file(
+      "odbc_bq_client_test_psc_sa.json",
+      MakeServiceAccountJson(/*universe_domain=*/"", kDefaultOAuthTokenUri));
+
+  class ServiceAccountVisitor
+      : public ::google::cloud::internal::CredentialsVisitor {
+   public:
+    void visit(
+        ::google::cloud::internal::ErrorCredentialsConfig const&) override {}
+    void visit(
+        ::google::cloud::internal::InsecureCredentialsConfig const&) override {}
+    void visit(::google::cloud::internal::GoogleDefaultCredentialsConfig const&)
+        override {}
+    void visit(::google::cloud::internal::AccessTokenConfig const&) override {}
+    void visit(::google::cloud::internal::ImpersonateServiceAccountConfig const&
+                   cfg) override {
+      if (cfg.base_credentials()) {
+        ::google::cloud::internal::CredentialsVisitor::dispatch(
+            *cfg.base_credentials(), *this);
+      }
+    }
+    void visit(
+        ::google::cloud::internal::ServiceAccountConfig const& cfg) override {
+      seen_ = true;
+      json_object_ = cfg.json_object();
+      options_ = cfg.options();
+    }
+    void visit(
+        ::google::cloud::internal::ExternalAccountConfig const&) override {}
+    void visit(::google::cloud::internal::ApiKeyConfig const&) override {}
+    void visit(::google::cloud::internal::ComputeEngineCredentialsConfig const&)
+        override {}
+    void visit(
+        ::google::cloud::internal::AuthorizedUserConfig const&) override {}
+    void visit(
+        ::google::cloud::internal::GDCHServiceAccountConfig const&) override {}
+
+    bool seen_ = false;
+    std::optional<std::string> json_object_;
+    Options options_;
+  };
+
+  auto inspect_sa = [](auto const& conns) {
+    ServiceAccountVisitor visitor;
+    Options const& opts = conns.job_connection->options();
+    auto const& creds = opts.get<google::cloud::UnifiedCredentialsOption>();
+    ::google::cloud::internal::CredentialsVisitor::dispatch(*creds, visitor);
+    return visitor;
+  };
+
+  // OAUTH2= (case-insensitive, trimmed, last entry wins) sets
+  // ServiceAccountCredentialsTokenUriOption without rewriting token_uri inside
+  // the JSON payload (preserving JWT audience) or client EndpointOptions.
+  ConnProps props{};
+  props.auth_mechanism = OauthMechanism::kServiceAccount;
+  props.credentials_file_path = sa_file.path();
+  props.psc =
+      "BIGQUERY=https://bigquery-psc.p.googleapis.com,"
+      "READ_API=bigquerystorage-psc.p.googleapis.com,"
+      "OAUTH2=https://oauth2-first.p.googleapis.com/token,"
+      " OAuth2 = https://oauth2-psc.p.googleapis.com/token ";
+
+  auto conns = ODBCBQClientTestPeer::CreateClientConnections(props);
+  ASSERT_STATUS_RECORD_OK(conns);
+
+  auto visitor = inspect_sa(*conns);
+  ASSERT_TRUE(visitor.seen_);
+  EXPECT_EQ(visitor.options_.get<ServiceAccountCredentialsTokenUriOption>(),
+            "https://oauth2-psc.p.googleapis.com/token");
+  ASSERT_TRUE(visitor.json_object_.has_value());
+  EXPECT_EQ(nlohmann::json::parse(*visitor.json_object_).at("token_uri"),
+            kDefaultOAuthTokenUri);
+
+  // Validation options preserve the OAUTH2 override alongside
+  // DisableSelfSignedJWTOption for connect-time GetOAuth2Token().
+  Options const validation_opts = MakeTokenValidationOptions(visitor.options_);
+  EXPECT_EQ(validation_opts.get<ServiceAccountCredentialsTokenUriOption>(),
+            "https://oauth2-psc.p.googleapis.com/token");
+  EXPECT_TRUE(validation_opts.has<DisableSelfSignedJWTOption>());
+
+  EXPECT_EQ(
+      conns->job_connection->options().get<google::cloud::EndpointOption>(),
+      "https://bigquery-psc.p.googleapis.com");
+  EXPECT_EQ(conns->bigquery_read_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "bigquerystorage-psc.p.googleapis.com");
+  EXPECT_EQ(conns->project_rm_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "cloudresourcemanager.googleapis.com");
+  EXPECT_EQ(conns->service_usage_connection->options()
+                .get<google::cloud::EndpointOption>(),
+            "serviceusage.googleapis.com");
+
+  // Omitted or cleared OAUTH2= leaves ServiceAccountCredentialsTokenUriOption
+  // unset.
+  for (char const* psc :
+       {"BIGQUERY=https://bigquery-psc.p.googleapis.com",
+        "OAUTH2=https://oauth2-psc.p.googleapis.com/token,OAUTH2="}) {
+    ConnProps no_oauth_props = props;
+    no_oauth_props.psc = psc;
+    auto no_oauth_conns =
+        ODBCBQClientTestPeer::CreateClientConnections(no_oauth_props);
+    ASSERT_STATUS_RECORD_OK(no_oauth_conns) << psc;
+    auto no_oauth_visitor = inspect_sa(*no_oauth_conns);
+    ASSERT_TRUE(no_oauth_visitor.seen_) << psc;
+    EXPECT_FALSE(no_oauth_visitor.options_
+                     .has<ServiceAccountCredentialsTokenUriOption>())
+        << psc;
+  }
+
+  // Non-https or malformed OAUTH2= URIs fail closed with HY024 so signed JWT
+  // assertions are never sent over plaintext HTTP or to invalid endpoints.
+  for (char const* bad_oauth : {
+           "http://oauth2-psc.p.googleapis.com/token",
+           "oauth2-psc.p.googleapis.com/token",
+           "https://",
+           "https:///token",
+           "https://:443/token",
+           "https://user@oauth2-psc.p.googleapis.com/token",
+           "https://oauth2-psc.p.googleapis.com/token#frag",
+           "https://oauth2-psc.p.googleapis.com/to\r\nken",
+           "https://oauth2-psc.p.googleapis.com/ token",
+       }) {
+    ConnProps bad_props = props;
+    bad_props.psc = std::string("OAUTH2=") + bad_oauth;
+    EXPECT_THAT(ODBCBQClientTestPeer::CreateClientConnections(bad_props),
+                StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
+                               HasSubstr("Invalid PrivateServiceConnectUris "
+                                         "OAUTH2 value")))
+        << bad_oauth;
   }
 }
 
