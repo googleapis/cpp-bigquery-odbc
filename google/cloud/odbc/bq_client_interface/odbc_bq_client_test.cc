@@ -564,7 +564,7 @@ TEST(ODBCBQClient, PscOAuth2EndpointOverridesServiceAccountTokenUri) {
     return visitor;
   };
 
-  // OAUTH2= (case-insensitive, trimmed, last entry wins) sets
+  // OAUTH2= (case-insensitive key, trimmed) sets
   // ServiceAccountCredentialsTokenUriOption without rewriting token_uri inside
   // the JSON payload (preserving JWT audience) or client EndpointOptions.
   ConnProps props{};
@@ -573,7 +573,6 @@ TEST(ODBCBQClient, PscOAuth2EndpointOverridesServiceAccountTokenUri) {
   props.psc =
       "BIGQUERY=https://bigquery-psc.p.googleapis.com,"
       "READ_API=bigquerystorage-psc.p.googleapis.com,"
-      "OAUTH2=https://oauth2-first.p.googleapis.com/token,"
       " OAuth2 = https://oauth2-psc.p.googleapis.com/token ";
 
   auto conns = ODBCBQClientTestPeer::CreateClientConnections(props);
@@ -607,32 +606,97 @@ TEST(ODBCBQClient, PscOAuth2EndpointOverridesServiceAccountTokenUri) {
                 .get<google::cloud::EndpointOption>(),
             "serviceusage.googleapis.com");
 
-  // Omitted or cleared OAUTH2= leaves ServiceAccountCredentialsTokenUriOption
-  // unset.
-  for (char const* psc :
-       {"BIGQUERY=https://bigquery-psc.p.googleapis.com",
-        "OAUTH2=https://oauth2-psc.p.googleapis.com/token,OAUTH2="}) {
-    ConnProps no_oauth_props = props;
-    no_oauth_props.psc = psc;
-    auto no_oauth_conns =
-        ODBCBQClientTestPeer::CreateClientConnections(no_oauth_props);
-    ASSERT_STATUS_RECORD_OK(no_oauth_conns) << psc;
-    auto no_oauth_visitor = inspect_sa(*no_oauth_conns);
-    ASSERT_TRUE(no_oauth_visitor.seen_) << psc;
-    EXPECT_FALSE(no_oauth_visitor.options_
-                     .has<ServiceAccountCredentialsTokenUriOption>())
-        << psc;
+  // Other valid allowlisted forms: explicit :443, default oauth2 host, and
+  // mixed-case scheme/host.
+  for (char const* good_oauth : {
+           "https://oauth2-psc.p.googleapis.com:443/token",
+           "https://oauth2.googleapis.com/token",
+           "https://oauth2.googleapis.com:443/token",
+           "HTTPS://OAuth2-PSC.P.Googleapis.COM/token",
+       }) {
+    ConnProps good_props = props;
+    good_props.psc = std::string("OAUTH2=") + good_oauth;
+    auto good_conns = ODBCBQClientTestPeer::CreateClientConnections(good_props);
+    ASSERT_STATUS_RECORD_OK(good_conns) << good_oauth;
+    EXPECT_EQ(inspect_sa(*good_conns)
+                  .options_.get<ServiceAccountCredentialsTokenUriOption>(),
+              good_oauth);
   }
 
-  // Non-https or malformed OAUTH2= URIs fail closed with HY024 so signed JWT
-  // assertions are never sent over plaintext HTTP or to invalid endpoints.
+  // Omitted OAUTH2= leaves ServiceAccountCredentialsTokenUriOption unset.
+  ConnProps no_oauth_props = props;
+  no_oauth_props.psc = "BIGQUERY=https://bigquery-psc.p.googleapis.com";
+  auto no_oauth_conns =
+      ODBCBQClientTestPeer::CreateClientConnections(no_oauth_props);
+  ASSERT_STATUS_RECORD_OK(no_oauth_conns);
+  auto no_oauth_visitor = inspect_sa(*no_oauth_conns);
+  ASSERT_TRUE(no_oauth_visitor.seen_);
+  EXPECT_FALSE(
+      no_oauth_visitor.options_.has<ServiceAccountCredentialsTokenUriOption>());
+
+  // Duplicate OAUTH2= entries fail closed (including overwriting an invalid
+  // entry or clearing a prior one).
+  for (char const* dup_psc : {
+           "OAUTH2=https://oauth2-first.p.googleapis.com/token,"
+           "OAuth2=https://oauth2-psc.p.googleapis.com/token",
+           "OAUTH2=https://oauth2-psc.p.googleapis.com/token,OAUTH2=",
+           "OAUTH2=http://evil.example/token,"
+           "OAUTH2=https://oauth2-psc.p.googleapis.com/token",
+           "OAUTH2=http://evil.example/token,OAUTH2=",
+       }) {
+    ConnProps dup_props = props;
+    dup_props.psc = dup_psc;
+    EXPECT_THAT(ODBCBQClientTestPeer::CreateClientConnections(dup_props),
+                StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
+                               HasSubstr("duplicate OAUTH2 entry")))
+        << dup_psc;
+  }
+
+  // OAUTH2= is rejected for non-default universe domains.
+  {
+    ConnProps custom_ud_props = props;
+    custom_ud_props.gcd.universe_domain = "s3nsapis.fr";
+    custom_ud_props.psc = "OAUTH2=https://oauth2-psc.p.googleapis.com/token";
+    EXPECT_THAT(ODBCBQClientTestPeer::CreateClientConnections(custom_ud_props),
+                StatusRecordIs(odbc_internal::SQLStates::k_HY024(),
+                               HasSubstr("default universe domain")));
+  }
+
+  // Empty, non-https, non-allowlisted, or malformed OAUTH2= URIs fail closed
+  // with HY024 so signed JWT assertions cannot be sent to arbitrary endpoints.
   for (char const* bad_oauth : {
+           "",
+           "   ",
            "http://oauth2-psc.p.googleapis.com/token",
            "oauth2-psc.p.googleapis.com/token",
            "https://",
            "https:///token",
            "https://:443/token",
            "https://user@oauth2-psc.p.googleapis.com/token",
+           "https://evil.example/token",
+           "https://oauth2-psc.p.googleapis.com.evil.example/token",
+           "https://sub.oauth2-psc.p.googleapis.com/token",
+           "https://oauth2-a.b.p.googleapis.com/token",
+           "https://oauth2-.p.googleapis.com/token",
+           "https://oauth2.p.googleapis.com/token",
+           "https://bigquery-psc.p.googleapis.com/token",
+           "https://127.0.0.1/token",
+           "https://[::1]/token",
+           "https://169.254.169.254/token",
+           "https://%6fauth2-psc.p.googleapis.com/token",
+           R"(https://evil.example\oauth2-psc.p.googleapis.com/token)",
+           "https://oauth2-psc.p.googleapis.com:8443/token",
+           "https://oauth2-psc.p.googleapis.com:/token",
+           "https://oauth2-psc.p.googleapis.com:0443/token",
+           "https://oauth2-psc.p.googleapis.com:443:443/token",
+           "https://oauth2-psc.p.googleapis.com:443?x=/token",
+           "https://oauth2-psc.p.googleapis.com?x=/token",
+           "https://oauth2-psc.p.googleapis.com",
+           "https://oauth2-psc.p.googleapis.com/",
+           "https://oauth2-psc.p.googleapis.com/token/",
+           "https://oauth2-psc.p.googleapis.com/TOKEN",
+           "https://oauth2-psc.p.googleapis.com/other",
+           "https://oauth2-psc.p.googleapis.com/token?foo=bar",
            "https://oauth2-psc.p.googleapis.com/token#frag",
            "https://oauth2-psc.p.googleapis.com/to\r\nken",
            "https://oauth2-psc.p.googleapis.com/ token",
