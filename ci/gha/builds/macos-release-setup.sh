@@ -23,8 +23,8 @@ if ((CI_DEPENDENCIES_GOOGLE_DRIVER_MANAGER_SETUP_SH__++ != 0)); then
 fi # include guard
 
 # --- Extract version from GitHub tag ---
-TAG="${GITHUB_REF#refs/tags/}" # e.g. v0.0.24
-VERSION="${TAG#v}"             # e.g. 0.0.24
+TAG="${GITHUB_REF#refs/tags/tag-rebuild-macos-}" # e.g. v1.4.1
+VERSION="${TAG#v}"                               # e.g. 0.0.24
 echo "Version from Git tag: $VERSION"
 
 CPP_GOOGLE_BIGQUERY_ODBC_DRIVER_MANAGER_SETUP_OSX_CURR_DIR="$(pwd)"

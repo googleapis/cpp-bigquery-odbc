@@ -3,7 +3,7 @@ name: macOS Release Build
 on:
   push:
     tags:
-      - "v*.*.*"
+      - "tag-rebuild-macos-v*"
 
 permissions:
   contents: write # Needed for release upload
@@ -92,13 +92,11 @@ jobs:
           export LDFLAGS="-L$(brew --prefix libiodbc)/lib -liconv"
           export PATH="$(dirname "$CLOUDSDK_PYTHON"):$PATH"
           bash ci/gha/builds/macos-release-setup.sh
-          export ODBC_INCLUDE_PATH="/opt/homebrew/opt/libiodbc/include"
-          bash ci/gha/builds/macos-cmake.sh
 
       - name: Validate DRIVER_VERSION with github tag.
         id: version
         run: |
-          TAG=${GITHUB_REF#refs/tags/}
+          TAG=${GITHUB_REF#refs/tags/tag-rebuild-macos-}
           VERSION=${TAG#v}
 
           HEADER_VERSION=$(grep 'DRIVER_VERSION' google/cloud/odbc/internal/version.h | sed -E 's/.*"([^"]+)".*/\1/')
@@ -167,6 +165,17 @@ jobs:
           gcloud storage cp \
             "${TAR_FILE}" \
             "gs://${GCS_BUCKET}/odbc-macos/${TAR_FILE}"
+
+      - name: Run macOS tests
+        env:
+          CLOUDSDK_PYTHON: ${{ steps.py311.outputs.python-path }}
+        run: |
+          export VCPKG_ROOT="${{ runner.temp }}/vcpkg"
+          export PATH="$VCPKG_ROOT:/opt/homebrew/bin:$PATH"
+          export LDFLAGS="-L$(brew --prefix libiodbc)/lib -liconv"
+          export PATH="$(dirname "$CLOUDSDK_PYTHON"):$PATH"
+          export ODBC_INCLUDE_PATH="/opt/homebrew/opt/libiodbc/include"
+          bash ci/gha/builds/macos-cmake.sh
 
 
     env:  
