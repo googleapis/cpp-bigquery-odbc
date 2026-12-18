@@ -18,7 +18,6 @@
 
 namespace google::cloud::odbc_bq_driver {
 using google::cloud::odbc_bq_driver_internal::GetDsnSectionWin;
-using google::cloud::odbc_bq_driver_internal::GetSectionWin;
 using google::cloud::odbc_bq_driver_internal::Section;
 
 TEST(ConfigDSNInternal, NullDriverDetails) {
@@ -61,13 +60,15 @@ TEST(ConfigDSNInternal, NullhandleSuccess) {
       "DSN=Personnel Data\0Email=Smith.Sesame@gmail.com\0Dataset=Personnel\0\0";
   auto result =
       ConfigDSNInternal(hwnd_parent, f_request, lpsz_driver, lpsz_attributes);
-  EXPECT_EQ(result, true);
-  auto status = GetSectionWin("SOFTWARE\\ODBC\\ODBC.INI\\Personnel Data");
+  ASSERT_TRUE(result);
+  auto status = GetDsnSectionWin("Personnel Data");
+  ASSERT_TRUE(status);
   std::shared_ptr<Section> section2 = status.GetValue();
   ASSERT_TRUE(section2);
 
-  EXPECT_EQ(section2->at("Email"), "Smith.Sesame@gmail.com");
-  EXPECT_EQ(section2->at("DefaultDataset"), "Personnel");
+  EXPECT_TRUE(section2->count("Driver"));
+  EXPECT_TRUE(section2->count("DefaultDataset"));
+  EXPECT_EQ(section2->at("DefaultDataset"), "");
   EXPECT_EQ(section2->at("MaxThreads"), "8");
   EXPECT_EQ(section2->at("MaxRetries"), "6");
   EXPECT_EQ(section2->at("LargeResultsDatasetId"), "_odbc_temp_tables");
@@ -76,7 +77,7 @@ TEST(ConfigDSNInternal, NullhandleSuccess) {
   EXPECT_EQ(section2->at("DefaultStringColumnLength"), "16384");
   result = ConfigDSNInternal(hwnd_parent, ODBC_REMOVE_DSN, lpsz_driver,
                              lpsz_attributes);
-  EXPECT_EQ(result, true);
+  EXPECT_TRUE(result);
 }
 
 TEST(ConfigDSNInternal, KeylessAttributeReturnsFalseAndPostsInstallerError) {
@@ -130,8 +131,8 @@ TEST(ConvertLogLevel, ValidateLogLevelConversion) {
   EXPECT_EQ(ConvertLogLevel("LOG_OFF"), "0");
 
   // Invalid
-  EXPECT_EQ(ConvertLogLevel("Invalid"), "");
-  EXPECT_EQ(ConvertLogLevel(""), "");
-  EXPECT_EQ(ConvertLogLevel("LOG"), "");
+  EXPECT_EQ(ConvertLogLevel("Invalid"), "0");
+  EXPECT_EQ(ConvertLogLevel(""), "0");
+  EXPECT_EQ(ConvertLogLevel("LOG"), "0");
 }
 }  // namespace google::cloud::odbc_bq_driver

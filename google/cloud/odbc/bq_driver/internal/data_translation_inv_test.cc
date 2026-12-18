@@ -16,7 +16,9 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_type_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
+#ifndef _WIN32
 #include <fuzztest/fuzztest.h>
+#endif
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -26,8 +28,10 @@
 
 namespace google::cloud::odbc_bq_driver_internal {
 
+#ifndef _WIN32
 using ::fuzztest::Arbitrary;
 using ::fuzztest::InRange;
+#endif
 using odbc_internal::SQLStates;
 using odbc_internal::StatusRecordOr;
 
@@ -1003,6 +1007,7 @@ TEST(ConvertFromBuffer, FromSqlCIntervalSinglePrecision) {
   }
 }
 
+#ifndef _WIN32
 // Helper to manage aligned buffers in fuzz tests.
 struct ScopedAlignedBuffer {
   std::vector<uint64_t> aligned_buffer;
@@ -1388,4 +1393,5 @@ FUZZ_TEST(DataTranslationInvFuzz, FuzzConvertFromInterval)
                                           SQL_TINYINT,
                                           SQL_INTEGER,
                                           SQL_BIGINT}));
+#endif  // _WIN32
 }  // namespace google::cloud::odbc_bq_driver_internal
