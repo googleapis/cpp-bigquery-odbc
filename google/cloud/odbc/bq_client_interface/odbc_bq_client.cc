@@ -318,9 +318,8 @@ bool IsValidOAuth2Endpoint(absl::string_view uri) {
   if (!absl::EndsWith(lower_host, kPscSuffix)) {
     return false;
   }
-  absl::string_view const endpoint_label =
-      absl::string_view(lower_host)
-          .substr(0, lower_host.size() - kPscSuffix.size());
+  absl::string_view endpoint_label = lower_host;
+  endpoint_label.remove_suffix(kPscSuffix.size());
   return absl::StartsWith(endpoint_label, kPscOAuth2Prefix) &&
          endpoint_label.size() > kPscOAuth2Prefix.size() &&
          !absl::StrContains(endpoint_label, '.');
