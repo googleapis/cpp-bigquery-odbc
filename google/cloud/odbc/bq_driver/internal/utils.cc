@@ -18,6 +18,8 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <wincrypt.h>
+#include <dpapi.h>
 #pragma comment(lib, "Shell32.lib")
 #pragma comment(lib, "Ws2_32.lib")
 #else
@@ -52,10 +54,12 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdint>
+#include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -2146,6 +2150,184 @@ std::string MakeInteractiveTokenCacheKey(ConnProps const& conn_props) {
       conn_props.use_default_client_credentials ? "1" : "0");
 }
 
+#ifdef _WIN32
+// ---------------------------------------------------------------------------
+// Sign-in cache shared by every process of the Windows user.
+//
+// The in-memory cache above only lives as long as the process that signed in
+// (ODBC Data Source Administrator, Power BI mashup container...). Each sign-in
+// is also written to %LOCALAPPDATA%\Google\BigQueryODBC\SignIn, encrypted
+// with DPAPI for the current user, so that another process of the same user
+// finds it instead of opening the browser again.
+// ---------------------------------------------------------------------------
+
+// Short, file-name safe identifier of a cache key.
+std::string SignInCacheId(ConnProps const& conn_props) {
+  auto const digest = ::google::cloud::internal::Sha256Hash(
+      MakeInteractiveTokenCacheKey(conn_props));
+  static char const kHex[] = "0123456789abcdef";
+  std::string id;
+  for (std::size_t i = 0; i < 16 && i < digest.size(); ++i) {
+    id.push_back(kHex[digest[i] >> 4]);
+    id.push_back(kHex[digest[i] & 0x0F]);
+  }
+  return id;
+}
+
+std::optional<fs::path> SignInCacheDir() {
+  auto base = ::google::cloud::internal::GetEnv("LOCALAPPDATA");
+  if (!base || base->empty()) return std::nullopt;
+  return fs::path(*base) / "Google" / "BigQueryODBC" / "SignIn";
+}
+
+std::optional<fs::path> SignInCacheFile(ConnProps const& conn_props) {
+  auto dir = SignInCacheDir();
+  if (!dir) return std::nullopt;
+  return *dir / (SignInCacheId(conn_props) + ".dat");
+}
+
+// Encrypts (protect = true) or decrypts data for the current Windows user.
+bool DpapiTransform(std::string const& in, std::string& out, bool protect) {
+  DATA_BLOB input;
+  DATA_BLOB output;
+  input.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(in.data()));
+  input.cbData = static_cast<DWORD>(in.size());
+  BOOL const ok =
+      protect ? CryptProtectData(&input, nullptr, nullptr, nullptr, nullptr,
+                                 CRYPTPROTECT_UI_FORBIDDEN, &output)
+              : CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
+                                   CRYPTPROTECT_UI_FORBIDDEN, &output);
+  if (!ok) return false;
+  out.assign(reinterpret_cast<char*>(output.pbData), output.cbData);
+  SecureZeroMemory(output.pbData, output.cbData);
+  LocalFree(output.pbData);
+  return true;
+}
+
+// expires_at_unix: 0 when the entry holds a refresh token (no fixed expiry).
+void StoreSignInOnDisk(ConnProps const& conn_props,
+                       OAuthSignInResult const& result,
+                       std::int64_t expires_at_unix) {
+  auto file = SignInCacheFile(conn_props);
+  if (!file) return;
+  nlohmann::json json = {
+      {"refresh_token", result.refresh_token},
+      {"access_token", result.access_token},
+      {"expires_at", expires_at_unix},
+      {"client_id", result.client_id},
+      {"client_secret", result.client_secret},
+      {"token_url", result.token_url},
+      {"audience", result.audience},
+      {"universe_domain", result.universe_domain},
+      {"is_workforce", result.is_workforce},
+  };
+  std::string encrypted;
+  if (!DpapiTransform(json.dump(), encrypted, /*protect=*/true)) {
+    LOG(WARNING) << "StoreSignInOnDisk:: CryptProtectData failed: "
+                 << GetLastError();
+    return;
+  }
+  std::error_code ec;
+  fs::create_directories(file->parent_path(), ec);
+  // Written next to the target then renamed, so that a process reading the
+  // cache never sees half a file.
+  fs::path const tmp = fs::path(file->string() + ".tmp" +
+                                std::to_string(GetCurrentProcessId()));
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      LOG(WARNING) << "StoreSignInOnDisk:: cannot write " << tmp.string();
+      return;
+    }
+    out.write(encrypted.data(), static_cast<std::streamsize>(encrypted.size()));
+  }
+  fs::rename(tmp, *file, ec);
+  if (ec) {
+    LOG(WARNING) << "StoreSignInOnDisk:: " << ec.message();
+    fs::remove(tmp, ec);
+  }
+}
+
+std::optional<CachedOAuthSignIn> LoadSignInFromDisk(
+    ConnProps const& conn_props) {
+  auto file = SignInCacheFile(conn_props);
+  if (!file) return std::nullopt;
+  std::ifstream in(*file, std::ios::binary);
+  if (!in) return std::nullopt;
+  std::string encrypted((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+  std::string plain;
+  if (!DpapiTransform(encrypted, plain, /*protect=*/false)) {
+    LOG(WARNING) << "LoadSignInFromDisk:: CryptUnprotectData failed: "
+                 << GetLastError();
+    return std::nullopt;
+  }
+  auto json = nlohmann::json::parse(plain, nullptr, false);
+  SecureZeroMemory(plain.data(), plain.size());
+  if (!json.is_object()) return std::nullopt;
+
+  CachedOAuthSignIn cached;
+  cached.result.refresh_token = json.value("refresh_token", "");
+  cached.result.access_token = json.value("access_token", "");
+  cached.result.client_id = json.value("client_id", "");
+  cached.result.client_secret = json.value("client_secret", "");
+  cached.result.token_url = json.value("token_url", "");
+  cached.result.audience = json.value("audience", "");
+  cached.result.universe_domain = json.value("universe_domain", "");
+  cached.result.is_workforce = json.value("is_workforce", false);
+  std::int64_t const expires_at_unix = json.value("expires_at", 0LL);
+  if (cached.result.refresh_token.empty()) {
+    if (cached.result.access_token.empty() || expires_at_unix <= 0) {
+      return std::nullopt;
+    }
+    auto const remaining =
+        std::chrono::system_clock::from_time_t(
+            static_cast<std::time_t>(expires_at_unix)) -
+        std::chrono::system_clock::now();
+    cached.result.expires_in =
+        std::chrono::duration_cast<std::chrono::seconds>(remaining).count();
+    cached.expires_at =
+        std::chrono::steady_clock::now() +
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            remaining);
+  }
+  return cached;
+}
+
+void RemoveSignInFromDisk(ConnProps const& conn_props) {
+  auto file = SignInCacheFile(conn_props);
+  if (!file) return;
+  std::error_code ec;
+  fs::remove(*file, ec);
+}
+
+// Serialises sign-ins for one cache key across threads and processes of the
+// Windows session: Power BI opens several connections at once, and only the
+// first one may open the browser. The others wait, then find its result.
+class SignInLock {
+ public:
+  explicit SignInLock(ConnProps const& conn_props) {
+    std::string const name =
+        "Local\\GoogleBigQueryOdbcSignIn-" + SignInCacheId(conn_props);
+    handle_ = CreateMutexA(nullptr, FALSE, name.c_str());
+    if (handle_ == nullptr) return;
+    // Longer than the browser wait of RunInteractiveOAuthSignIn (120 s).
+    DWORD const wait = WaitForSingleObject(handle_, 180 * 1000);
+    owned_ = (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED);
+  }
+  ~SignInLock() {
+    if (owned_) ReleaseMutex(handle_);
+    if (handle_ != nullptr) CloseHandle(handle_);
+  }
+  SignInLock(SignInLock const&) = delete;
+  SignInLock& operator=(SignInLock const&) = delete;
+
+ private:
+  HANDLE handle_ = nullptr;
+  bool owned_ = false;
+};
+#endif  // _WIN32
+
 std::string GenerateRandomUrlSafeToken(std::size_t num_bytes) {
   std::vector<std::uint8_t> bytes(num_bytes);
   std::random_device rd;
@@ -2750,6 +2932,62 @@ std::string ComputePkceCodeChallenge(std::string const& code_verifier) {
 void ClearInteractiveOAuthTokenCache() {
   std::lock_guard<std::mutex> lk(InteractiveTokenCacheMutex());
   InteractiveTokenCache().clear();
+#ifdef _WIN32
+  if (auto dir = SignInCacheDir()) {
+    std::error_code ec;
+    fs::remove_all(*dir, ec);
+  }
+#endif
+}
+
+void ForgetInteractiveOAuthSignIn(ConnProps const& conn_props,
+                                  std::string const& failed_refresh_token,
+                                  std::string const& failed_access_token) {
+  // Only the entry holding the token that failed is dropped: another process
+  // may have just stored a fresh one under the same key.
+  auto const holds_failed_token = [&](OAuthSignInResult const& r) {
+    return (!failed_refresh_token.empty() &&
+            r.refresh_token == failed_refresh_token) ||
+           (!failed_access_token.empty() &&
+            r.access_token == failed_access_token);
+  };
+  std::string const cache_key = MakeInteractiveTokenCacheKey(conn_props);
+  {
+    std::lock_guard<std::mutex> lk(InteractiveTokenCacheMutex());
+    auto it = InteractiveTokenCache().find(cache_key);
+    if (it != InteractiveTokenCache().end() &&
+        holds_failed_token(it->second.result)) {
+      InteractiveTokenCache().erase(it);
+    }
+  }
+#ifdef _WIN32
+  if (auto on_disk = LoadSignInFromDisk(conn_props);
+      on_disk && holds_failed_token(on_disk->result)) {
+    RemoveSignInFromDisk(conn_props);
+  }
+#endif
+}
+
+bool IsInteractiveDesktopSession() {
+#ifdef _WIN32
+  // Session 0 hosts services (on-premises data gateway, Report Server...):
+  // nobody would see the browser there.
+  DWORD session_id = 0;
+  if (!ProcessIdToSessionId(GetCurrentProcessId(), &session_id) ||
+      session_id == 0) {
+    return false;
+  }
+  USEROBJECTFLAGS flags{};
+  HWINSTA station = GetProcessWindowStation();
+  if (station == nullptr ||
+      !GetUserObjectInformation(station, UOI_FLAGS, &flags, sizeof(flags),
+                                nullptr)) {
+    return false;
+  }
+  return (flags.dwFlags & WSF_VISIBLE) != 0;
+#else
+  return true;
+#endif
 }
 
 void CancelInteractiveOAuthSignIn() {
@@ -2760,14 +2998,24 @@ std::optional<OAuthSignInResult> GetCachedInteractiveOAuthSignIn(
     ConnProps const& conn_props) {
   std::string const cache_key = MakeInteractiveTokenCacheKey(conn_props);
   auto const now = std::chrono::steady_clock::now();
+  auto const usable = [&now](CachedOAuthSignIn const& c) {
+    return !c.result.refresh_token.empty() ||
+           (!c.result.access_token.empty() &&
+            now + std::chrono::seconds(60) < c.expires_at);
+  };
   std::lock_guard<std::mutex> lk(InteractiveTokenCacheMutex());
   auto it = InteractiveTokenCache().find(cache_key);
-  if (it == InteractiveTokenCache().end()) return std::nullopt;
-  if (!it->second.result.refresh_token.empty() ||
-      (!it->second.result.access_token.empty() &&
-       now + std::chrono::seconds(60) < it->second.expires_at)) {
+  if (it != InteractiveTokenCache().end() && usable(it->second)) {
     return it->second.result;
   }
+#ifdef _WIN32
+  // Signed in by another process of this user (or before a restart).
+  if (auto on_disk = LoadSignInFromDisk(conn_props);
+      on_disk && usable(*on_disk)) {
+    InteractiveTokenCache()[cache_key] = *on_disk;
+    return on_disk->result;
+  }
+#endif
   return std::nullopt;
 }
 
@@ -2776,6 +3024,13 @@ StatusRecordOr<OAuthSignInResult> GetOrRunInteractiveOAuthSignIn(
   if (auto cached = GetCachedInteractiveOAuthSignIn(conn_props)) {
     return *cached;
   }
+#ifdef _WIN32
+  SignInLock lock(conn_props);
+  // Another connection may have signed in while this one was waiting.
+  if (auto cached = GetCachedInteractiveOAuthSignIn(conn_props)) {
+    return *cached;
+  }
+#endif
   return RunInteractiveOAuthSignIn(conn_props, options);
 }
 
@@ -2903,12 +3158,22 @@ StatusRecordOr<OAuthSignInResult> RunInteractiveOAuthSignIn(
   if (!result.refresh_token.empty() || !result.access_token.empty()) {
     CachedOAuthSignIn cached;
     cached.result = result;
+    std::int64_t expires_at_unix = 0;
     if (result.refresh_token.empty()) {
       std::int64_t const ttl_secs =
           result.expires_in > 0 ? result.expires_in : 3600;
       cached.expires_at =
           std::chrono::steady_clock::now() + std::chrono::seconds(ttl_secs);
+      expires_at_unix = static_cast<std::int64_t>(
+                            std::chrono::system_clock::to_time_t(
+                                std::chrono::system_clock::now())) +
+                        ttl_secs;
     }
+#ifdef _WIN32
+    StoreSignInOnDisk(conn_props, result, expires_at_unix);
+#else
+    (void)expires_at_unix;
+#endif
     std::lock_guard<std::mutex> lk(InteractiveTokenCacheMutex());
     InteractiveTokenCache()[MakeInteractiveTokenCacheKey(conn_props)] =
         std::move(cached);

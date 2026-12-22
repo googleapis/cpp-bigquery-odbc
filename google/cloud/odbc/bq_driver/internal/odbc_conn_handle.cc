@@ -336,6 +336,96 @@ StatusRecord ConnectionHandle::ValidateExternalUser(
   return StatusRecord::Ok();
 }
 
+namespace {
+
+using ::google::cloud::odbc_bigquery_client_interface::ConnProps;
+
+bool IsLoginConfigFile(std::string const& path) {
+  if (path.empty()) return false;
+  std::ifstream ifs(path);
+  if (!ifs) return false;
+  std::string contents((std::istreambuf_iterator<char>(ifs)),
+                       std::istreambuf_iterator<char>());
+  auto json = nlohmann::json::parse(contents, nullptr, false);
+  return json.is_object() &&
+         json.value("type", "") ==
+             "external_account_authorized_user_login_config";
+}
+
+// True when this configuration gets its credentials from the browser sign-in,
+// whether or not a token is already at hand: user account without key file,
+// Workforce pool audience without credential source, or a login config file.
+bool UsesBrowserSignIn(ConnProps const& props) {
+  if (props.auth_mechanism == OauthMechanism::kUserAccount) {
+    return props.credentials_file_path.empty();
+  }
+  if (props.auth_mechanism != OauthMechanism::kExternalUser) return false;
+  if (props.credentials_file_path.empty()) {
+    return props.byoid_creds_src.empty() &&
+           odbc_bigquery_client_interface::IsWorkforcePoolAudience(
+               props.byoid_aud_url);
+  }
+  return IsLoginConfigFile(props.credentials_file_path);
+}
+
+void ApplySignIn(Authentication& auth, OAuthSignInResult const& sign_in) {
+  auth.refresh_token = sign_in.refresh_token;
+  auth.conn_props.refresh_token = sign_in.refresh_token;
+  auth.conn_props.access_token.clear();
+  if (sign_in.refresh_token.empty() && !sign_in.access_token.empty()) {
+    auth.conn_props.access_token = sign_in.access_token;
+    std::int64_t const ttl_secs =
+        sign_in.expires_in > 0 ? sign_in.expires_in : 3600;
+    auth.conn_props.access_token_expiration =
+        std::chrono::system_clock::now() + std::chrono::seconds(ttl_secs);
+  }
+  auth.conn_props.client_id = sign_in.client_id;
+  auth.conn_props.client_secret = sign_in.client_secret;
+  if (!sign_in.universe_domain.empty() &&
+      sign_in.universe_domain !=
+          odbc_bigquery_client_interface::kDefaultUniverseDomain) {
+    auth.conn_props.gcd.enable_gcd = true;
+    auth.conn_props.gcd.universe_domain = sign_in.universe_domain;
+  }
+}
+
+// The token endpoint refused the credentials (HTTP 400/401/403), as opposed to
+// a network or server error, where signing in again would not help.
+bool IsCredentialRejection(StatusRecord const& status) {
+  return status.sql_state == SQLStates::k_28000() ||
+         status.native_error_code == 400 || status.native_error_code == 401 ||
+         status.native_error_code == 403;
+}
+
+// Creates the BigQuery client and checks that it obtains an access token.
+StatusRecord CreateVerifiedClient(ConnProps const& conn_props,
+                                  std::string const& list_projects_parent,
+                                  std::shared_ptr<ODBCBQClient>& client_out) {
+  StatusRecordOr<std::shared_ptr<ODBCBQClient>> response =
+      ODBCBQClient::CreateBQClient(conn_props);
+  if (!response) {
+    LOG(ERROR) << "ConnectionHandle::Connect::CreateBQClient:: "
+               << response.GetStatusRecord().message;
+    return response.GetStatusRecord();
+  }
+  auto client = *response;
+  // Set optional parent value for RM ListProjects if provided.
+  if (!list_projects_parent.empty()) {
+    client->SetListProjectsParent(list_projects_parent);
+  }
+  // Verify the credentials by calling ODBCBQClient::GetOAuth2Token
+  StatusRecordOr<AccessToken> access_token_resp = client->GetOAuth2Token();
+  if (!access_token_resp) {
+    LOG(ERROR) << "ConnectionHandle::Connect::GetOAuth2Token:: "
+               << access_token_resp.GetStatusRecord().message;
+    return access_token_resp.GetStatusRecord();
+  }
+  client_out = std::move(client);
+  return StatusRecord::Ok();
+}
+
+}  // namespace
+
 StatusRecord ConnectionHandle::Connect(Authentication& auth) {
   // For external authentication, make sure either BYOID or JSON file is set.
   auto validation_status = ValidateExternalUser(auth);
@@ -344,75 +434,54 @@ StatusRecord ConnectionHandle::Connect(Authentication& auth) {
                << validation_status.message;
     return validation_status;
   }
-  if (auth.allow_interactive_browser && auth.conn_props.refresh_token.empty() &&
+
+  bool const browser_sign_in =
+      auth.allow_interactive_browser && UsesBrowserSignIn(auth.conn_props);
+  // Cache lookups use the properties as configured: ApplySignIn changes some
+  // of the fields the cache key is made of (client id, universe domain).
+  ConnProps const cache_props = auth.conn_props;
+
+  if (browser_sign_in && auth.conn_props.refresh_token.empty() &&
       auth.conn_props.access_token.empty()) {
-    bool needs_interactive_sign_in =
-        (auth.conn_props.auth_mechanism == OauthMechanism::kUserAccount &&
-         auth.conn_props.credentials_file_path.empty()) ||
-        (auth.conn_props.auth_mechanism == OauthMechanism::kExternalUser &&
-         auth.conn_props.credentials_file_path.empty() &&
-         auth.conn_props.byoid_creds_src.empty() &&
-         odbc_bigquery_client_interface::IsWorkforcePoolAudience(
-             auth.conn_props.byoid_aud_url));
-    if (!needs_interactive_sign_in &&
-        !auth.conn_props.credentials_file_path.empty()) {
-      std::ifstream ifs(auth.conn_props.credentials_file_path);
-      if (ifs) {
-        std::string contents((std::istreambuf_iterator<char>(ifs)),
-                             std::istreambuf_iterator<char>());
-        auto json = nlohmann::json::parse(contents, nullptr, false);
-        if (json.is_object() &&
-            json.value("type", "") ==
-                "external_account_authorized_user_login_config") {
-          needs_interactive_sign_in = true;
-        }
-      }
+    auto sign_in = GetOrRunInteractiveOAuthSignIn(cache_props);
+    if (!sign_in) {
+      return sign_in.GetStatusRecord();
     }
-    if (needs_interactive_sign_in) {
-      auto sign_in = GetOrRunInteractiveOAuthSignIn(auth.conn_props);
-      if (!sign_in) {
-        return sign_in.GetStatusRecord();
-      }
-      auth.refresh_token = sign_in->refresh_token;
-      auth.conn_props.refresh_token = sign_in->refresh_token;
-      if (sign_in->refresh_token.empty() && !sign_in->access_token.empty()) {
-        auth.conn_props.access_token = sign_in->access_token;
-        std::int64_t const ttl_secs =
-            sign_in->expires_in > 0 ? sign_in->expires_in : 3600;
-        auth.conn_props.access_token_expiration =
-            std::chrono::system_clock::now() + std::chrono::seconds(ttl_secs);
-      }
-      auth.conn_props.client_id = sign_in->client_id;
-      auth.conn_props.client_secret = sign_in->client_secret;
-      if (!sign_in->universe_domain.empty() &&
-          sign_in->universe_domain !=
-              odbc_bigquery_client_interface::kDefaultUniverseDomain) {
-        auth.conn_props.gcd.enable_gcd = true;
-        auth.conn_props.gcd.universe_domain = sign_in->universe_domain;
-      }
-    }
-  }
-  StatusRecordOr<std::shared_ptr<ODBCBQClient>> response =
-      ODBCBQClient::CreateBQClient(auth.conn_props);
-  if (!response) {
-    LOG(ERROR) << "ConnectionHandle::Connect::CreateBQClient:: "
-               << response.GetStatusRecord().message;
-    return response.GetStatusRecord();
-  }
-  client_ = *response;
-  // Set optional parent value for RM ListProjects if provided.
-  if (!GetDsn().list_projects_parent.empty()) {
-    client_->SetListProjectsParent(GetDsn().list_projects_parent);
+    ApplySignIn(auth, *sign_in);
   }
 
-  // Verify the credentials by calling ODBCBQClient::GetOAuth2Token
-  StatusRecordOr<AccessToken> access_token_resp = client_->GetOAuth2Token();
-  if (!access_token_resp) {
-    LOG(ERROR) << "ConnectionHandle::Connect::GetOAuth2Token:: "
-               << access_token_resp.GetStatusRecord().message;
-    return access_token_resp.GetStatusRecord();
+  std::string const list_projects_parent = GetDsn().list_projects_parent;
+  std::shared_ptr<ODBCBQClient> client;
+  StatusRecord status =
+      CreateVerifiedClient(auth.conn_props, list_projects_parent, client);
+
+  // The refresh token saved in the DSN or in the sign-in cache has expired
+  // (a Workforce session lasts 1 to 12 hours) or was revoked: use a fresher
+  // cached sign-in if another connection made one, else sign in again.
+  if (!status.ok() && browser_sign_in && IsCredentialRejection(status)) {
+    std::string const failed_refresh = auth.conn_props.refresh_token;
+    std::string const failed_access = auth.conn_props.access_token;
+    LOG(WARNING) << "ConnectionHandle::Connect:: credentials refused, signing "
+                    "in again: "
+                 << status.message;
+    ForgetInteractiveOAuthSignIn(cache_props, failed_refresh, failed_access);
+    auto sign_in = GetOrRunInteractiveOAuthSignIn(cache_props);
+    if (!sign_in) {
+      return sign_in.GetStatusRecord();
+    }
+    if (sign_in->refresh_token == failed_refresh &&
+        sign_in->access_token == failed_access) {
+      return status;  // Nothing new to try.
+    }
+    ApplySignIn(auth, *sign_in);
+    status =
+        CreateVerifiedClient(auth.conn_props, list_projects_parent, client);
+  }
+  if (!status.ok()) {
+    return status;
   }
 
+  client_ = std::move(client);
   auth_ = auth;
   is_connected_ = true;
   return StatusRecord::Ok();
