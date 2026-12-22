@@ -44,10 +44,15 @@ permissions:
 jobs:
   pre-flight:
     # Only runs on `refs/heads/main` (merged, reviewed code) use the
-    # unprotected `internal` environment. Pushes to `ci-gha**` branches and
+    # unprotected `internal` environment; pushes to `ci-gha**` branches and
     # `workflow_dispatch` runs on any other ref use the approval-gated
-    # `external` environment so downstream jobs only receive secrets after
-    # approval.
+    # `external` environment.
+    # Note: Because GitHub Actions evaluates workflow files from the triggering
+    # branch and `BUILD_CACHE_KEY` is currently a repository-level secret, this
+    # gates unmodified runs as defense-in-depth and does not enforce a
+    # standalone security boundary until `BUILD_CACHE_KEY` is moved to
+    # environment-scoped secrets with `environment:` declared on downstream
+    # jobs and `internal` restricted to `refs/heads/main`.
     environment: >-
       ${{
           ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
