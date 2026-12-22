@@ -1761,6 +1761,72 @@ TEST(InteractiveOAuthSignIn,
   EXPECT_EQ(cached_or->access_token, "wif_short_lived_tok");
 }
 
+TEST(InteractiveOAuthSignIn, ForgetDropsOnlyTheRefusedToken) {
+#ifdef _WIN32
+  // Keep the on-disk cache of this test away from the real user profile.
+  auto const saved_local_app_data =
+      ::google::cloud::internal::GetEnv("LOCALAPPDATA");
+  auto const temp_profile =
+      std::filesystem::temp_directory_path() / "bq-odbc-signin-cache-test";
+  SetEnv("LOCALAPPDATA", temp_profile.string().c_str());
+#endif
+  ClearInteractiveOAuthTokenCache();
+
+  ConnProps props{};
+  props.auth_mechanism = OauthMechanism::kExternalUser;
+  props.byoid_aud_url =
+      "//iam.googleapis.com/locations/global/workforcePools/forget-pool/"
+      "providers/forget-prov";
+
+  std::thread client_thread;
+  auto launcher = [&](std::string const& url) -> odbc_internal::StatusRecord {
+    auto q = ParseUrlQueryForTest(url);
+    int port = ExtractPortFromRedirectUri(q["redirect_uri"]);
+    std::string state = q["state"];
+    client_thread = std::thread([port, state]() {
+      SendLoopbackCallbackRequest(port, "/?code=forget_code&state=" + state);
+    });
+    return odbc_internal::StatusRecord::Ok();
+  };
+  auto post_fn = [&](std::string const&,
+                     std::vector<std::pair<std::string, std::string>> const&,
+                     std::vector<std::pair<std::string, std::string>> const&)
+      -> StatusOr<std::string> {
+    return std::string{
+        R"({"access_token":"a_tok","refresh_token":"r_tok","expires_in":3600})"};
+  };
+  auto sign_in = RunInteractiveOAuthSignIn(props, Options{}, launcher, post_fn,
+                                           std::chrono::seconds(5));
+  if (client_thread.joinable()) client_thread.join();
+  ASSERT_STATUS_RECORD_OK(sign_in);
+
+#ifdef _WIN32
+  // Written for the other processes of the user, encrypted.
+  ASSERT_TRUE(std::filesystem::exists(temp_profile / "Google" /
+                                      "BigQueryODBC" / "SignIn"));
+#endif
+
+  // A refused token that is not the cached one (e.g. the DSN refresh token)
+  // leaves the cached sign-in in place.
+  ForgetInteractiveOAuthSignIn(props, "older_refresh_token", "");
+  auto still_cached = GetCachedInteractiveOAuthSignIn(props);
+  ASSERT_TRUE(still_cached.has_value());
+  EXPECT_EQ(still_cached->refresh_token, "r_tok");
+
+  // The cached token itself refused: dropped from memory and from disk.
+  ForgetInteractiveOAuthSignIn(props, "r_tok", "");
+  EXPECT_FALSE(GetCachedInteractiveOAuthSignIn(props).has_value());
+
+  ClearInteractiveOAuthTokenCache();
+#ifdef _WIN32
+  if (saved_local_app_data) {
+    SetEnv("LOCALAPPDATA", saved_local_app_data->c_str());
+  } else {
+    UnsetEnv("LOCALAPPDATA");
+  }
+#endif
+}
+
 TEST(BuildHttpPostFormOptionsTest, PopulatesCaRootsAndProxyFromConnProps) {
   odbc_bigquery_client_interface::ConnProps empty_props{};
   auto empty_opts = BuildHttpPostFormOptions(empty_props);

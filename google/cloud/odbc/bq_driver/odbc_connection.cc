@@ -121,8 +121,22 @@ Authentication CreateAuth(Dsn const& dsn) {
   if (!effective_user_project.empty()) {
     auth.conn_props.quota_project_id = effective_user_project;
   }
-  auth.allow_interactive_browser = true;
+  // A browser opened from a service (data gateway, Report Server) would never
+  // be seen: the connection would hang until the sign-in times out.
+  auth.allow_interactive_browser =
+      odbc_bq_driver_internal::IsInteractiveDesktopSession();
   return auth;
+}
+
+// BrowserSignIn=0 in the DSN or the connection string turns the browser
+// sign-in off: the connection then only uses a refresh token already saved.
+bool BrowserSignInDisabled(Section const& dsn_section) {
+  auto it = dsn_section.find("BROWSERSIGNIN");
+  if (it == dsn_section.end()) return false;
+  std::string value = it->second;
+  odbc_bq_driver_internal::Trim(value);
+  GetUpperStr(value);
+  return value == "0" || value == "FALSE" || value == "NO";
 }
 
 StatusRecord OverrideDsnSectionFromEnv(Section& dsn_section,
@@ -375,7 +389,11 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
   // This wasn't being called before.
   handle_ref->SetUp(dsn_section, dsn_name);
   Authentication auth = CreateAuth(handle_ref->GetDsn());
-  if (driver_completion == SQL_DRIVER_NOPROMPT) {
+  // SQL_DRIVER_NOPROMPT forbids driver dialogs, but Power BI and most BI tools
+  // always connect that way: the browser sign-in is not a driver dialog and
+  // stays allowed, else these tools could never sign in nor renew an expired
+  // session. BrowserSignIn=0 turns it off.
+  if (BrowserSignInDisabled(dsn_section)) {
     auth.allow_interactive_browser = false;
   }
   StatusRecord status = handle_ref->Connect(auth);
@@ -470,6 +488,9 @@ SQLRETURN SQLConnectInternal(SQLHDBC conn_handle, SQLCHAR* server_name,
   handle_ref.SetUp(dsn_section, dsn_name);
 
   Authentication auth = CreateAuth(handle_ref.GetDsn());
+  if (BrowserSignInDisabled(dsn_section)) {
+    auth.allow_interactive_browser = false;
+  }
   StatusRecord status = handle_ref.Connect(auth);
   LOG(INFO) << "SQLConnect:: Driver connected with data source "
             << status.message;

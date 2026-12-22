@@ -610,8 +610,20 @@ odbc_internal::StatusRecordOr<OAuthSignInResult> GetOrRunInteractiveOAuthSignIn(
     odbc_bigquery_client_interface::ConnProps const& conn_props,
     ::google::cloud::Options const& options = ::google::cloud::Options{});
 
-/// Clears cached interactive OAuth refresh tokens (primarily for testing).
+/// Clears cached interactive OAuth refresh tokens, in memory and on disk
+/// (primarily for testing).
 void ClearInteractiveOAuthTokenCache();
+
+/// Drops the cached sign-in of @p conn_props if it holds one of the tokens
+/// that were just refused (expired refresh token, revoked session...).
+void ForgetInteractiveOAuthSignIn(
+    odbc_bigquery_client_interface::ConnProps const& conn_props,
+    std::string const& failed_refresh_token,
+    std::string const& failed_access_token);
+
+/// True when a browser opened by this process would be seen by someone: a
+/// user desktop session, not a service (session 0) or a hidden window station.
+bool IsInteractiveDesktopSession();
 
 /// Signals any in-progress interactive OAuth browser wait to cancel early.
 void CancelInteractiveOAuthSignIn();
