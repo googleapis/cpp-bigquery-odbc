@@ -16,6 +16,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_desc_attr.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_desc_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_internal_commons.h"
+#include "google/cloud/odbc/bq_driver/internal/odbc_sql_bulk_operations.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_execute_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_transactions.h"
@@ -52,6 +53,7 @@ using google::cloud::odbc_bq_driver_internal::IsValidStringLength;
 using google::cloud::odbc_bq_driver_internal::LogAndReturnCode;
 using google::cloud::odbc_bq_driver_internal::PopulateScriptChildJobs;
 using google::cloud::odbc_bq_driver_internal::ResultSet;
+using google::cloud::odbc_bq_driver_internal::SQLAddInternal;
 using google::cloud::odbc_bq_driver_internal::SqlCharToString;
 using google::cloud::odbc_bq_driver_internal::StatementHandle;
 using google::cloud::odbc_bq_driver_internal::StmtStates;
@@ -1613,6 +1615,42 @@ SQLRETURN SQLParamDataInternal(SQLHSTMT statement_handle,
     return LogAndReturnCode(*handle, execute_status);
   }
   return SQL_SUCCESS;
+}
+
+SQLRETURN SQLBulkOperationsInternal(SQLHSTMT statement_handle,
+                                    SQLSMALLINT operation) {
+  LOG(INFO) << "SQLBulkOperationsInternal:: Start, operation=" << operation;
+
+  StatusRecordOr<StatementHandle*> handle_result =
+      ValidateStatementHandle(statement_handle);
+  if (!handle_result) {
+    LOG(ERROR) << "SQLBulkOperationsInternal::ValidateStatementHandle:: "
+               << handle_result.GetStatusRecord().message;
+    return handle_result.GetCalculatedReturnCode();
+  }
+  StatementHandle& stmt_handle = *(*handle_result);
+
+  switch (operation) {
+    case SQL_ADD:
+      return SQLAddInternal(stmt_handle);
+
+    case SQL_UPDATE_BY_BOOKMARK:
+    case SQL_DELETE_BY_BOOKMARK:
+    case SQL_FETCH_BY_BOOKMARK: {
+      StatusRecord sr{SQLStates::k_HYC00(),
+                      "SQLBulkOperations: bookmark-based operations are not "
+                      "supported by this driver"};
+      LOG(ERROR) << "SQLBulkOperationsInternal:: " << sr.message;
+      return LogAndReturnCode(stmt_handle, sr);
+    }
+
+    default: {
+      StatusRecord sr{SQLStates::k_HY092(),
+                      "SQLBulkOperations: invalid Operation value"};
+      LOG(ERROR) << "SQLBulkOperationsInternal:: " << sr.message;
+      return LogAndReturnCode(stmt_handle, sr);
+    }
+  }
 }
 
 }  // namespace google::cloud::odbc_bq_driver

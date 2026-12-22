@@ -83,6 +83,7 @@ TEST(PopulateSupportedODBC3Functions, AllODBC3SupportedFunctions) {
   EXPECT_EQ(SQL_TRUE, SQL_FUNC_EXISTS(odbc3_fns, SQL_API_SQLFOREIGNKEYS));
   EXPECT_EQ(SQL_TRUE, SQL_FUNC_EXISTS(odbc3_fns, SQL_API_SQLTABLEPRIVILEGES));
   EXPECT_EQ(SQL_TRUE, SQL_FUNC_EXISTS(odbc3_fns, SQL_API_SQLMORERESULTS));
+  EXPECT_EQ(SQL_TRUE, SQL_FUNC_EXISTS(odbc3_fns, SQL_API_SQLBULKOPERATIONS));
 }
 
 TEST(PopulateSupportedODBC3Functions, AllUnSupportedODBC3Functions) {
@@ -90,7 +91,6 @@ TEST(PopulateSupportedODBC3Functions, AllUnSupportedODBC3Functions) {
   StatusRecord status_record = PopulateSupportedODBC3Functions(odbc3_fns);
   EXPECT_TRUE(status_record.ok());
 
-  EXPECT_EQ(SQL_FALSE, SQL_FUNC_EXISTS(odbc3_fns, SQL_API_SQLBULKOPERATIONS));
   EXPECT_EQ(SQL_FALSE, SQL_FUNC_EXISTS(odbc3_fns, SQL_API_SQLSETPOS));
 }
 
