@@ -17,6 +17,9 @@ jobs:
       group: cpp-runners
       labels: ${{ endsWith(matrix.msvc, '-2019') && 'windows-2019' || 'windows-2022' }}
     timeout-minutes: 90
+    # Gate release builds behind the protected `release` environment (restricted
+    # to `v*.*.*` tags), which holds RELEASE_GCS_KEY separately from CI secrets.
+    environment: release
     strategy:
       fail-fast: false
       matrix:
@@ -28,6 +31,18 @@ jobs:
       BUILD_SHARD: ${{ matrix.shard }}
       VCPKG_TRIPLET: ${{ matrix.arch }}-windows
     steps:
+    # Fail fast before building or attesting if RELEASE_GCS_KEY is missing from
+    # the protected `release` environment, so staging can never fall back to
+    # BUILD_CACHE_KEY or publish an orphaned provenance attestation.
+    - name: Verify release staging credential is configured
+      shell: pwsh
+      env:
+        HAS_RELEASE_GCS_KEY: ${{ secrets.RELEASE_GCS_KEY != '' }}
+      run: |
+        if ($env:HAS_RELEASE_GCS_KEY -ne 'true') {
+          Write-Error "RELEASE_GCS_KEY is not configured in the protected 'release' GitHub environment."
+          exit 1
+        }
     - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       with:
         ref: ${{ inputs.checkout-ref }}
@@ -306,15 +321,46 @@ jobs:
         ctest --output-on-failure --parallel 16
 
     - name: Attest build provenance
+      id: attest
       uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
       with:
         subject-path: ci/installer/ODBCDriverForBigQuery/bin/Release/en-us/ODBCDriverforBigQuery_windows_${{ matrix.arch }}_${{ steps.version.outputs.version }}.msi
+
+    # Revoke BUILD_CACHE_KEY from gcloud's local config DB (persisted by
+    # setup-gcloud) and remove its credentials file before the second auth call
+    # overwrites GOOGLE_GHA_CREDS_PATH (post-step cleanup only deletes the
+    # latest path). Revoke per account so any GCE-provided metadata account
+    # does not abort revocation of stored service accounts.
+    - name: Clean up build cache credentials
+      shell: pwsh
+      run: |
+        if (Get-Command gcloud -ErrorAction SilentlyContinue) {
+          Remove-Item Env:CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE -ErrorAction SilentlyContinue
+          $accounts = @(gcloud auth list --format='value(account)' 2>$null)
+          foreach ($acct in $accounts) {
+            if ($acct) {
+              gcloud auth revoke $acct --quiet 2>$null
+            }
+          }
+          $global:LASTEXITCODE = 0
+        }
+        if ($env:GOOGLE_GHA_CREDS_PATH -and (Test-Path -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -PathType Leaf)) {
+          Remove-Item -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -Force
+        }
+
+    # Switch from BUILD_CACHE_KEY to the release-only staging credential.
+    - name: Authenticate with release staging credential
+      uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+      with:
+        create_credentials_file: true
+        credentials_json: ${{ secrets.RELEASE_GCS_KEY }}
 
     - name: Upload MSI to GCS
       shell: pwsh
       env:
         GCS_BUCKET: bq-dev-tools-testing-drivers
         DRIVER_VERSION: ${{ steps.version.outputs.version }}
+        ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
       run: |
         # Map x64->64 and x86->32
         $arch = if ($env:DRIVER_ARCH -eq 'x64') { '64' } else { '32' }
@@ -322,7 +368,41 @@ jobs:
         $MSI_DIR = "ci/installer/ODBCDriverForBigQuery/bin/Release/en-us"
         $MSI_FILE = "ODBCDriverforBigQuery_windows_$($env:DRIVER_ARCH)_$($env:DRIVER_VERSION).msi"
 
+        if (-not $env:ATTESTATION_BUNDLE -or -not (Test-Path -LiteralPath $env:ATTESTATION_BUNDLE -PathType Leaf)) {
+          Write-Error "Build provenance attestation bundle not found at '$env:ATTESTATION_BUNDLE'."
+          exit 1
+        }
+
+        # Stage the provenance bundle alongside the MSI so the signing job can
+        # verify the MSI digest, repository, workflow, and tag before signing.
+        Write-Output "Uploading provenance bundle for $MSI_FILE ..."
+        gcloud storage cp `
+          "$env:ATTESTATION_BUNDLE" `
+          "gs://$env:GCS_BUCKET/odbc-windows/$arch/$MSI_FILE.attestation.jsonl"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
         Write-Output "Uploading $MSI_FILE to gs://$env:GCS_BUCKET/odbc-windows/$arch/ ..."
         gcloud storage cp `
           "$MSI_DIR/$MSI_FILE" `
           "gs://$env:GCS_BUCKET/odbc-windows/$arch/$MSI_FILE"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    # Ensure no gcloud credentials linger in local config DB on job exit
+    # (including early failure or non-ephemeral runners).
+    - name: Revoke gcloud credentials
+      if: always()
+      shell: pwsh
+      run: |
+        if (Get-Command gcloud -ErrorAction SilentlyContinue) {
+          Remove-Item Env:CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE -ErrorAction SilentlyContinue
+          $accounts = @(gcloud auth list --format='value(account)' 2>$null)
+          foreach ($acct in $accounts) {
+            if ($acct) {
+              gcloud auth revoke $acct --quiet 2>$null
+            }
+          }
+          $global:LASTEXITCODE = 0
+        }
+        if ($env:GOOGLE_GHA_CREDS_PATH -and (Test-Path -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -PathType Leaf)) {
+          Remove-Item -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -Force
+        }
