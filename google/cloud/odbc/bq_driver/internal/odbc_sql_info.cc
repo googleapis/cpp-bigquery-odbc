@@ -493,7 +493,6 @@ StatusRecordOr<SQLGetInfoBitmask> SQLGetInfoBitmask::GetUnSupportedInfoType(
     case SQL_DROP_VIEW:
     case SQL_DYNAMIC_CURSOR_ATTRIBUTES1:
     case SQL_DYNAMIC_CURSOR_ATTRIBUTES2:
-    case SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1:
     case SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2:
     case SQL_INDEX_KEYWORDS:
     case SQL_INFO_SCHEMA_VIEWS:
@@ -510,6 +509,10 @@ StatusRecordOr<SQLGetInfoBitmask> SQLGetInfoBitmask::GetUnSupportedInfoType(
     case SQL_STATIC_CURSOR_ATTRIBUTES2:
     case SQL_UNION: {
       result.info_val = static_cast<SQLUINTEGER>(0L);
+      break;
+    }
+    case SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1: {
+      result.info_val = static_cast<SQLUINTEGER>(SQL_CA1_BULK_ADD);
       break;
     }
     default: {
