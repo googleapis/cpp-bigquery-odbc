@@ -148,6 +148,12 @@ time {
       --exclude=SC2181
 }
 
+# Run hermetic CI shell unit tests.
+printf "%-50s" "Running CI shell tests:" >&2
+time {
+  bash ci/cloudbuild/builds/lib/cache_test.sh
+}
+
 # The version of clang-format is important, different versions have slightly
 # different formatting output (sigh).
 printf "%-50s" "Running clang-format:" >&2

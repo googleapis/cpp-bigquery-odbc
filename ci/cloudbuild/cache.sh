@@ -71,17 +71,35 @@ fi
 # Remove trailing slashes from bucket URL
 BUCKET_URL="${BUCKET_URL%/}"
 
+# Defense-in-depth: never allow PR builds to write to main caches or save
+# without a PR_NUMBER, and never treat a main key as a PR's primary key.
+if [[ "${TRIGGER_TYPE:-}" == "pr" || -n "${PR_NUMBER:-}" ]]; then
+  if [[ -z "${PR_NUMBER:-}" || "${KEY}" == "main" || "${KEY}" == main/* ]]; then
+    if [[ "${ACTION}" == "save" ]]; then
+      echo "Skipping cache save: PR build (PR_NUMBER='${PR_NUMBER:-}') cannot write to key '${KEY}'."
+      exit 0
+    fi
+    echo "Skipping primary cache key '${KEY}' for PR build (PR_NUMBER='${PR_NUMBER:-}'); will use fallback if configured."
+    KEY=""
+  fi
+fi
+
 case "${ACTION}" in
   restore)
     # Try to restore from primary key, then fallback key
-    TARGET_URL="${BUCKET_URL}/${KEY}.tar.gz"
-    echo "Attempting to restore cache from ${TARGET_URL}..."
+    if [[ -n "${KEY}" ]]; then
+      TARGET_URL="${BUCKET_URL}/${KEY}.tar.gz"
+      echo "Attempting to restore cache from ${TARGET_URL}..."
 
-    if gcloud storage objects list --stat --fetch-encrypted-object-hashes "${TARGET_URL}"; then
-      echo "Found cache at primary key. Downloading and extracting..."
-      gcloud storage cp "${TARGET_URL}" - | tar -xzf -
-      echo "Cache restored successfully."
-    elif [[ -n "${FALLBACK_KEY}" ]]; then
+      if gcloud storage objects list --stat --fetch-encrypted-object-hashes "${TARGET_URL}"; then
+        echo "Found cache at primary key. Downloading and extracting..."
+        gcloud storage cp "${TARGET_URL}" - | tar -xzf -
+        echo "Cache restored successfully."
+        exit 0
+      fi
+    fi
+
+    if [[ -n "${FALLBACK_KEY}" ]]; then
       FALLBACK_URL="${BUCKET_URL}/${FALLBACK_KEY}.tar.gz"
       echo "Primary cache not found. Attempting fallback: ${FALLBACK_URL}..."
       if gcloud storage objects list --stat --fetch-encrypted-object-hashes "${FALLBACK_URL}"; then

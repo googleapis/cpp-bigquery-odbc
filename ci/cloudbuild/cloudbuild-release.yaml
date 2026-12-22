@@ -72,6 +72,9 @@ steps:
   entrypoint: '/bin/true'
 
 # Runs the release build without CACHE_BUCKET so no shared GCS remote caches are mounted.
+# Note: `availableSecrets` is omitted (CODECOV_TOKEN removed), but `bq-driver-release.sh`
+# still fetches integration-test secrets from Secret Manager via `lib/secrets.sh`.
+# Keep those secrets scoped to the release SA until integration tests are split out.
 - name: 'gcr.io/${PROJECT_ID}/${_IMAGE}:${BUILD_ID}'
   entrypoint: 'ci/cloudbuild/build.sh'
   args: [ '--local', '--build', '${_BUILD_NAME}' ]
@@ -104,7 +107,7 @@ steps:
       set +e
       gcloud container images list-tags "$1" \
         --format='get(digest)' --filter='timestamp.datetime < -P4W' | \
-        xargs -r printf "$1@%s\n" | \
+        xargs -r -n 1 printf '%s@%s\n' "$1" | \
         xargs -r -P 4 -L 32 gcloud container images delete -q --force-delete-tags
       exit 0
     - '_'
