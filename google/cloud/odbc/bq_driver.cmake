@@ -228,14 +228,6 @@ target_link_libraries(
             absl::base)
 
 target_compile_features(google_cloud_odbc_bq_driver PUBLIC cxx_std_17)
-if (UNIX AND TARGET OpenSSL::Crypto)
-    # Initialize OpenSSL with OPENSSL_INIT_NO_ATEXIT on Unix so atexit() does
-    # not tear down global OpenSSL locks while gRPC's WorkStealingThreadPool is
-    # still destroying SSL_CTX objects during process exit.
-    target_link_libraries(google_cloud_odbc_bq_driver PRIVATE OpenSSL::Crypto)
-    target_compile_definitions(google_cloud_odbc_bq_driver
-                               PRIVATE ODBC_HAS_OPENSSL)
-endif ()
 if (UNIX AND NOT APPLE)
     if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_link_options(google_cloud_odbc_bq_driver PRIVATE

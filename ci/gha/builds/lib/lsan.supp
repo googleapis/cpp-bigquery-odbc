@@ -1,9 +1,19 @@
+# iODBC Driver Manager leaks on dlopen/dlclose, error records, charset conversion,
+# and explicit DESC_t wrappers (iODBC never frees DESC_t wrappers on SQLDisconnect).
 leak:conv_text_m2d
 leak:_iodbcdm_driverload
 leak:_iodbcdm_driverunload
 leak:_iodbcdm_pushsqlerr
+leak:SQLAllocDesc_Internal
+
+# libstdc++ string allocations retained across iODBC/static-init boundaries.
 leak:std::__cxx11::basic_string
+
+# One-time global initialization in OpenSSL and libcurl.
 leak:OPENSSL_init_crypto
 leak:OPENSSL_init_ssl
 leak:curl_global_init
-leak:SQLAllocDesc_Internal
+
+# OpenSSL per-thread DRBG state allocated on gRPC background threads that exit
+# without calling OPENSSL_thread_stop().
+leak:rand_new_drbg
