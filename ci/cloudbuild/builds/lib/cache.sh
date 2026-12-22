@@ -39,23 +39,24 @@ function cache::configure() {
   local distro="${1:-${DISTRO:-}}"
   local build_name="${2:-}"
   local bucket="${CACHE_BUCKET:-}"
-  local cache_scope=""
-  if [[ -n "${PR_NUMBER:-}" ]]; then
-    cache_scope="pr-${PR_NUMBER}"
-  elif [[ "${TRIGGER_TYPE:-}" == "pr" ]]; then
-    cache_scope="pr-unknown"
-  elif [[ -n "${TRIGGER_SOURCE:-}" ]]; then
-    cache_scope="${TRIGGER_SOURCE}"
-  else
-    cache_scope="${BRANCH_NAME:-main}"
-  fi
-  local sanitized_scope
-  sanitized_scope="$(printf '%s' "${cache_scope}" | sed -E 's/[^a-zA-Z0-9._-]+/-/g; s/\.\.+/-/g; s/^-+//; s/-+$//')"
-  if [[ -z "${sanitized_scope}" ]]; then
-    sanitized_scope="unknown"
-  fi
 
   if [[ -n "${bucket}" && -n "${distro}" && -n "${build_name}" ]]; then
+    local cache_scope=""
+    if [[ -n "${PR_NUMBER:-}" ]]; then
+      cache_scope="pr-${PR_NUMBER}"
+    elif [[ "${TRIGGER_TYPE:-}" == "pr" ]]; then
+      cache_scope="pr-unknown"
+    elif [[ -n "${TRIGGER_SOURCE:-}" ]]; then
+      cache_scope="${TRIGGER_SOURCE}"
+    else
+      cache_scope="${BRANCH_NAME:-main}"
+    fi
+    local sanitized_scope
+    sanitized_scope="$(printf '%s' "${cache_scope}" | sed -E 's/[^a-zA-Z0-9._-]+/-/g; s/\.\.+/-/g; s/^-+//; s/-+$//')"
+    if [[ -z "${sanitized_scope}" ]]; then
+      sanitized_scope="unknown"
+    fi
+
     local main_cache_id="main-${distro}-${build_name}"
     local scoped_cache_id="${sanitized_scope}-${distro}-${build_name}"
     io::log "Configuring GCS build caches in gs://${bucket} (${scoped_cache_id})"
