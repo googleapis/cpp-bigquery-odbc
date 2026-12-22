@@ -134,6 +134,9 @@ odbc_internal::StatusRecord ConvertFromNumericDSValue(DSValue const& src_dsval,
       if (numeric_no == 0 || numeric_no == 1) {
         *reinterpret_cast<SQLCHAR*>(dest_data.buf) =
             static_cast<SQLCHAR>(numeric_no);
+        if (dest_data.result_len) {
+          *dest_data.result_len = sizeof(SQLCHAR);
+        }
         return StatusRecord::Ok();
       }
       LOG(ERROR) << "ConvertFromNumericDSValue::Numeric value out of range for "
@@ -785,6 +788,9 @@ odbc_internal::StatusRecord ConvertFromStringDSValue(DSValue const& src_dsval,
       auto* dest_val = reinterpret_cast<SQLCHAR*>(dest_buf);
       if (src_val == 0 || src_val == 1) {
         *dest_val = static_cast<SQLCHAR>(src_val);
+        if (res_len) {
+          *res_len = sizeof(SQLCHAR);
+        }
         return StatusRecord::Ok();
       }
       return StatusRecord{SQLStates::k_22003(), "Numeric value out of range"};

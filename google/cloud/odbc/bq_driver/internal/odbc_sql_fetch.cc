@@ -48,19 +48,19 @@ StatusRecord WriteToApplicationBuffer(DSValue const& ds_val,
   }
 
   if (IsDSValueNull(ds_val)) {
-    LOG(ERROR) << "WriteToApplicationBuffer:: Indicator variable required but "
-                  "not supplied for NULL data.";
     if (indicator_ptr == nullptr) {
+      LOG(ERROR) << "WriteToApplicationBuffer:: Indicator variable required "
+                    "but not supplied for NULL data.";
       return {SQLStates::k_22002(),
               "Indicator variable required but not supplied"};
     }
     *indicator_ptr = SQL_NULL_DATA;
     return StatusRecord::Ok();
   }
-  // We need to reset the indicator_ptr once it has been set to SQL_NULL_DATA
-  // for DSNullValues.
+  // Reset indicator_ptr to 0 for non-NULL values (ODBC spec). The converted
+  // byte length is written to octet_length_ptr by the type converter below.
   if (indicator_ptr) {
-    *indicator_ptr = ds_val.size();
+    *indicator_ptr = 0;
   }
 
   DataBuffer data = {target_c_type, app_buffer, app_buffer_len,
