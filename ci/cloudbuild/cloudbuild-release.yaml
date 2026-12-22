@@ -1,0 +1,114 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Isolated Cloud Build configuration for Linux release builds.
+# Intentionally disables shared GCS caches (homedir, Bazel, sccache, vcpkg)
+# and Kaniko layer caching so PR/CI builds cannot poison release artifacts.
+
+options:
+  workerPool: 'projects/bigquery-devtools-drivers/locations/us-east1/workerPools/cpp-bigquery-odbc-pool'
+  dynamic_substitutions: true
+  env: [
+    'HOME=/h',
+    'TZ=UTC0',
+    'GOOGLE_CLOUD_BUILD=yes',
+    'PROJECT_ID=${PROJECT_ID}',
+    'BUILD_ID=${BUILD_ID}',
+    'COMMIT_SHA=${COMMIT_SHA}',
+    'TAG_NAME=${TAG_NAME}',
+    'TRIGGER_TYPE=${_TRIGGER_TYPE}',
+    'CONSOLE_LOG_URL=https://console.cloud.google.com/cloud-build/builds;region=us-east1/${BUILD_ID};tab=detail?project=${PROJECT_ID}',
+    'RAW_LOG_URL=https://storage.googleapis.com/${_LOGS_BUCKET}/logs/cpp-bigquery-odbc/release/${COMMIT_SHA}/${_DISTRO}-${_DEPENDENCIES}-${_BUILD_NAME}/log-${BUILD_ID}.txt'
+  ]
+  volumes:
+    - name: 'home'
+      path: '/h'
+
+substitutions:
+  _DISTRO: 'ubuntu-20.04-release'
+  _BUILD_NAME: 'bq-driver-release'
+  _DEPENDENCIES: ''
+  _IMAGE: 'cloudbuild-release/${_DISTRO}'
+  _TRIGGER_TYPE: 'ci'
+  _LOGS_BUCKET: 'odbc-cpp-community-publiclogs'
+  _TAG1: 'team-only'
+
+timeout: 21600s
+tags: [
+  '${_TRIGGER_TYPE}',
+  '${_BUILD_NAME}',
+  '${_DISTRO}',
+  '${_TAG1}'
+]
+
+logsBucket: 'gs://${_LOGS_BUCKET}/logs/cpp-bigquery-odbc/release/${COMMIT_SHA}/${_DISTRO}-${_DEPENDENCIES}-${_BUILD_NAME}'
+
+steps:
+# Builds the docker image without layer caching so PR/CI cache entries are never reused.
+- name: 'gcr.io/kaniko-project/executor:v1.11.0'
+  args: [
+    '--log-format=text',
+    '--context=dir:///workspace/ci',
+    '--dockerfile=ci/cloudbuild/dockerfiles/${_DISTRO}.Dockerfile',
+    '--cache=false',
+    '--destination=gcr.io/${PROJECT_ID}/${_IMAGE}:${BUILD_ID}',
+    '--push-retry=3',
+    '--image-fs-extract-retry=3',
+  ]
+
+# Pull the docker image before running the release build step.
+- name: 'gcr.io/${PROJECT_ID}/${_IMAGE}:${BUILD_ID}'
+  entrypoint: '/bin/true'
+
+# Runs the release build without CACHE_BUCKET so no shared GCS remote caches are mounted.
+# Note: `availableSecrets` is omitted (CODECOV_TOKEN removed), but `bq-driver-release.sh`
+# still fetches integration-test secrets from Secret Manager via `lib/secrets.sh`.
+# Keep those secrets scoped to the release SA until integration tests are split out.
+- name: 'gcr.io/${PROJECT_ID}/${_IMAGE}:${BUILD_ID}'
+  entrypoint: 'ci/cloudbuild/build.sh'
+  args: [ '--local', '--build', '${_BUILD_NAME}' ]
+  env: [
+    'DEPENDENCIES=${_DEPENDENCIES}',
+    'DISTRO=${_DISTRO}',
+    'TRIGGER_NAME=${TRIGGER_NAME}'
+  ]
+
+# Remove the ephemeral image created by this release build.
+- name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+  allowFailure: true
+  entrypoint: 'gcloud'
+  args: [
+    'container',
+    'images',
+    'delete',
+    '-q',
+    'gcr.io/${PROJECT_ID}/${_IMAGE}:${BUILD_ID}'
+  ]
+
+# Garbage collect release build images older than 4 weeks.
+- name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+  allowFailure: true
+  waitFor: [ '-' ]
+  entrypoint: 'bash'
+  args:
+    - '-c'
+    - |
+      set +e
+      gcloud container images list-tags "$1" \
+        --format='get(digest)' --filter='timestamp.datetime < -P4W' | \
+        xargs -r -n 1 printf '%s@%s\n' "$1" | \
+        xargs -r -P 4 -L 32 gcloud container images delete -q --force-delete-tags
+      exit 0
+    - '_'
+    - 'gcr.io/${PROJECT_ID}/${_IMAGE}'

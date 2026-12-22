@@ -2,11 +2,13 @@
 
 This directory contains the files needed for our GCB presubmit ("PR builds") and
 postsubmit ("CI builds") builds. The `cloudbuild.yaml` file is the main config
-file for Google Cloud Build (GCB). Cloud builds may be managed from the command
-line with the `gcloud builds` command. To make this process easier, the
-`build.sh` script can be used to submit builds to GCB, run builds locally in a
-docker container, or even run builds directly in your local environment. See
-`build.sh --help` for more details.
+file for Google Cloud Build (GCB), while `cloudbuild-release.yaml` is the
+isolated config used by the tag-triggered `bq-driver-release` build (without
+shared caches). Cloud builds may be managed from the command line with the
+`gcloud builds` command. To make this process easier, the `build.sh` script can
+be used to submit builds to GCB, run builds locally in a docker container, or
+even run builds directly in your local environment. See `build.sh --help` for
+more details.
 
 A **build** is defined by the linux distribution it will run on, and the steps
 performed after the dependencies are installed by the corresponding
