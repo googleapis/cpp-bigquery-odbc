@@ -43,6 +43,11 @@ target_link_libraries(
     google-cloud-cpp::oauth2
     odbc_internal)
 
+find_package(OpenSSL QUIET)
+if (TARGET OpenSSL::Crypto)
+    target_link_libraries(odbc_bq_client_interface OpenSSL::Crypto)
+endif ()
+
 target_include_directories(odbc_bq_client_interface
                            PRIVATE $ENV{ODBC_INCLUDE_PATH})
 target_include_directories(odbc_bq_client_interface PUBLIC ${CMAKE_SOURCE_DIR})

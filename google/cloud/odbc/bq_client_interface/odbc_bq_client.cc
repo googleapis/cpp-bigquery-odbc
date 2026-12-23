@@ -42,8 +42,14 @@
 #include <chrono>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#if defined(__has_include)
+#if __has_include(<openssl/crypto.h>)
+#include <openssl/crypto.h>
+#endif
+#endif
 
 namespace google::cloud::odbc_bigquery_client_interface {
 
@@ -155,6 +161,21 @@ odbc_internal::StatusRecordOr<std::string> ExportWindowsSystemCertsToPem() {
 #endif
 
 namespace {
+
+void EnsureOpenSslNoAtExit() {
+#ifdef OPENSSL_INIT_NO_ATEXIT
+  static std::once_flag init_flag;
+  std::call_once(init_flag, [] {
+    // Suppress OpenSSL's default atexit(OPENSSL_cleanup) registration.
+    // gRPC's WorkStealingThreadPool tears down grpc_ssl_credentials
+    // (X509_STORE_free / SSL_CTX_free) asynchronously after SQLDisconnect/
+    // SQLFreeHandle returns; running OPENSSL_cleanup() concurrently during
+    // process exit corrupts the heap in ossl_lib_ctx_default_deinit().
+    OPENSSL_init_crypto(OPENSSL_INIT_NO_ATEXIT, nullptr);
+  });
+#endif
+}
+
 google::cloud::ProxyConfig CreateProxyConfig(std::string hostname,
                                              std::string port,
                                              std::string username,
@@ -365,6 +386,8 @@ std::optional<std::string> NormalizeOAuth2Endpoint(absl::string_view uri) {
 
 StatusRecordOr<ODBCBQClient::ClientConnections>
 ODBCBQClient::CreateClientConnections(ConnProps const& conn_props) {
+  EnsureOpenSslNoAtExit();
+
   // 1. Initialize Options and set Proxy/SSL settings FIRST
   google::cloud::Options options;
 
