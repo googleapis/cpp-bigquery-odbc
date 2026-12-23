@@ -47,68 +47,109 @@ static std::vector<std::string> const kColumnMetaDataSchema = {
     {"COLUMN_DEF"},        {"SQL_DATA_TYPE"},    {"SQL_DATETIME_SUB"},
     {"CHAR_OCTET_LENGTH"}, {"ORDINAL_POSITION"}, {"IS_NULLABLE"}};
 
-RowWiseResults const kCatalogPrimaryKeysExpected{
-    {{1, "bigquery-devtools-drivers"},
-     {2, "ODBC_TEST_DATASET"},
-     {3, kCatalogDatasetTableWithPK},
-     {4, "StringField"},
-     {5, "1"},
-     {6, kCatalogDatasetTableWithPK + ".pk$"}},
-    {{1, "bigquery-devtools-drivers"},
-     {2, "ODBC_TEST_DATASET"},
-     {3, kCatalogDatasetTableWithPK},
-     {4, "IntField"},
-     {5, "2"},
-     {6, kCatalogDatasetTableWithPK + ".pk$"}},
-};
+RowWiseResults MakePrimaryKeysExpected(std::string const& table_name) {
+  return {
+      {{1, "bigquery-devtools-drivers"},
+       {2, "ODBC_TEST_DATASET"},
+       {3, table_name},
+       {4, "StringField"},
+       {5, "1"},
+       {6, table_name + ".pk$"}},
+      {{1, "bigquery-devtools-drivers"},
+       {2, "ODBC_TEST_DATASET"},
+       {3, table_name},
+       {4, "IntField"},
+       {5, "2"},
+       {6, table_name + ".pk$"}},
+  };
+}
 
-RowWiseResults const kCatalogForeignKeysExpected{
-    {
-        {1, "bigquery-devtools-drivers"},
-        {2, "ODBC_TEST_DATASET"},
-        {3, kTableCustomer},
-        {4, "CustId"},
-        {5, "bigquery-devtools-drivers"},
-        {6, "ODBC_TEST_DATASET"},
-        {7, kTableOrders},
-        {8, "CustId"},
-        {9, "1"},
-        {10, "NULL"},
-        {11, "NULL"},
-        {12, kTableOrders + ".fk$1"},
-        {13, kTableCustomer + ".pk$"},
-        {14, "7"},
-    },
-};
+RowWiseResults MakeForeignKeysExpected(std::string const& customer_table,
+                                       std::string const& orders_table) {
+  return {
+      {
+          {1, "bigquery-devtools-drivers"},
+          {2, "ODBC_TEST_DATASET"},
+          {3, customer_table},
+          {4, "CustId"},
+          {5, "bigquery-devtools-drivers"},
+          {6, "ODBC_TEST_DATASET"},
+          {7, orders_table},
+          {8, "CustId"},
+          {9, "1"},
+          {10, "NULL"},
+          {11, "NULL"},
+          {12, orders_table + ".fk$1"},
+          {13, customer_table + ".pk$"},
+          {14, "7"},
+      },
+  };
+}
 
-// Table and Schema used to test SQLColumns API
-std::string const kSqlColumnsTable = "ODBC_SQLColumns_TABLE_LATEST_2";
-std::string const kSqlColumnsTableFull = kDatasetName + "." + kSqlColumnsTable;
-std::string const kSQLColumnsTableSchema =
-    "CREATE OR REPLACE TABLE " + kSqlColumnsTableFull +
-    " (StringField STRING(5000) DEFAULT 'TEST' NOT NULL,"
-    " IntField INT64,"
-    " BoolField BOOL,"
-    " BytesField BYTES(5000),"
-    " DateField DATE,"
-    " DateTimeField DATETIME,"
-    " IntervalField INTERVAL,"
-    " TimeField TIME,"
-    " TimestampField TIMESTAMP,"
-    " DecimalField DECIMAL(10,2),"
-    " BigDecimalField BIGDECIMAL(10,5),"
-    " ArrayIntField ARRAY<INT64>"
-    ")";
+std::string BuildPrimaryKeyTableSchema(std::string const& table_name) {
+  return "CREATE TABLE IF NOT EXISTS " + kDatasetName + "." + table_name +
+         " (StringField STRING, IntField INT64, FloatField FLOAT64, "
+         "PRIMARY KEY (StringField, IntField) NOT ENFORCED)";
+}
 
-std::string const kSqlColumnsEmptyDefaultTable =
-    "ODBC_SQLColumns_TABLE_EMPTY_DEFAULT";
-std::string const kSqlColumnsEmptyDefaultTableFull =
-    kDatasetName + "." + kSqlColumnsEmptyDefaultTable;
-std::string const kSqlColumnsEmptyDefaultTableSchema =
-    "CREATE TABLE IF NOT EXISTS " + kSqlColumnsEmptyDefaultTableFull +
-    " (StringField STRING(5000) DEFAULT '' NOT NULL,"
-    " IntField INT64"
-    ")";
+std::string BuildWithoutPrimaryKeyTableSchema(std::string const& table_name) {
+  return "CREATE TABLE IF NOT EXISTS " + kDatasetName + "." + table_name +
+         " (StringField STRING, IntField INT64, FloatField FLOAT64)";
+}
+
+void CreateForeignKeysTablesForTest(std::shared_ptr<ODBCHandles> const& conn,
+                                    std::string const& customer_table,
+                                    std::string const& orders_table,
+                                    std::string const& lines_table) {
+  std::string const customer_full = kDatasetName + "." + customer_table;
+  std::string const orders_full = kDatasetName + "." + orders_table;
+  std::string const lines_full = kDatasetName + "." + lines_table;
+  CreateTableDirect(conn,
+                    "CREATE TABLE IF NOT EXISTS " + customer_full +
+                        " (CustId STRING, CustName STRING, CustAddress STRING, "
+                        "PRIMARY KEY (CustId) NOT ENFORCED)");
+  CreateTableDirect(
+      conn, "CREATE TABLE IF NOT EXISTS " + orders_full +
+                " (OrderId STRING, CustId STRING, OrderName STRING, "
+                "OrderStatus STRING, PRIMARY KEY (OrderId) NOT ENFORCED, "
+                "FOREIGN KEY (CustId) REFERENCES " +
+                customer_full + " (CustId) NOT ENFORCED)");
+  CreateTableDirect(conn,
+                    "CREATE TABLE IF NOT EXISTS " + lines_full +
+                        " (LineItemId STRING, OrderId STRING, Quantity INT64, "
+                        "PRIMARY KEY (LineItemId) NOT ENFORCED, "
+                        "FOREIGN KEY (OrderId) REFERENCES " +
+                        orders_full + " (OrderId) NOT ENFORCED)");
+}
+
+// Table and Schema builders used to test SQLColumns API.
+// Each test uses its own prefixed table name with CREATE TABLE IF NOT EXISTS
+// so parallel CTest workers and concurrent CI builds do not hit BigQuery's
+// per-table metadata update rate limit.
+std::string BuildSqlColumnsTableSchema(std::string const& table_name) {
+  return "CREATE TABLE IF NOT EXISTS " + kDatasetName + "." + table_name +
+         " (StringField STRING(5000) DEFAULT 'TEST' NOT NULL,"
+         " IntField INT64,"
+         " BoolField BOOL,"
+         " BytesField BYTES(5000),"
+         " DateField DATE,"
+         " DateTimeField DATETIME,"
+         " IntervalField INTERVAL,"
+         " TimeField TIME,"
+         " TimestampField TIMESTAMP,"
+         " DecimalField DECIMAL(10,2),"
+         " BigDecimalField BIGDECIMAL(10,5),"
+         " ArrayIntField ARRAY<INT64>"
+         ")";
+}
+
+std::string BuildSqlColumnsEmptyDefaultTableSchema(
+    std::string const& table_name) {
+  return "CREATE TABLE IF NOT EXISTS " + kDatasetName + "." + table_name +
+         " (StringField STRING(5000) DEFAULT '' NOT NULL,"
+         " IntField INT64"
+         ")";
+}
 
 /// Test Helper functions for SQLColumns API
 
@@ -222,16 +263,18 @@ void VerifyColumnsResults(std::vector<SQLColumnsResult>& actual_results,
 
 void TestSQLColumns(std::string const column,
                     std::vector<SQLColumnsResult>& expected_results,
-                    bool use_identifier = false,
-                    std::string const& schema = kSQLColumnsTableSchema,
-                    std::string const& columns_table = kSqlColumnsTable,
-                    bool check_max_rows = false) {
+                    std::string const& columns_table,
+                    bool use_identifier = false, bool check_max_rows = false,
+                    bool create_table = true) {
   auto conn = std::make_shared<ODBCHandles>();
-  std::cout << "Creating table with schema : " << schema << std::endl;
-  // Create table for SQLColumns.
-  EXPECT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
-  CreateTableDirect(conn, schema);
-  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+  if (create_table) {
+    std::string const schema = BuildSqlColumnsTableSchema(columns_table);
+    std::cout << "Creating table with schema : " << schema << std::endl;
+    // Create table for SQLColumns.
+    EXPECT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
+    CreateTableDirect(conn, schema);
+    EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+  }
 
   // Set statement attribute so the parameters are passed as literal values.
   EXPECT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
@@ -276,10 +319,11 @@ TEST(SQLColumns, Check_DefaultStringColumnSize) {
   std::string connection_string =
       kDefaultConnectionString + "; DefaultStringColumnLength=4;";
   EXPECT_EQ(Connect(connection_string, conn), SQL_SUCCESS);
+  std::string const table_name = kTableNamePrefix + "AllDataTypes";
   // Create SQLColumns Table with default value for StringField.
   std::string create_table_str =
-      "CREATE OR REPLACE TABLE " + kDatasetName +
-      ".AllDataTypes (int_col INT64, float_col FLOAT64, string_col STRING, "
+      "CREATE TABLE IF NOT EXISTS " + kDatasetName + "." + table_name +
+      " (int_col INT64, float_col FLOAT64, string_col STRING, "
       "bool_col BOOL, bytes_col BYTES, date_col DATE, datetime_col DATETIME, "
       "time_col TIME, timestamp_col TIMESTAMP, numeric_col NUMERIC, bignum_col "
       "BIGNUMERIC, interval_col INTERVAL, geography_col GEOGRAPHY,json_col "
@@ -288,7 +332,7 @@ TEST(SQLColumns, Check_DefaultStringColumnSize) {
 
   auto status = SQLColumns(conn->hstmt, (SQLCHAR*)kCatalog.c_str(), SQL_NTS,
                            (SQLCHAR*)kDatasetName.c_str(), SQL_NTS,
-                           (SQLCHAR*)"AllDataTypes", SQL_NTS,
+                           (SQLCHAR*)table_name.c_str(), SQL_NTS,
                            (SQLCHAR*)"string_col", SQL_NTS);
   EXPECT_EQ(status, SQL_SUCCESS);
 
@@ -796,20 +840,26 @@ TEST(CatalogTest, CreateSQLColumnsTables) {
   // for BQ Drivers.
   EXPECT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
 
+  std::string const sql_columns_table =
+      kTableNamePrefix + "ODBC_SQLColumns_Create";
+  std::string const empty_default_table =
+      kTableNamePrefix + "ODBC_SQLColumns_Create_EmptyDefault";
   // Create SQLColumns Table with default value for StringField.
-  CreateTableDirect(conn, kSQLColumnsTableSchema);
+  CreateTableDirect(conn, BuildSqlColumnsTableSchema(sql_columns_table));
   // Create SQLColumns Table with empty default value for StringField.
-  CreateTableDirect(conn, kSqlColumnsEmptyDefaultTableSchema);
+  CreateTableDirect(
+      conn, BuildSqlColumnsEmptyDefaultTableSchema(empty_default_table));
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
 TEST(CatalogTest, SQLColumns_AllColumns_MetadataID_False) {
+  std::string const table_name = kTableNamePrefix + "ODBC_SQLColumns_AllCols";
   std::vector<SQLColumnsResult> expected_results;
   // StringField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "StringField", "STRING",
-                              "STRING", "'TEST'", "NO", SQL_VARCHAR,
-                              SQL_VARCHAR, SQL_NULL_DATA, SQL_NULL_DATA,
+                              table_name, "StringField", "STRING", "STRING",
+                              "'TEST'", "NO", SQL_VARCHAR, SQL_VARCHAR,
+                              SQL_NULL_DATA, SQL_NULL_DATA,
 // Our driver is consistent with the column metadata returned by SQLColumns and
 // SQLProcedureColumns. The existing driver isn't.
 #ifdef BQ_DRIVER_INTEGRATION_TESTS
@@ -821,20 +871,20 @@ TEST(CatalogTest, SQLColumns_AllColumns_MetadataID_False) {
                               0, 5000, 5000, 5000, 1});
   // IntField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "IntField", "INTEGER", "INT64",
-                              "", "YES", SQL_BIGINT, SQL_BIGINT, SQL_NULL_DATA,
-                              0, 10, 1, 19, 20, SQL_NULL_DATA, 2});
+                              table_name, "IntField", "INTEGER", "INT64", "",
+                              "YES", SQL_BIGINT, SQL_BIGINT, SQL_NULL_DATA, 0,
+                              10, 1, 19, 20, SQL_NULL_DATA, 2});
   // BoolField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "BoolField", "BOOLEAN", "BOOL",
-                              "", "YES", SQL_BIT, SQL_BIT, SQL_NULL_DATA,
+                              table_name, "BoolField", "BOOLEAN", "BOOL", "",
+                              "YES", SQL_BIT, SQL_BIT, SQL_NULL_DATA,
                               SQL_NULL_DATA, SQL_NULL_DATA, 1, 1, 1,
 
                               SQL_NULL_DATA, 3});
   // BytesField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "BytesField", "BYTES", "BYTES",
-                              "", "YES", SQL_VARBINARY, SQL_VARBINARY,
+                              table_name, "BytesField", "BYTES", "BYTES", "",
+                              "YES", SQL_VARBINARY, SQL_VARBINARY,
                               SQL_NULL_DATA, SQL_NULL_DATA,
 // Our driver is consistent with the column metadata returned by SQLColumns and
 // SQLProcedureColumns. The existing driver isn't.
@@ -847,13 +897,13 @@ TEST(CatalogTest, SQLColumns_AllColumns_MetadataID_False) {
                               1, 5000, 5000, 5000, 4});
   // DateField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "DateField", "DATE", "DATE", "",
+                              table_name, "DateField", "DATE", "DATE", "",
                               "YES", SQL_TYPE_DATE, SQL_DATETIME, SQL_CODE_DATE,
                               SQL_NULL_DATA, SQL_NULL_DATA, 1, 10, 6,
                               SQL_NULL_DATA, 5});
   // DateTimeField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "DateTimeField", "DATETIME",
+                              table_name, "DateTimeField", "DATETIME",
                               "DATETIME", "", "YES", SQL_TYPE_TIMESTAMP,
                               SQL_DATETIME, SQL_CODE_TIMESTAMP, 6,
 // Our driver is consistent with the column metadata returned by SQLColumns and
@@ -867,7 +917,7 @@ TEST(CatalogTest, SQLColumns_AllColumns_MetadataID_False) {
                               1, 26, 16, SQL_NULL_DATA, 6});
   // IntervalField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "IntervalField", "INTERVAL",
+                              table_name, "IntervalField", "INTERVAL",
                               "INTERVAL", "", "YES", SQL_VARCHAR, SQL_VARCHAR,
                               SQL_NULL_DATA, SQL_NULL_DATA,
 // Our driver is consistent with the column metadata returned by SQLColumns and
@@ -881,12 +931,12 @@ TEST(CatalogTest, SQLColumns_AllColumns_MetadataID_False) {
                               1, 16384, 16384, 16384, 7});
   // TimeField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "TimeField", "TIME", "TIME", "",
+                              table_name, "TimeField", "TIME", "TIME", "",
                               "YES", SQL_TYPE_TIME, SQL_DATETIME, SQL_CODE_TIME,
                               6, SQL_NULL_DATA, 1, 15, 6, SQL_NULL_DATA, 8});
   // TimestampField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "TimestampField", "TIMESTAMP",
+                              table_name, "TimestampField", "TIMESTAMP",
                               "TIMESTAMP", "", "YES", SQL_TYPE_TIMESTAMP,
                               SQL_DATETIME, SQL_CODE_TIMESTAMP, 6,
 // Our driver is consistent with the column metadata returned by SQLColumns and
@@ -900,34 +950,36 @@ TEST(CatalogTest, SQLColumns_AllColumns_MetadataID_False) {
                               1, 26, 16, SQL_NULL_DATA, 9});
   // Decimalield.
   expected_results.push_back(
-      {"bigquery-devtools-drivers", "ODBC_TEST_DATASET", kSqlColumnsTable,
+      {"bigquery-devtools-drivers", "ODBC_TEST_DATASET", table_name,
        "DecimalField", "NUMERIC", "NUMERIC", "", "YES", SQL_NUMERIC,
        SQL_NUMERIC, SQL_NULL_DATA, 2, 10, 1, 10, 12, SQL_NULL_DATA, 10});
   // BigDecimalField.
   expected_results.push_back(
-      {"bigquery-devtools-drivers", "ODBC_TEST_DATASET", kSqlColumnsTable,
+      {"bigquery-devtools-drivers", "ODBC_TEST_DATASET", table_name,
        "BigDecimalField", "BIGNUMERIC", "BIGNUMERIC", "", "YES", SQL_NUMERIC,
        SQL_NUMERIC, SQL_NULL_DATA, 5, 10, 1, 10, 12, SQL_NULL_DATA, 11});
 
   // ArrayIntField.
-  expected_results.push_back(
-      {"bigquery-devtools-drivers", "ODBC_TEST_DATASET", kSqlColumnsTable,
-       "ArrayIntField", "INTEGER", "ARRAY", "", "NO", SQL_VARCHAR, SQL_VARCHAR,
-       SQL_NULL_DATA, -1, -1, 0, 16384, 16384, 16384, 12});
+  expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
+                              table_name, "ArrayIntField", "INTEGER", "ARRAY",
+                              "", "NO", SQL_VARCHAR, SQL_VARCHAR, SQL_NULL_DATA,
+                              -1, -1, 0, 16384, 16384, 16384, 12});
   // Fetch all columns
-  TestSQLColumns("%", expected_results);
+  TestSQLColumns("%", expected_results, table_name);
 
-  // TEST SQL_MAX_ROWS
-  TestSQLColumns("%", expected_results, false, kSQLColumnsTableSchema,
-                 kSqlColumnsTable, true);
+  // TEST SQL_MAX_ROWS (reuse table created above)
+  TestSQLColumns("%", expected_results, table_name, /*use_identifier=*/false,
+                 /*check_max_rows=*/true, /*create_table=*/false);
 }
 
 TEST(CatalogTest, SQLColumns_StringColumn_MetadataID_True) {
+  std::string const table_name =
+      kTableNamePrefix + "ODBC_SQLColumns_StrCol_IdTrue";
   std::vector<SQLColumnsResult> expected_results;
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "StringField", "STRING",
-                              "STRING", "'TEST'", "NO", SQL_VARCHAR,
-                              SQL_VARCHAR, SQL_NULL_DATA, SQL_NULL_DATA,
+                              table_name, "StringField", "STRING", "STRING",
+                              "'TEST'", "NO", SQL_VARCHAR, SQL_VARCHAR,
+                              SQL_NULL_DATA, SQL_NULL_DATA,
 // Our driver is consistent with the column metadata returned by SQLColumns and
 // SQLProcedureColumns. The existing driver isn't.
 #ifdef BQ_DRIVER_INTEGRATION_TESTS
@@ -937,15 +989,18 @@ TEST(CatalogTest, SQLColumns_StringColumn_MetadataID_True) {
 #endif  // BQ_DRIVER_INTEGRATION_TESTS
                               ,
                               0, 5000, 5000, 5000, 1});
-  TestSQLColumns("StringField", expected_results, true);
+  TestSQLColumns("StringField", expected_results, table_name,
+                 /*use_identifier=*/true);
 }
 
 TEST(CatalogTest, SQLColumns_StringColumn_SearchPattern_MetadataID_False) {
+  std::string const table_name =
+      kTableNamePrefix + "ODBC_SQLColumns_StrCol_Search";
   std::vector<SQLColumnsResult> expected_results;
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsTable, "StringField", "STRING",
-                              "STRING", "'TEST'", "NO", SQL_VARCHAR,
-                              SQL_VARCHAR, SQL_NULL_DATA, SQL_NULL_DATA,
+                              table_name, "StringField", "STRING", "STRING",
+                              "'TEST'", "NO", SQL_VARCHAR, SQL_VARCHAR,
+                              SQL_NULL_DATA, SQL_NULL_DATA,
 // Our driver is consistent with the column metadata returned by SQLColumns and
 // SQLProcedureColumns. The existing driver isn't.
 #ifdef BQ_DRIVER_INTEGRATION_TESTS
@@ -955,16 +1010,19 @@ TEST(CatalogTest, SQLColumns_StringColumn_SearchPattern_MetadataID_False) {
 #endif  // BQ_DRIVER_INTEGRATION_TESTS
                               ,
                               0, 5000, 5000, 5000, 1});
-  TestSQLColumns("%StringField%", expected_results, false);
+  TestSQLColumns("%StringField%", expected_results, table_name,
+                 /*use_identifier=*/false);
 }
 
 TEST(CatalogTest, SQLColumns_AllColumns_EmptyDefault) {
+  std::string const table_name =
+      kTableNamePrefix + "ODBC_SQLColumns_EmptyDefault";
   std::vector<SQLColumnsResult> expected_results;
   // StringField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsEmptyDefaultTable, "StringField",
-                              "STRING", "STRING", "''", "NO", SQL_VARCHAR,
-                              SQL_VARCHAR, SQL_NULL_DATA, SQL_NULL_DATA,
+                              table_name, "StringField", "STRING", "STRING",
+                              "''", "NO", SQL_VARCHAR, SQL_VARCHAR,
+                              SQL_NULL_DATA, SQL_NULL_DATA,
 // Our driver is consistent with the column metadata returned by SQLColumns and
 // SQLProcedureColumns. The existing driver isn't.
 #ifdef BQ_DRIVER_INTEGRATION_TESTS
@@ -976,18 +1034,17 @@ TEST(CatalogTest, SQLColumns_AllColumns_EmptyDefault) {
                               0, 5000, 5000, 5000, 1});
   // IntField.
   expected_results.push_back({"bigquery-devtools-drivers", "ODBC_TEST_DATASET",
-                              kSqlColumnsEmptyDefaultTable, "IntField",
-                              "INTEGER", "INT64", "", "YES", SQL_BIGINT,
-                              SQL_BIGINT, SQL_NULL_DATA, 0, 10, 1, 19, 20,
-                              SQL_NULL_DATA, 2});
+                              table_name, "IntField", "INTEGER", "INT64", "",
+                              "YES", SQL_BIGINT, SQL_BIGINT, SQL_NULL_DATA, 0,
+                              10, 1, 19, 20, SQL_NULL_DATA, 2});
 
   // Fetch all columns
   auto conn = std::make_shared<ODBCHandles>();
-  std::cout << "Creating table with schema : "
-            << kSqlColumnsEmptyDefaultTableSchema << std::endl;
+  std::string const schema = BuildSqlColumnsEmptyDefaultTableSchema(table_name);
+  std::cout << "Creating table with schema : " << schema << std::endl;
   // Create table for SQLColumns.
   EXPECT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
-  CreateTableDirect(conn, kSqlColumnsEmptyDefaultTableSchema);
+  CreateTableDirect(conn, schema);
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 
   // Set statement attribute so the parameters are passed as literal values.
@@ -999,9 +1056,8 @@ TEST(CatalogTest, SQLColumns_AllColumns_EmptyDefault) {
 
   // We are deliberately using an empty catalog name here to test the behaviour
   // of assigning a default catalog value(b/399756489)
-  std::vector<SQLColumnsResult> results =
-      Catalog::GetColumns(conn, "", kDatasetName.c_str(),
-                          kSqlColumnsEmptyDefaultTable.c_str(), "%");
+  std::vector<SQLColumnsResult> results = Catalog::GetColumns(
+      conn, "", kDatasetName.c_str(), table_name.c_str(), "%");
   VerifyColumnsResults(results, expected_results);
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
@@ -1017,64 +1073,55 @@ TEST(CatalogTest, SQLColumns_AllColumns_EmptyDefault) {
 ///////////////////////////////////////////////////////////////////////////////
 TEST(CatalogTest, SQLPrimaryKeys_TableWithPrimaryKeys) {
   auto conn = std::make_shared<ODBCHandles>();
-  // Create table if not exists.
+  std::string const table_name =
+      kCatalogDatasetTableWithPK + "_TableWithPrimaryKeys";
   EXPECT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
-  CreateTableDirect(conn, kTableWithPKSchema);
-
-  // Use existing dataset and table created with primary keys.
-  // We are not creating and dropping tables. This existing
-  // table resource can be reused for other catalog functions as well.
+  CreateTableDirect(conn, BuildPrimaryKeyTableSchema(table_name));
 
   // Set max rows to 1
   ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_MAX_ROWS, (SQLPOINTER)1, 0),
             SQL_SUCCESS);
 
   RowWiseResults primary_keys =
-      Catalog::GetPrimaryKeys(conn, kDatasetName, kCatalogDatasetTableWithPK);
+      Catalog::GetPrimaryKeys(conn, kDatasetName, table_name);
   EXPECT_EQ(primary_keys.size(), 1);
-  RowWiseResults single_row_expected{kCatalogPrimaryKeysExpected[0]};
+  auto const expected = MakePrimaryKeysExpected(table_name);
+  RowWiseResults single_row_expected{expected[0]};
   VerifyRowWiseResults(primary_keys, single_row_expected);
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
 TEST(CatalogTest, SQLPrimaryKeys_TableWithoutPrimaryKeys) {
   auto conn = std::make_shared<ODBCHandles>();
-  // Create table if not exists.
+  std::string const table_name =
+      kCatalogDatasetTableWithoutPK + "_TableWithoutPrimaryKeys";
   EXPECT_EQ(Connect(kDefaultConnectionString, conn), SQL_SUCCESS);
-  CreateTableDirect(conn, kTableWithOutPKSchema);
-  // Use existing dataset and table created with primary keys.
-  // We are not creating and dropping tables. This existing
-  // table resource can be reused for other catalog functions as well.
-  auto primary_keys = Catalog::GetPrimaryKeys(conn, kDatasetName,
-                                              kCatalogDatasetTableWithoutPK);
+  CreateTableDirect(conn, BuildWithoutPrimaryKeyTableSchema(table_name));
+  auto primary_keys = Catalog::GetPrimaryKeys(conn, kDatasetName, table_name);
   EXPECT_TRUE(primary_keys.empty());
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
 TEST(CatalogTest, ANSI_SQLPrimaryKeys_TableWithPrimaryKeys) {
   auto conn = std::make_shared<ODBCHandles>();
-  // Create table if not exists.
+  std::string const table_name =
+      kCatalogDatasetTableWithPK + "_ANSI_TableWithPrimaryKeys";
   EXPECT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
-  CreateTableDirect(conn, kTableWithPKSchema, true);
-  // Use existing dataset and table created with primary keys.
-  // We are not creating and dropping tables. This existing
-  // table resource can be reused for other catalog functions as well.
-  auto primary_keys = Catalog::GetPrimaryKeys(conn, kDatasetName,
-                                              kCatalogDatasetTableWithPK, true);
-  VerifyRowWiseResults(primary_keys, kCatalogPrimaryKeysExpected);
+  CreateTableDirect(conn, BuildPrimaryKeyTableSchema(table_name), true);
+  auto primary_keys =
+      Catalog::GetPrimaryKeys(conn, kDatasetName, table_name, true);
+  VerifyRowWiseResults(primary_keys, MakePrimaryKeysExpected(table_name));
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
 TEST(CatalogTest, ANSI_SQLPrimaryKeys_TableWithoutPrimaryKeys) {
   auto conn = std::make_shared<ODBCHandles>();
-  // Create table if not exists.
+  std::string const table_name =
+      kCatalogDatasetTableWithoutPK + "_ANSI_TableWithoutPrimaryKeys";
   EXPECT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
-  CreateTableDirect(conn, kTableWithOutPKSchema, true);
-  // Use existing dataset and table created with primary keys.
-  // We are not creating and dropping tables. This existing
-  // table resource can be reused for other catalog functions as well.
-  auto primary_keys = Catalog::GetPrimaryKeys(
-      conn, kDatasetName, kCatalogDatasetTableWithoutPK, true);
+  CreateTableDirect(conn, BuildWithoutPrimaryKeyTableSchema(table_name), true);
+  auto primary_keys =
+      Catalog::GetPrimaryKeys(conn, kDatasetName, table_name, true);
   EXPECT_TRUE(primary_keys.empty());
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
@@ -1087,75 +1134,65 @@ TEST(CatalogTest, ANSI_SQLPrimaryKeys_TableWithoutPrimaryKeys) {
 /////////////////////////////////////////////////////////////////
 TEST(CatalogTest, SQLForeignKeys_With_PkTableAndFkTableName) {
   auto conn = std::make_shared<ODBCHandles>();
+  std::string const customer_table = kTableCustomer + "_PkAndFk";
+  std::string const orders_table = kTableOrders + "_PkAndFk";
+  std::string const lines_table = kTableLines + "_PkAndFk";
   // Connect to DS
   EXPECT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
 
-  // Create Customer Table.
-  CreateTableDirect(conn, kTableCustomerSchema);
-  // Create Orders Table.
-  CreateTableDirect(conn, kTableOrdersSchema);
-  // Create Lines Table.
-  CreateTableDirect(conn, kTableLinesSchema);
-
-  // Use existing dataset and table created with primary keys.
-  // We are not creating and dropping tables. This existing
-  // table resource can be reused for other catalog functions as well.
+  CreateForeignKeysTablesForTest(conn, customer_table, orders_table,
+                                 lines_table);
 
   // Set max rows to 1
   ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_MAX_ROWS, (SQLPOINTER)1, 0),
             SQL_SUCCESS);
 
   auto foreign_keys = Catalog::GetForeignKeys(
-      conn, kDatasetName, kTableCustomer, kTableOrders); /* both PK and
+      conn, kDatasetName, customer_table, orders_table); /* both PK and
       FK
                                                 table supplied*/
   EXPECT_EQ(foreign_keys.size(), 1);
-  RowWiseResults single_row_expected{kCatalogForeignKeysExpected[0]};
+  auto const expected = MakeForeignKeysExpected(customer_table, orders_table);
+  RowWiseResults single_row_expected{expected[0]};
   VerifyRowWiseResults(foreign_keys, single_row_expected);
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
 TEST(CatalogTest, SQLForeignKeys_With_PkTable) {
   auto conn = std::make_shared<ODBCHandles>();
+  std::string const customer_table = kTableCustomer + "_PkOnly";
+  std::string const orders_table = kTableOrders + "_PkOnly";
+  std::string const lines_table = kTableLines + "_PkOnly";
   // Connect to DS
   EXPECT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
 
-  // Create Customer Table.
-  CreateTableDirect(conn, kTableCustomerSchema);
-  // Create Orders Table.
-  CreateTableDirect(conn, kTableOrdersSchema);
-  // Create Lines Table.
-  CreateTableDirect(conn, kTableLinesSchema);
+  CreateForeignKeysTablesForTest(conn, customer_table, orders_table,
+                                 lines_table);
 
-  // Use existing dataset and table created with primary keys.
-  // We are not creating and dropping tables. This existing
-  // table resource can be reused for other catalog functions as well.
   auto foreign_keys = Catalog::GetForeignKeys(
-      conn, kDatasetName, kTableCustomer); /* empty FK table */
+      conn, kDatasetName, customer_table); /* empty FK table */
 
-  VerifyRowWiseResults(foreign_keys, kCatalogForeignKeysExpected);
+  VerifyRowWiseResults(foreign_keys,
+                       MakeForeignKeysExpected(customer_table, orders_table));
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
 TEST(CatalogTest, SQLForeignKeys_With_FkTableName) {
   auto conn = std::make_shared<ODBCHandles>();
+  std::string const customer_table = kTableCustomer + "_FkOnly";
+  std::string const orders_table = kTableOrders + "_FkOnly";
+  std::string const lines_table = kTableLines + "_FkOnly";
   // Connect to DS
   EXPECT_EQ(Connect(kDefaultConnectionString, conn, true), SQL_SUCCESS);
 
-  // Create Customer Table.
-  CreateTableDirect(conn, kTableCustomerSchema);
-  // Create Orders Table.
-  CreateTableDirect(conn, kTableOrdersSchema);
-  // Create Lines Table.
-  CreateTableDirect(conn, kTableLinesSchema);
+  CreateForeignKeysTablesForTest(conn, customer_table, orders_table,
+                                 lines_table);
 
-  // Use existing dataset and table created with primary keys.
-  // We are not creating and dropping tables. This existing
-  // table resource can be reused for other catalog functions as well.
   auto foreign_keys = Catalog::GetForeignKeys(
-      conn, kDatasetName, "" /*empty PK Table*/, kTableOrders);
+      conn, kDatasetName, "" /*empty PK Table*/, orders_table);
 
-  VerifyRowWiseResults(foreign_keys, kCatalogForeignKeysExpected);
+  VerifyRowWiseResults(foreign_keys,
+                       MakeForeignKeysExpected(customer_table, orders_table));
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
 
