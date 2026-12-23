@@ -229,6 +229,13 @@ target_link_libraries(
 
 target_compile_features(google_cloud_odbc_bq_driver PUBLIC cxx_std_17)
 if (UNIX AND NOT APPLE)
+    if (BUILD_SHARED_LIBS)
+        # Keep the driver mapped after dlclose() so gRPC's
+        # WorkStealingThreadPool cannot execute unmapped code during
+        # asynchronous channel teardown.
+        target_link_options(google_cloud_odbc_bq_driver PRIVATE
+                            "-Wl,-z,nodelete")
+    endif ()
     if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_link_options(google_cloud_odbc_bq_driver PRIVATE
                             "-static-libstdc++" "-static-libgcc")
