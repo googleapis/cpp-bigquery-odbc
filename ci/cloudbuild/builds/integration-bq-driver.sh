@@ -38,7 +38,7 @@ mapfile -t cmake_args < <(cmake::common_args)
 
 # This is the name of DSN set in odbc.ini from simba.zip
 export ODBC_TESTS_DSN="SampleDSN"
-export CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX=${TRIGGER_NAME//[-:;.,?\/]/_}_${BRANCH_NAME//[-:;.,?\/]/_}
+export CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX="${CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX:-${TRIGGER_NAME//[^a-zA-Z0-9_]/_}_${BRANCH_NAME//[^a-zA-Z0-9_]/_}${BUILD_ID:+_${BUILD_ID%%-*}}}"
 
 io::run cmake "${cmake_args[@]}" \
   -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" \

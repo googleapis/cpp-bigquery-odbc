@@ -62,6 +62,7 @@ export GOOGLEBIGQUERYODBCINI_UTF8=/Users/runner/work/connection/googlebigqueryod
 export ODBC_TESTS_DSN="SampleDSNGoogleDriver"
 export CPP_BIGQUERY_ODBC_TEST_SERVICE_ACCOUNT_AUTH_KEY=/Users/runner/work/connection/key.json
 export CPP_BIGQUERY_ODBC_TEST_EXTERNAL_ACCOUNT_AUTH_KEY=/Users/runner/work/connection/external_account_auth_keys.json
+export CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX="${CPP_BIGQUERY_ODBC_TEST_TABLE_PREFIX:-macos_${MATRIX_OS//[^a-zA-Z0-9_]/_}_${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-0}}"
 
 mapfile -t ctest_args < <(ctest::common_args)
 
