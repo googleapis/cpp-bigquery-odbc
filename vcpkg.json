@@ -1,6 +1,6 @@
 {
   "name": "cpp-bigquery-odbc-development",
-  "builtin-baseline": "52f5569a8e867859fac967c1e3f10ca0a8a3cc39",
+  "builtin-baseline": "5ad42ec00d7723dde08c0df0910d9044e54ef032",
   "description": "Describes the vcpkg dependencies for vcpkg development.",
   "homepage": "https://github.com/googleapis/cpp-bigquery-odbc",
   "license": "Apache-2.0",
