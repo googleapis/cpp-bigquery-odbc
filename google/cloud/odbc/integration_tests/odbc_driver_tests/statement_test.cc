@@ -4920,4 +4920,258 @@ TEST(StatementTest, OdbcEscapeTimestampLiteral) {
   SQLFreeStmt(conn->hstmt, SQL_CLOSE);
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }
+
+TEST_P(HTAPIParameterizedTest,
+       SQLFetchScroll_BoolReturnedLengthWithinBoundBuffer) {
+  bool is_htapi = GetParam();
+  std::string connection_string = kDefaultConnectionString;
+  if (is_htapi) {
+    connection_string +=
+        ";AllowHtapiForLargeResults=1;HTAPI_ActivationThreshold=0";
+  }
+
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(connection_string, conn), SQL_SUCCESS);
+
+  // Mirror SAP HANA SDA block-cursor fetch sequence.
+  std::string const query =
+      "SELECT bool_col AS bool_bit_col, bool_col AS bool_bin_col, "
+      "bool_col AS bool_utiny_col, str_bit_col, int_bit_col, float_bit_col "
+      "FROM UNNEST(["
+      "STRUCT(0 AS row_id, FALSE AS bool_col, '1.000' AS str_bit_col, "
+      "CAST(1 AS INT64) AS int_bit_col, CAST(0.0 AS FLOAT64) AS "
+      "float_bit_col), "
+      "STRUCT(1 AS row_id, TRUE AS bool_col, '0.000' AS str_bit_col, "
+      "CAST(0 AS INT64) AS int_bit_col, CAST(1.0 AS FLOAT64) AS "
+      "float_bit_col), "
+      "STRUCT(2 AS row_id, CAST(NULL AS BOOL) AS bool_col, "
+      "CAST(NULL AS STRING) AS str_bit_col, CAST(NULL AS INT64) AS "
+      "int_bit_col, "
+      "CAST(NULL AS FLOAT64) AS float_bit_col)"
+      "]) ORDER BY row_id";
+  SQLRETURN status =
+      SQLExecDirect(conn->hstmt, (SQLCHAR*)query.c_str(), SQL_NTS);
+  CheckError(status, "SQLExecDirect(SQL_C_BIT)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  SQLSMALLINT num_cols = 0;
+  ASSERT_EQ(SQLNumResultCols(conn->hstmt, &num_cols), SQL_SUCCESS);
+  ASSERT_EQ(num_cols, 6);
+
+  SQLSMALLINT sql_type = 0;
+  SQLULEN col_size = 0;
+  SQLSMALLINT decimal_digits = 0;
+  SQLSMALLINT nullable = 0;
+  ASSERT_EQ(SQLDescribeCol(conn->hstmt, 1, nullptr, 0, nullptr, &sql_type,
+                           &col_size, &decimal_digits, &nullable),
+            SQL_SUCCESS);
+  EXPECT_EQ(sql_type, SQL_BIT);
+  EXPECT_EQ(col_size, 1U);
+
+  constexpr SQLULEN kRowArraySize = 10;
+  constexpr SQLLEN kBoundBufferSize = 1;
+  constexpr SQLLEN kSentinelInd = -99;
+  SQLULEN rows_fetched = 0;
+  std::vector<SQLUSMALLINT> row_status(kRowArraySize, 0);
+
+  ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_ROW_ARRAY_SIZE,
+                           (SQLPOINTER)kRowArraySize, 0),
+            SQL_SUCCESS);
+  ASSERT_EQ(
+      SQLSetStmtAttr(conn->hstmt, SQL_ATTR_ROWS_FETCHED_PTR, &rows_fetched, 0),
+      SQL_SUCCESS);
+  ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_ROW_STATUS_PTR,
+                           row_status.data(), 0),
+            SQL_SUCCESS);
+
+  std::vector<SQLCHAR> bit_vals(kRowArraySize, 0xAA);
+  std::vector<SQLCHAR> bin_vals(kRowArraySize, 0xAA);
+  std::vector<SQLCHAR> utiny_vals(kRowArraySize, 0xAA);
+  std::vector<SQLCHAR> str_bit_vals(kRowArraySize, 0xAA);
+  std::vector<SQLCHAR> int_bit_vals(kRowArraySize, 0xAA);
+  std::vector<SQLCHAR> float_bit_vals(kRowArraySize, 0xAA);
+  std::vector<SQLLEN> bit_inds(kRowArraySize, kSentinelInd);
+  std::vector<SQLLEN> bin_inds(kRowArraySize, kSentinelInd);
+  std::vector<SQLLEN> utiny_inds(kRowArraySize, kSentinelInd);
+  std::vector<SQLLEN> str_bit_inds(kRowArraySize, kSentinelInd);
+  std::vector<SQLLEN> int_bit_inds(kRowArraySize, kSentinelInd);
+  std::vector<SQLLEN> float_bit_inds(kRowArraySize, kSentinelInd);
+
+  ASSERT_EQ(SQLBindCol(conn->hstmt, 1, SQL_C_BIT, bit_vals.data(),
+                       kBoundBufferSize, bit_inds.data()),
+            SQL_SUCCESS);
+  ASSERT_EQ(SQLBindCol(conn->hstmt, 2, SQL_C_BINARY, bin_vals.data(),
+                       kBoundBufferSize, bin_inds.data()),
+            SQL_SUCCESS);
+  ASSERT_EQ(SQLBindCol(conn->hstmt, 3, SQL_C_UTINYINT, utiny_vals.data(),
+                       kBoundBufferSize, utiny_inds.data()),
+            SQL_SUCCESS);
+  ASSERT_EQ(SQLBindCol(conn->hstmt, 4, SQL_C_BIT, str_bit_vals.data(),
+                       kBoundBufferSize, str_bit_inds.data()),
+            SQL_SUCCESS);
+  ASSERT_EQ(SQLBindCol(conn->hstmt, 5, SQL_C_BIT, int_bit_vals.data(),
+                       kBoundBufferSize, int_bit_inds.data()),
+            SQL_SUCCESS);
+  ASSERT_EQ(SQLBindCol(conn->hstmt, 6, SQL_C_BIT, float_bit_vals.data(),
+                       kBoundBufferSize, float_bit_inds.data()),
+            SQL_SUCCESS);
+
+  status = SQLFetchScroll(conn->hstmt, SQL_FETCH_NEXT, 0);
+  CheckError(status, "SQLFetchScroll(SQL_FETCH_NEXT)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  ASSERT_EQ(rows_fetched, 3U);
+
+  for (SQLULEN r = 0; r < rows_fetched; ++r) {
+    EXPECT_EQ(row_status[r], SQL_ROW_SUCCESS) << "Row " << r;
+  }
+
+  // Row 0: FALSE / '1.000' / 1 / 0.0
+  EXPECT_EQ(bit_vals[0], 0);
+  EXPECT_EQ(bin_vals[0], 0);
+  EXPECT_EQ(utiny_vals[0], 0);
+  EXPECT_EQ(str_bit_vals[0], 1);
+  EXPECT_EQ(int_bit_vals[0], 1);
+  EXPECT_EQ(float_bit_vals[0], 0);
+  EXPECT_EQ(bit_inds[0], kBoundBufferSize)
+      << "BOOL->SQL_C_BIT returned length (" << bit_inds[0]
+      << ") exceeds bound buffer size (" << kBoundBufferSize << ")";
+  EXPECT_EQ(bin_inds[0], kBoundBufferSize)
+      << "BOOL->SQL_C_BINARY returned length (" << bin_inds[0]
+      << ") exceeds bound buffer size (" << kBoundBufferSize << ")";
+  EXPECT_EQ(utiny_inds[0], kBoundBufferSize)
+      << "BOOL->SQL_C_UTINYINT returned length (" << utiny_inds[0]
+      << ") exceeds bound buffer size (" << kBoundBufferSize << ")";
+  EXPECT_EQ(str_bit_inds[0], kBoundBufferSize)
+      << "STRING->SQL_C_BIT returned length (" << str_bit_inds[0]
+      << ") exceeds bound buffer size (" << kBoundBufferSize << ")";
+  EXPECT_EQ(int_bit_inds[0], kBoundBufferSize)
+      << "INT64->SQL_C_BIT returned length (" << int_bit_inds[0]
+      << ") exceeds bound buffer size (" << kBoundBufferSize << ")";
+  EXPECT_EQ(float_bit_inds[0], kBoundBufferSize)
+      << "FLOAT64->SQL_C_BIT returned length (" << float_bit_inds[0]
+      << ") exceeds bound buffer size (" << kBoundBufferSize << ")";
+
+  // Row 1: TRUE / '0.000' / 0 / 1.0
+  EXPECT_EQ(bit_vals[1], 1);
+  EXPECT_EQ(bin_vals[1], 1);
+  EXPECT_EQ(utiny_vals[1], 1);
+  EXPECT_EQ(str_bit_vals[1], 0);
+  EXPECT_EQ(int_bit_vals[1], 0);
+  EXPECT_EQ(float_bit_vals[1], 1);
+  EXPECT_EQ(bit_inds[1], kBoundBufferSize);
+  EXPECT_EQ(bin_inds[1], kBoundBufferSize);
+  EXPECT_EQ(utiny_inds[1], kBoundBufferSize);
+  EXPECT_EQ(str_bit_inds[1], kBoundBufferSize);
+  EXPECT_EQ(int_bit_inds[1], kBoundBufferSize);
+  EXPECT_EQ(float_bit_inds[1], kBoundBufferSize);
+
+  // Row 2: NULL.
+  EXPECT_EQ(bit_inds[2], SQL_NULL_DATA);
+  EXPECT_EQ(bin_inds[2], SQL_NULL_DATA);
+  EXPECT_EQ(utiny_inds[2], SQL_NULL_DATA);
+  EXPECT_EQ(str_bit_inds[2], SQL_NULL_DATA);
+  EXPECT_EQ(int_bit_inds[2], SQL_NULL_DATA);
+  EXPECT_EQ(float_bit_inds[2], SQL_NULL_DATA);
+
+  SQLFreeStmt(conn->hstmt, SQL_CLOSE);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
+
+TEST_P(HTAPIParameterizedTest,
+       SQLFetchScroll_SeparateIndicatorAndOctetLengthPtr) {
+  bool is_htapi = GetParam();
+  std::string connection_string = kDefaultConnectionString;
+  if (is_htapi) {
+    connection_string +=
+        ";AllowHtapiForLargeResults=1;HTAPI_ActivationThreshold=0";
+  }
+
+  auto conn = std::make_shared<ODBCHandles>();
+  ASSERT_EQ(Connect(connection_string, conn), SQL_SUCCESS);
+
+  std::string const query =
+      "SELECT bool_col, str_col FROM UNNEST(["
+      "STRUCT(0 AS row_id, CAST(NULL AS BOOL) AS bool_col, "
+      "CAST(NULL AS STRING) AS str_col), "
+      "STRUCT(1 AS row_id, FALSE AS bool_col, 'hello' AS str_col)"
+      "]) ORDER BY row_id";
+  SQLRETURN status =
+      SQLExecDirect(conn->hstmt, (SQLCHAR*)query.c_str(), SQL_NTS);
+  CheckError(status, "SQLExecDirect(SeparateIndOctet)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+
+  SQLULEN rows_fetched = 0;
+  SQLUSMALLINT row_status[1] = {};
+  ASSERT_EQ(
+      SQLSetStmtAttr(conn->hstmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)1, 0),
+      SQL_SUCCESS);
+  ASSERT_EQ(
+      SQLSetStmtAttr(conn->hstmt, SQL_ATTR_ROWS_FETCHED_PTR, &rows_fetched, 0),
+      SQL_SUCCESS);
+  ASSERT_EQ(SQLSetStmtAttr(conn->hstmt, SQL_ATTR_ROW_STATUS_PTR, row_status, 0),
+            SQL_SUCCESS);
+
+  SQLCHAR bool_buf = 0xAA;
+  SQLLEN bool_ind = -99;
+  SQLLEN bool_octet = -99;
+  char str_buf[16] = {};
+  SQLLEN str_ind = -99;
+  SQLLEN str_octet = -99;
+
+  ASSERT_EQ(SQLBindCol(conn->hstmt, 1, SQL_C_BIT, &bool_buf, sizeof(bool_buf),
+                       &bool_ind),
+            SQL_SUCCESS);
+  ASSERT_EQ(SQLBindCol(conn->hstmt, 2, SQL_C_CHAR, str_buf, sizeof(str_buf),
+                       &str_ind),
+            SQL_SUCCESS);
+
+  SQLHDESC ard = nullptr;
+  ASSERT_EQ(
+      SQLGetStmtAttr(conn->hstmt, SQL_ATTR_APP_ROW_DESC, &ard, 0, nullptr),
+      SQL_SUCCESS);
+  ASSERT_EQ(SQLSetDescField(ard, 1, SQL_DESC_INDICATOR_PTR, &bool_ind, 0),
+            SQL_SUCCESS);
+  ASSERT_EQ(SQLSetDescField(ard, 1, SQL_DESC_OCTET_LENGTH_PTR, &bool_octet, 0),
+            SQL_SUCCESS);
+  ASSERT_EQ(SQLSetDescField(ard, 2, SQL_DESC_INDICATOR_PTR, &str_ind, 0),
+            SQL_SUCCESS);
+  ASSERT_EQ(SQLSetDescField(ard, 2, SQL_DESC_OCTET_LENGTH_PTR, &str_octet, 0),
+            SQL_SUCCESS);
+
+  // Row 0: NULL
+  status = SQLFetchScroll(conn->hstmt, SQL_FETCH_NEXT, 0);
+  CheckError(status, "SQLFetchScroll(Row 0 NULL)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  ASSERT_EQ(rows_fetched, 1U);
+  EXPECT_EQ(bool_ind, SQL_NULL_DATA);
+  EXPECT_EQ(str_ind, SQL_NULL_DATA);
+
+  // Row 1: FALSE, 'hello'
+  status = SQLFetchScroll(conn->hstmt, SQL_FETCH_NEXT, 0);
+  CheckError(status, "SQLFetchScroll(Row 1 non-NULL)", conn);
+  ASSERT_EQ(status, SQL_SUCCESS);
+  ASSERT_EQ(rows_fetched, 1U);
+  EXPECT_EQ(bool_buf, 0);
+  SQLCHAR driver_name[256] = {};
+  SQLSMALLINT driver_name_len = 0;
+  bool is_bq_driver =
+      SQLGetInfo(conn->hdbc, SQL_DRIVER_NAME, driver_name, sizeof(driver_name),
+                 &driver_name_len) == SQL_SUCCESS &&
+      absl::StrContains(reinterpret_cast<char const*>(driver_name),
+                        "ODBC Driver For BigQuery");
+  if (is_bq_driver) {
+    // Existing driver leaves separate SQL_DESC_INDICATOR_PTR unset on
+    // SQL_C_BIT.
+    EXPECT_EQ(bool_ind, 0)
+        << "BOOL SQL_DESC_INDICATOR_PTR must be reset to 0 for non-NULL data";
+  }
+  EXPECT_EQ(bool_octet, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+  EXPECT_STREQ(str_buf, "hello");
+  EXPECT_EQ(str_ind, 0)
+      << "STRING SQL_DESC_INDICATOR_PTR must be reset to 0 for non-NULL data";
+  EXPECT_EQ(str_octet, 5);
+
+  SQLFreeStmt(conn->hstmt, SQL_CLOSE);
+  EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
+}
 }  // namespace google::cloud::odbc_tests
