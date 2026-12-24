@@ -2513,6 +2513,49 @@ TEST(ConvertFromBytesDSValue, WCharDataNegativeBufferLength) {
             SQLStates::k_HY090());  // Negative buffer length error
 }
 
+TEST(ConvertToBitResultLen, SetsOneByteLengthAcrossConverters) {
+  {
+    DSValue src;
+    ArithmeticToDSValue<SQLBIGINT>(1, src);
+    SQLCHAR out = 99;
+    SQLLEN res_len = 99;
+    DataBuffer dest = {SQL_C_BIT, &out, sizeof(out), &res_len};
+    ASSERT_TRUE(ConvertFromArithmeticDSValue<SQLBIGINT>(src, dest).ok());
+    EXPECT_EQ(out, 1);
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+  }
+  {
+    DSValue src;
+    ArithmeticToDSValue<SQLDOUBLE>(0.0, src);
+    SQLCHAR out = 99;
+    SQLLEN res_len = 99;
+    DataBuffer dest = {SQL_C_BIT, &out, sizeof(out), &res_len};
+    ASSERT_TRUE(ConvertFromArithmeticDSValue<SQLDOUBLE>(src, dest).ok());
+    EXPECT_EQ(out, 0);
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+  }
+  {
+    DSValue src;
+    StringToDSValue("0.000", src);
+    SQLCHAR out = 99;
+    SQLLEN res_len = 99;
+    DataBuffer dest = {SQL_C_BIT, &out, sizeof(out), &res_len};
+    ASSERT_TRUE(ConvertFromNumericDSValue(src, dest).ok());
+    EXPECT_EQ(out, 0);
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+  }
+  {
+    DSValue src;
+    StringToDSValue("1.000", src);
+    SQLCHAR out = 99;
+    SQLLEN res_len = 99;
+    DataBuffer dest = {SQL_C_BIT, &out, sizeof(out), &res_len};
+    ASSERT_TRUE(ConvertFromStringDSValue(src, dest).ok());
+    EXPECT_EQ(out, 1);
+    EXPECT_EQ(res_len, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+  }
+}
+
 // Helper to manage buffers in fuzz tests so we don't manually malloc/free.
 struct ScopedDataBuffer {
   std::vector<uint64_t> aligned_buffer;

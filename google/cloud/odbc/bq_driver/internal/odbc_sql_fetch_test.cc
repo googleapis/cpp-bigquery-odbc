@@ -611,4 +611,118 @@ TEST(WriteRowset, ArithmeticToWCharRespectsByteBufferLength) {
   }
 }
 
+TEST(WriteRowset, BoundBitColumnsReturnOneByteLength) {
+  StatementHandle stmt_handle = CreateStatementHandle();
+  SQLCHAR bool_bit = 99;
+  SQLCHAR int_bit = 99;
+  SQLCHAR numeric_bit = 99;
+  SQLCHAR string_bit = 99;
+  SQLLEN bool_ind = SQL_NULL_DATA;
+  SQLLEN int_ind = SQL_NULL_DATA;
+  SQLLEN numeric_ind = SQL_NULL_DATA;
+  SQLLEN string_ind = SQL_NULL_DATA;
+
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLBindColInternal(&stmt_handle, 1, SQL_C_BIT, &bool_bit,
+                               sizeof(bool_bit), &bool_ind));
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLBindColInternal(&stmt_handle, 2, SQL_C_BIT, &int_bit,
+                               sizeof(int_bit), &int_ind));
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLBindColInternal(&stmt_handle, 3, SQL_C_BIT, &numeric_bit,
+                               sizeof(numeric_bit), &numeric_ind));
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLBindColInternal(&stmt_handle, 4, SQL_C_BIT, &string_bit,
+                               sizeof(string_bit), &string_ind));
+
+  DSValue bool_val;
+  DSValue int_val;
+  DSValue numeric_val;
+  DSValue string_val;
+  BooleanToDSValue(false, bool_val);  // 5-byte raw "false"
+  ArithmeticToDSValue<SQLBIGINT>(1, int_val);
+  StringToDSValue("0.000", numeric_val);  // 5-byte raw "0.000"
+  StringToDSValue("1.000", string_val);   // 5-byte raw "1.000"
+
+  stmt_handle.GetResultSet().row_schema = {
+      {0, BQDataType::kBool},
+      {1, BQDataType::kInt64},
+      {2, BQDataType::kNumeric},
+      {3, BQDataType::kString},
+  };
+  stmt_handle.GetResultSet().rows = {
+      {bool_val, int_val, numeric_val, string_val}};
+  stmt_handle.GetResultSet().cursor = 0;
+
+  DescriptorHandle& ard = stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
+  DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+  StatusRecord status = WriteRowset(stmt_handle, 1, ard, ird);
+  ASSERT_TRUE(status.ok());
+
+  EXPECT_EQ(bool_bit, 0);
+  EXPECT_EQ(bool_ind, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+  EXPECT_EQ(int_bit, 1);
+  EXPECT_EQ(int_ind, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+  EXPECT_EQ(numeric_bit, 0);
+  EXPECT_EQ(numeric_ind, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+  EXPECT_EQ(string_bit, 1);
+  EXPECT_EQ(string_ind, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+}
+
+TEST(WriteRowset, SeparateIndicatorPtrResetsToZeroForNonNull) {
+  StatementHandle stmt_handle = CreateStatementHandle();
+  DescriptorHandle& ard = stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
+  DescriptorHandle& ird = stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+
+  SQLCHAR bool_buf = 99;
+  SQLLEN bool_ind = -999;
+  SQLLEN bool_octet = -999;
+  DescriptorRecord bool_rec;
+  bool_rec.concise_type = SQL_C_BIT;
+  bool_rec.data_ptr = &bool_buf;
+  bool_rec.octet_length = static_cast<SQLLEN>(sizeof(bool_buf));
+  bool_rec.indicator_ptr = &bool_ind;
+  bool_rec.octet_length_ptr = &bool_octet;
+  ard.BindNewDescriptorRecord(1, bool_rec);
+
+  char str_buf[16] = {};
+  SQLLEN str_ind = -999;
+  SQLLEN str_octet = -999;
+  DescriptorRecord str_rec;
+  str_rec.concise_type = SQL_C_CHAR;
+  str_rec.data_ptr = str_buf;
+  str_rec.octet_length = static_cast<SQLLEN>(sizeof(str_buf));
+  str_rec.indicator_ptr = &str_ind;
+  str_rec.octet_length_ptr = &str_octet;
+  ard.BindNewDescriptorRecord(2, str_rec);
+
+  DSValue bool_val;
+  DSValue str_val;
+  BooleanToDSValue(false, bool_val);  // 5-byte raw "false"
+  StringToDSValue("hello", str_val);
+
+  stmt_handle.GetResultSet().row_schema = {
+      {0, BQDataType::kBool},
+      {1, BQDataType::kString},
+  };
+  stmt_handle.GetResultSet().rows = {
+      {kNullValue, kNullValue},
+      {bool_val, str_val},
+  };
+
+  stmt_handle.GetResultSet().cursor = 0;
+  ASSERT_TRUE(WriteRowset(stmt_handle, 1, ard, ird).ok());
+  EXPECT_EQ(bool_ind, SQL_NULL_DATA);
+  EXPECT_EQ(str_ind, SQL_NULL_DATA);
+
+  stmt_handle.GetResultSet().cursor = 1;
+  ASSERT_TRUE(WriteRowset(stmt_handle, 1, ard, ird).ok());
+  EXPECT_EQ(bool_buf, 0);
+  EXPECT_EQ(bool_ind, 0);
+  EXPECT_EQ(bool_octet, static_cast<SQLLEN>(sizeof(SQLCHAR)));
+  EXPECT_STREQ(str_buf, "hello");
+  EXPECT_EQ(str_ind, 0);
+  EXPECT_EQ(str_octet, 5);
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal

@@ -256,6 +256,9 @@ inline odbc_internal::StatusRecord ConvertFromArithmeticDSValue(
       auto* dest_val = reinterpret_cast<SQLCHAR*>(dest_buf);
       if (src_val == 0 || src_val == 1) {
         *dest_val = static_cast<SQLCHAR>(src_val);
+        if (res_len) {
+          *res_len = sizeof(SQLCHAR);
+        }
         return StatusRecord::Ok();
       }
       LOG(ERROR) << "ConvertFromArithmeticDSValue::Numeric value out of range "
