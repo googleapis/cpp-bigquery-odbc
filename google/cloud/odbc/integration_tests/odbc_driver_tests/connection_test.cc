@@ -1715,7 +1715,13 @@ TEST(BQDriverTest, SQLGetFunctions_ODBC3_AllUnSupported) {
   EXPECT_EQ(
       SQL_SUCCESS,
       SQLGetFunctions(conn->hdbc, SQL_API_ODBC3_ALL_FUNCTIONS, odbc3_fns));
+#ifndef BQ_DRIVER_INTEGRATION_TESTS
+  // Existing driver baseline: SQLBulkOperations is not supported.
   EXPECT_EQ(SQL_FALSE, SQL_FUNC_EXISTS(odbc3_fns, SQL_API_SQLBULKOPERATIONS));
+#else
+  // Google BigQuery ODBC driver: SQLBulkOperations is supported.
+  EXPECT_EQ(SQL_TRUE, SQL_FUNC_EXISTS(odbc3_fns, SQL_API_SQLBULKOPERATIONS));
+#endif
   EXPECT_EQ(SQL_FALSE, SQL_FUNC_EXISTS(odbc3_fns, SQL_API_SQLSETPOS));
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
 }

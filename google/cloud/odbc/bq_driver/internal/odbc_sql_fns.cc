@@ -74,7 +74,7 @@ std::map<UWORD, bool> odbc_3_fns = {
     {SQL_API_SQLPROCEDURES, true},       {SQL_API_SQLDRIVERCONNECT, true},
     {SQL_API_SQLFOREIGNKEYS, true},      {SQL_API_SQLTABLEPRIVILEGES, true},
     {SQL_API_SQLMORERESULTS, true},      {SQL_API_SQLPROCEDURES, true},
-    {SQL_API_SQLSETPOS, false},          {SQL_API_SQLBULKOPERATIONS, false}};
+    {SQL_API_SQLSETPOS, false},          {SQL_API_SQLBULKOPERATIONS, true}};
 
 odbc_internal::StatusRecord PopulateSupportedODBC3Functions(
     SQLUSMALLINT* supportedFunction) {
