@@ -278,6 +278,7 @@ function (bq_driver_define_unit_tests)
         bq_driver/internal/odbc_env_handle_test.cc
         bq_driver/internal/odbc_internal_commons_test.cc
         bq_driver/internal/odbc_procedure_utils_test.cc
+        bq_driver/internal/odbc_sql_bulk_operations_test.cc
         bq_driver/internal/odbc_sql_columns_test.cc
         bq_driver/internal/odbc_sql_columns_utils_test.cc
         bq_driver/internal/odbc_sql_fetch_test.cc
