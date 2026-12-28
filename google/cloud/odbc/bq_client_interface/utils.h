@@ -20,6 +20,7 @@
 #include "google/cloud/bigquery/v2/minimal/internal/job_response.h"
 #include "google/cloud/internal/backoff_policy.h"
 #include "absl/log/log.h"
+#include "re2/re2.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
@@ -27,7 +28,6 @@
 #include <cstdint>
 #include <exception>
 #include <iomanip>
-#include <regex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -129,11 +129,14 @@ ParsePartnerToken(std::string const& raw_token) {
   if (raw_token.empty()) {
     return std::string("");
   }
-  std::regex pattern(R"(\(\s*(GPN:[^;]*?)\s*(?:;\s*([^)]*?))?\s*\))");
-  std::smatch match;
-  if (std::regex_search(raw_token, match, pattern)) {
-    std::string gpn_part = match[1].str();
-    std::string env_part = match[2].str();
+  // Match raw bytes and keep vertical tabs in the set of whitespace characters.
+  static re2::RE2 const kPartnerToken(
+      R"(\([[:space:]]*(GPN:[^;]*?)[[:space:]]*)"
+      R"((?:;[[:space:]]*([^)]*?))?[[:space:]]*\))",
+      re2::RE2::Latin1);
+  std::string gpn_part;
+  std::string env_part;
+  if (re2::RE2::PartialMatch(raw_token, kPartnerToken, &gpn_part, &env_part)) {
     std::string partner_token = " (";
     partner_token += gpn_part;
     if (!env_part.empty()) {

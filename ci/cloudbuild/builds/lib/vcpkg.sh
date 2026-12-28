@@ -34,6 +34,13 @@ function vcpkg::bootstrap() {
 
   local vcpkg_version
   vcpkg_version="$(cat "${version_file}")"
+  # microsoft/vcpkg#55810 (2026-12-21) bumped CMake to 4.5.1, which
+  # breaks configuring boost-locale@1.90.0#1 (fixed only in 1.92.0#1, #55069).
+  # Pin floating "master" to the last passing commit until a vcpkg release tag
+  # with grpc>=1.84.0 or a baseline bump lands.
+  if [[ "${vcpkg_version}" == "master" ]]; then
+    vcpkg_version="97085b00efdb109e522b6a19ee6261358b3a7b31"
+  fi
   export VCPKG_VERSION="${vcpkg_version}"
   export VCPKG_ROOT="${VCPKG_ROOT:-/vcpkg}"
   io::log "Using VCPKG_VERSION=${VCPKG_VERSION} (VCPKG_ROOT=${VCPKG_ROOT})"
@@ -43,7 +50,15 @@ function vcpkg::bootstrap() {
   fi
 
   rm -rf "${VCPKG_ROOT}"
-  git clone --branch "${VCPKG_VERSION}" https://github.com/microsoft/vcpkg.git "${VCPKG_ROOT}"
+  if [[ "${VCPKG_VERSION}" =~ ^[0-9a-f]{40}$ ]]; then
+    git clone https://github.com/microsoft/vcpkg.git "${VCPKG_ROOT}"
+    (
+      cd "${VCPKG_ROOT}" || exit 1
+      git checkout "${VCPKG_VERSION}"
+    )
+  else
+    git clone --branch "${VCPKG_VERSION}" https://github.com/microsoft/vcpkg.git "${VCPKG_ROOT}"
+  fi
   (
     cd "${VCPKG_ROOT}" || exit 1
     ./bootstrap-vcpkg.sh -disableMetrics
