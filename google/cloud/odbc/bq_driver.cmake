@@ -45,6 +45,8 @@ set(COMMON_SOURCES
     bq_driver/internal/odbc_procedure_utils.h
     bq_driver/internal/odbc_query.cc
     bq_driver/internal/odbc_query.h
+    bq_driver/internal/odbc_sql_bulk_operations.cc
+    bq_driver/internal/odbc_sql_bulk_operations.h
     bq_driver/internal/odbc_sql_columns.cc
     bq_driver/internal/odbc_sql_columns.h
     bq_driver/internal/odbc_sql_columns_utils.cc
