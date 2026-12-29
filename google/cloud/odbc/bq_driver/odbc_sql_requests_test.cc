@@ -1842,6 +1842,7 @@ TEST(AsyncFutures, ThrowingWorkerClearsFutureAndResetsState) {
     EXPECT_THROW(SQLPrepareInternal(&handle, query, len), std::runtime_error);
     EXPECT_FALSE(handle.GetPossibleFuturePrepareQuery().has_value());
     EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+    EXPECT_FALSE(handle.StatementPrepared());
   }
   {
     StatementHandle handle =
@@ -1881,6 +1882,22 @@ TEST(AsyncFutures, ThrowingWorkerClearsFutureAndResetsState) {
 
     EXPECT_THROW(SQLMoreResultsInternal(&handle), std::runtime_error);
     EXPECT_FALSE(handle.GetPossibleFutureMoreResults().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+  }
+  {
+    // Synchronous drain path when SQL_ATTR_ASYNC_ENABLE is switched to OFF
+    // after launching an async ExecDirect request.
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_OFF);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureExecDirectQuery(promise.get_future());
+    promise.set_exception(
+        std::make_exception_ptr(std::runtime_error("sync drain boom")));
+
+    EXPECT_THROW(SQLExecDirectInternal(&handle, query, len),
+                 std::runtime_error);
+    EXPECT_FALSE(handle.GetPossibleFutureExecDirectQuery().has_value());
     EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
   }
 }
