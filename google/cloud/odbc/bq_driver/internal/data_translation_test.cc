@@ -1185,6 +1185,7 @@ TEST(ConvertFromJsonDSValue, ToSqlCWcharNegativeZeroAndNullBuffer) {
   // Negative buffer length must return HY090 without wrapping buflen /
   // WireWcharSize() and writing past the buffer.
   for (SQLLEN bad_len : {SQLLEN{-1}, SQLLEN{-4}}) {
+    SCOPED_TRACE(bad_len);
     std::vector<char> storage(kGuard * 2, kSentinel);
     SQLLEN data_len = 77;
     DataBuffer dest_data = {SQL_C_WCHAR, storage.data() + kGuard, bad_len,
@@ -1206,13 +1207,18 @@ TEST(ConvertFromJsonDSValue, ToSqlCWcharNegativeZeroAndNullBuffer) {
     EXPECT_EQ(data_len, 77);
   }
 
-  // Zero buffer length must return 22003 without underflow or writing bytes.
-  {
+  // Zero and sub-wchar buffer lengths must return 22003 without underflow or
+  // writing bytes.
+  for (SQLLEN small_len :
+       {SQLLEN{0}, static_cast<SQLLEN>(WireWcharSize() - 1)}) {
+    SCOPED_TRACE(small_len);
     std::vector<char> storage(kGuard * 2, kSentinel);
     SQLLEN data_len = 77;
-    DataBuffer dest_data = {SQL_C_WCHAR, storage.data() + kGuard, 0, &data_len};
+    DataBuffer dest_data = {SQL_C_WCHAR, storage.data() + kGuard, small_len,
+                            &data_len};
     StatusRecord status = ConvertFromJsonDSValue(ds_value, dest_data);
-    EXPECT_EQ(status.sql_state, SQLStates::k_22003());
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_22003(),
+                                    StrEq("Buffer length is insufficient")));
     EXPECT_EQ(data_len, 77);
     EXPECT_EQ(storage, std::vector<char>(kGuard * 2, kSentinel));
   }
@@ -1245,6 +1251,20 @@ TEST(ConvertFromStructDSValue, ToSqlCWcharNegativeZeroAndNullBuffer) {
     EXPECT_THAT(status, StatusRecIs(SQLStates::k_HY090(),
                                     StrEq("Destination buffer is null")));
     EXPECT_EQ(data_len, 88);
+  }
+
+  for (SQLLEN small_len :
+       {SQLLEN{0}, static_cast<SQLLEN>(WireWcharSize() - 1)}) {
+    SCOPED_TRACE(small_len);
+    std::vector<char> storage(kGuard * 2, kSentinel);
+    SQLLEN data_len = 88;
+    DataBuffer dest_data = {SQL_C_WCHAR, storage.data() + kGuard, small_len,
+                            &data_len};
+    StatusRecord status = ConvertFromStructDSValue(ds_value, dest_data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_22003(),
+                                    StrEq("Buffer length is insufficient")));
+    EXPECT_EQ(data_len, 88);
+    EXPECT_EQ(storage, std::vector<char>(kGuard * 2, kSentinel));
   }
 }
 
@@ -2254,17 +2274,35 @@ TEST(ConvertFromBytesDSValueTest, HandlesCharZeroAndOneByteBufferTruncation) {
   // buflen == 1 writes only the NUL terminator at index 0.
   {
     std::vector<char> storage(kGuard + 1 + kGuard, kSentinel);
+    std::vector<char> expected(kGuard + 1 + kGuard, kSentinel);
+    expected[kGuard] = '\0';
     SQLLEN res_len = -1;
     DataBuffer dest_data{SQL_C_CHAR, storage.data() + kGuard, 1, &res_len};
     StatusRecord status = ConvertFromBytesDSValue(src_dsval, dest_data);
     EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
                                     StrEq("String data, right truncated")));
     EXPECT_EQ(res_len, 1);
-    EXPECT_EQ(storage[kGuard], '\0');
-    for (size_t i = 0; i < kGuard; ++i) {
-      EXPECT_EQ(storage[i], kSentinel);
-      EXPECT_EQ(storage[kGuard + 1 + i], kSentinel);
-    }
+    EXPECT_EQ(storage, expected);
+  }
+
+  // buflen > 1 copies buflen - 1 bytes and NUL-terminates without overrun.
+  {
+    constexpr SQLLEN kBufLen = 5;
+    std::vector<char> storage(kGuard + kBufLen + kGuard, kSentinel);
+    std::vector<char> expected(kGuard + kBufLen + kGuard, kSentinel);
+    expected[kGuard + 0] = 'S';
+    expected[kGuard + 1] = 'E';
+    expected[kGuard + 2] = 'V';
+    expected[kGuard + 3] = 'M';
+    expected[kGuard + 4] = '\0';
+    SQLLEN res_len = -1;
+    DataBuffer dest_data{SQL_C_CHAR, storage.data() + kGuard, kBufLen,
+                         &res_len};
+    StatusRecord status = ConvertFromBytesDSValue(src_dsval, dest_data);
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_01004(),
+                                    StrEq("String data, right truncated")));
+    EXPECT_EQ(res_len, kBufLen);
+    EXPECT_EQ(storage, expected);
   }
 }
 
@@ -2438,6 +2476,7 @@ TEST(ConvertFromArrayDSValue, ToSqlCWcharNegativeZeroAndNullBuffer) {
   constexpr char kSentinel = '\xDF';
 
   for (SQLLEN bad_len : {SQLLEN{-1}, SQLLEN{-4}}) {
+    SCOPED_TRACE(bad_len);
     std::vector<char> storage(kGuard * 2, kSentinel);
     SQLLEN data_len = 99;
     DataBuffer data = {SQL_C_WCHAR, storage.data() + kGuard, bad_len,
@@ -2458,12 +2497,16 @@ TEST(ConvertFromArrayDSValue, ToSqlCWcharNegativeZeroAndNullBuffer) {
     EXPECT_EQ(data_len, 99);
   }
 
-  {
+  for (SQLLEN small_len :
+       {SQLLEN{0}, static_cast<SQLLEN>(WireWcharSize() - 1)}) {
+    SCOPED_TRACE(small_len);
     std::vector<char> storage(kGuard * 2, kSentinel);
     SQLLEN data_len = 99;
-    DataBuffer data = {SQL_C_WCHAR, storage.data() + kGuard, 0, &data_len};
+    DataBuffer data = {SQL_C_WCHAR, storage.data() + kGuard, small_len,
+                       &data_len};
     StatusRecord status = ConvertFromArrayDSValue(ds_value, data);
-    EXPECT_EQ(status.sql_state, SQLStates::k_22003());
+    EXPECT_THAT(status, StatusRecIs(SQLStates::k_22003(),
+                                    StrEq("Buffer length is insufficient")));
     EXPECT_EQ(data_len, 99);
     EXPECT_EQ(storage, std::vector<char>(kGuard * 2, kSentinel));
   }

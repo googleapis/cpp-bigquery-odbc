@@ -612,9 +612,27 @@ TEST(WriteRowset, ArithmeticToWCharRespectsByteBufferLength) {
   }
 }
 
-TEST(WriteRowset, SetDescFieldNegativeAndZeroLengthGuardedForJsonArrayBytes) {
+namespace {
+void BindColViaSetDescField(DescriptorHandle& ard, SQLSMALLINT c_type,
+                            SQLLEN octet_length, SQLPOINTER data_ptr,
+                            SQLLEN* octet_len_ptr) {
   using google::cloud::odbc_bq_driver::SQLSetDescFieldInternal;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLSetDescFieldInternal(
+                &ard, 1, SQL_DESC_CONCISE_TYPE,
+                reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(c_type)), 0));
+  ASSERT_EQ(SQL_SUCCESS, SQLSetDescFieldInternal(
+                             &ard, 1, SQL_DESC_OCTET_LENGTH,
+                             reinterpret_cast<SQLPOINTER>(octet_length), 0));
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLSetDescFieldInternal(&ard, 1, SQL_DESC_DATA_PTR, data_ptr, 0));
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLSetDescFieldInternal(&ard, 1, SQL_DESC_OCTET_LENGTH_PTR,
+                                    octet_len_ptr, 0));
+}
+}  // namespace
 
+TEST(WriteRowset, SetDescFieldNegativeAndZeroLengthGuardedForJsonArrayBytes) {
   constexpr size_t kGuard = 16;
   constexpr uint8_t kSentinel = 0xCC;
 
@@ -623,6 +641,7 @@ TEST(WriteRowset, SetDescFieldNegativeAndZeroLengthGuardedForJsonArrayBytes) {
   // WCHAR.
   for (BQDataType bq_type :
        {BQDataType::kJson, BQDataType::kStruct, BQDataType::kArray}) {
+    SCOPED_TRACE(static_cast<int>(bq_type));
     StatementHandle stmt_handle = CreateStatementHandle();
     DescriptorHandle& ard =
         stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
@@ -631,20 +650,8 @@ TEST(WriteRowset, SetDescFieldNegativeAndZeroLengthGuardedForJsonArrayBytes) {
 
     std::vector<uint8_t> storage(kGuard * 2, kSentinel);
     SQLLEN octet_len_out = 99;
-    ASSERT_EQ(
-        SQL_SUCCESS,
-        SQLSetDescFieldInternal(
-            &ard, 1, SQL_DESC_CONCISE_TYPE,
-            reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(SQL_C_WCHAR)), 0));
-    ASSERT_EQ(SQL_SUCCESS,
-              SQLSetDescFieldInternal(
-                  &ard, 1, SQL_DESC_OCTET_LENGTH,
-                  reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(-1)), 0));
-    ASSERT_EQ(SQL_SUCCESS, SQLSetDescFieldInternal(&ard, 1, SQL_DESC_DATA_PTR,
-                                                   storage.data() + kGuard, 0));
-    ASSERT_EQ(SQL_SUCCESS,
-              SQLSetDescFieldInternal(&ard, 1, SQL_DESC_OCTET_LENGTH_PTR,
-                                      &octet_len_out, 0));
+    BindColViaSetDescField(ard, SQL_C_WCHAR, -1, storage.data() + kGuard,
+                           &octet_len_out);
 
     DSValue val;
     StringToDSValue(R"({"v":[{"v":"alpha"}]})", val);
@@ -654,6 +661,7 @@ TEST(WriteRowset, SetDescFieldNegativeAndZeroLengthGuardedForJsonArrayBytes) {
 
     StatusRecord status = WriteRowset(stmt_handle, 1, ard, ird);
     EXPECT_EQ(status.sql_state, SQLStates::k_HY090());
+    EXPECT_EQ(status.message, "Buffer length is negative");
     EXPECT_EQ(octet_len_out, 99);
     EXPECT_EQ(storage, std::vector<uint8_t>(kGuard * 2, kSentinel));
   }
@@ -669,20 +677,8 @@ TEST(WriteRowset, SetDescFieldNegativeAndZeroLengthGuardedForJsonArrayBytes) {
 
     std::vector<uint8_t> storage(kGuard * 2, kSentinel);
     SQLLEN octet_len_out = 99;
-    ASSERT_EQ(
-        SQL_SUCCESS,
-        SQLSetDescFieldInternal(
-            &ard, 1, SQL_DESC_CONCISE_TYPE,
-            reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(SQL_C_CHAR)), 0));
-    ASSERT_EQ(SQL_SUCCESS,
-              SQLSetDescFieldInternal(
-                  &ard, 1, SQL_DESC_OCTET_LENGTH,
-                  reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(0)), 0));
-    ASSERT_EQ(SQL_SUCCESS, SQLSetDescFieldInternal(&ard, 1, SQL_DESC_DATA_PTR,
-                                                   storage.data() + kGuard, 0));
-    ASSERT_EQ(SQL_SUCCESS,
-              SQLSetDescFieldInternal(&ard, 1, SQL_DESC_OCTET_LENGTH_PTR,
-                                      &octet_len_out, 0));
+    BindColViaSetDescField(ard, SQL_C_CHAR, 0, storage.data() + kGuard,
+                           &octet_len_out);
 
     DSValue val;
     StringToDSValue("SEVMTE9XT1JMRA==", val);
@@ -692,6 +688,7 @@ TEST(WriteRowset, SetDescFieldNegativeAndZeroLengthGuardedForJsonArrayBytes) {
 
     StatusRecord status = WriteRowset(stmt_handle, 1, ard, ird);
     EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(status.message, "String data, right truncated");
     EXPECT_EQ(octet_len_out, 0);
     EXPECT_EQ(storage, std::vector<uint8_t>(kGuard * 2, kSentinel));
   }

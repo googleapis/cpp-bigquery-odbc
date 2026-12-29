@@ -1395,8 +1395,11 @@ odbc_internal::StatusRecord ConvertFromDateDSValue(DSValue const& src_dsval,
 }
 
 namespace {
-StatusRecord ConvertUtf8StringToWCharOutputBuffer(std::string const& src_str,
-                                                  DataBuffer& dest_data,
+// Converts UTF-8 `src_str` to the active wire wide encoding into `dest_data`
+// (where `dest_data.buflen` is in bytes), returning `HY090` for null/negative
+// buffers and `22003` via `WStrToOutputBufferResponse` when undersized.
+StatusRecord ConvertUtf8StringToWCharOutputBuffer(std::string_view src_str,
+                                                  DataBuffer const& dest_data,
                                                   char const* caller_name) {
   if (!dest_data.buf) {
     LOG(ERROR) << caller_name << ":: Destination buffer is null.";
@@ -1416,9 +1419,9 @@ StatusRecord ConvertUtf8StringToWCharOutputBuffer(std::string const& src_str,
       dest_data.buflen / static_cast<SQLLEN>(WireWcharSize());
   auto src_len = static_cast<SQLINTEGER>(wide_string->length());
   SQLINTEGER required_chars = src_len + 1;
-  return WStrToOutputBufferResponse(
-      wide_string.GetValue(), dest_data.buf, wchar_capacity, src_len,
-      required_chars, reinterpret_cast<SQLLEN*>(dest_data.result_len));
+  return WStrToOutputBufferResponse(wide_string.GetValue(), dest_data.buf,
+                                    wchar_capacity, src_len, required_chars,
+                                    dest_data.result_len);
 }
 }  // namespace
 
