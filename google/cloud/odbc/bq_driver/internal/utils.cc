@@ -879,9 +879,8 @@ namespace {
 
 // Finds the matching unescaped closing brace '}' for the opening brace at
 // `open_brace_pos`, treating doubled "}}" as an escaped literal '}'.
-// Returns std::string::npos if no unescaped closing brace is found.
-std::size_t FindClosingBrace(std::string const& str,
-                             std::size_t open_brace_pos) {
+// Returns std::string_view::npos if no unescaped closing brace is found.
+std::size_t FindClosingBrace(std::string_view str, std::size_t open_brace_pos) {
   std::size_t i = open_brace_pos + 1;
   while (i < str.size()) {
     if (str[i] == '}') {
@@ -893,7 +892,42 @@ std::size_t FindClosingBrace(std::string const& str,
     }
     ++i;
   }
-  return std::string::npos;
+  return std::string_view::npos;
+}
+
+// Finds the matching closing brace '}' for a legacy JSON-valued attribute
+// starting at `open_brace_pos` (which uses raw nested JSON braces rather than
+// ODBC "}}" escaping). Tracks JSON string literals so braces inside strings
+// do not alter nesting depth. Returns std::string_view::npos if unclosed.
+std::size_t FindJsonClosingBrace(std::string_view str,
+                                 std::size_t open_brace_pos) {
+  int brace_depth = 1;
+  bool in_string = false;
+  bool escaped = false;
+  for (std::size_t i = open_brace_pos + 1; i < str.size(); ++i) {
+    char const ch = str[i];
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    if (ch == '"') {
+      in_string = true;
+    } else if (ch == '{') {
+      ++brace_depth;
+    } else if (ch == '}') {
+      --brace_depth;
+      if (brace_depth == 0) {
+        return i;
+      }
+    }
+  }
+  return std::string_view::npos;
 }
 
 // Unescapes doubled "}}" sequences to a single '}' within
@@ -918,8 +952,9 @@ std::string UnescapeBracedValue(std::string const& str, std::size_t begin_pos,
 // Known JSON-valued attributes that historically accept raw JSON wrapped in a
 // single pair of outer braces without ODBC "}}" escaping (e.g.,
 // BYOID_CREDENTIALSOURCE={{"file":"..."}}).
-bool IsLegacyJsonAttribute(std::string const& upper_field) {
-  return upper_field == "BYOID_CREDENTIALSOURCE";
+bool IsLegacyJsonAttribute(std::string_view key) {
+  return absl::EqualsIgnoreCase(absl::StripAsciiWhitespace(key),
+                                "BYOID_CREDENTIALSOURCE");
 }
 
 }  // namespace
@@ -990,20 +1025,13 @@ std::string RedactConnectionString(std::string_view conn_str) {
 
     if (IsSensitiveConnectionAttribute(key) && val_scan < len &&
         conn_str[val_scan] == '{') {
-      int brace_depth = 1;
-      ++val_scan;
-      while (val_scan < len && brace_depth > 0) {
-        if (conn_str[val_scan] == '{') {
-          ++brace_depth;
-        } else if (conn_str[val_scan] == '}') {
-          if (brace_depth == 1 && val_scan + 1 < len &&
-              conn_str[val_scan + 1] == '}') {
-            val_scan += 2;
-            continue;
-          }
-          --brace_depth;
-        }
-        ++val_scan;
+      std::size_t const closing_brace =
+          IsLegacyJsonAttribute(key) ? FindJsonClosingBrace(conn_str, val_scan)
+                                     : FindClosingBrace(conn_str, val_scan);
+      if (closing_brace == std::string_view::npos) {
+        val_scan = len;
+      } else {
+        val_scan = closing_brace + 1;
       }
     }
 
