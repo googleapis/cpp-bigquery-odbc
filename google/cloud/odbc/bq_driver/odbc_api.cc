@@ -4246,20 +4246,16 @@ SQLRETURN SQLSetPos(SQLHSTMT statementHandle, SQLSETPOSIROW rowNumber,
 ////////////////////////////////////////////////////////////////////////////////////////////
 SQLRETURN SQL_API SQLBulkOperations(SQLHSTMT statementHandle,
                                     SQLSMALLINT operation) try {
-  SQLRETURN rc = SQL_SUCCESS;
   HandleLock lock(statementHandle, SQL_HANDLE_STMT);
   if (!lock.isLocked()) {
     HandleLockError(SQL_HANDLE_STMT, statementHandle, "SQLBulkOperations");
     return SQL_ERROR;
   }
-
-  // Call to Trace function entry in odbc_trace.h if tracing is enabled.
+  InitializeTracing("SQLBulkOperations");
 
   // Call to internal function for SQLBulkOperations in odbc_sql_requests.h.
-
-  // Call to Trace function exit in odbc_trace.h if tracing is enabled.
-
-  return rc;
+  return google::cloud::odbc_bq_driver::SQLBulkOperationsInternal(
+      statementHandle, operation);
 } catch (...) {
   return ReportApiException(SQL_HANDLE_STMT, statementHandle,
                             "SQLBulkOperations");
