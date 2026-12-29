@@ -93,8 +93,9 @@ RUN curl -fsSL https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.gz | \
 ENV VCPKG_ROOT=/vcpkg
 
 COPY ./etc/vcpkg-version.txt /tmp/vcpkg-version.txt
-RUN VCPKG_VERSION=$(cat /tmp/vcpkg-version.txt) && \
-    git clone --branch $VCPKG_VERSION https://github.com/microsoft/vcpkg.git $VCPKG_ROOT
+RUN VCPKG_VERSION=$(tr -d '[:space:]' </tmp/vcpkg-version.txt) && \
+    git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT" && \
+    git -C "$VCPKG_ROOT" checkout "$VCPKG_VERSION"
 WORKDIR $VCPKG_ROOT
 RUN ./bootstrap-vcpkg.sh -disableMetrics
 

@@ -50,7 +50,7 @@ jobs:
         id: dynamic
         shell: bash
         run: |
-          echo "vcpkg-version=$(cat ci/etc/vcpkg-version.txt)" >> "${GITHUB_OUTPUT}"
+          echo "vcpkg-version=$(tr -d '[:space:]' < ci/etc/vcpkg-version.txt)" >> "${GITHUB_OUTPUT}"
 
       - name: Install bash >= 5.x and Ninja
         run: brew install bash ninja
@@ -76,7 +76,8 @@ jobs:
         env:
           VCPKG_VERSION: ${{ steps.dynamic.outputs.vcpkg-version }}
         run: |
-          git clone --branch "$VCPKG_VERSION" https://github.com/microsoft/vcpkg.git
+          git clone https://github.com/microsoft/vcpkg.git
+          git -C vcpkg checkout "$VCPKG_VERSION"
           vcpkg/bootstrap-vcpkg.sh -disableMetrics
 
       - name: Install iODBC

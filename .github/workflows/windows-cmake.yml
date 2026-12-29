@@ -58,7 +58,7 @@ jobs:
       id: dynamic
       shell: bash
       run: |
-        echo "vcpkg-version=$(cat ci/etc/vcpkg-version.txt)" >> "${GITHUB_OUTPUT}"
+        echo "vcpkg-version=$(tr -d '[:space:]' < ci/etc/vcpkg-version.txt)" >> "${GITHUB_OUTPUT}"
         echo "VCPKG_BINARY_SOURCES=clear;files,${{ runner.temp }}/vcpkg-cache,readwrite" >> "${GITHUB_ENV}"
 
 
@@ -88,7 +88,8 @@ jobs:
         cd "${TEMP}"
         mkdir .build
         cd .build
-        git clone --branch "$VCPKG_VERSION" https://github.com/microsoft/vcpkg.git
+        git clone https://github.com/microsoft/vcpkg.git
+        git -C vcpkg checkout "$VCPKG_VERSION"
         ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
     - name: Restore vcpkg binaries cache
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

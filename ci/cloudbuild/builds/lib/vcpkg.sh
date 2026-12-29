@@ -33,7 +33,7 @@ function vcpkg::bootstrap() {
   fi
 
   local vcpkg_version
-  vcpkg_version="$(cat "${version_file}")"
+  vcpkg_version="$(tr -d '[:space:]' <"${version_file}")"
   export VCPKG_VERSION="${vcpkg_version}"
   export VCPKG_ROOT="${VCPKG_ROOT:-/vcpkg}"
   io::log "Using VCPKG_VERSION=${VCPKG_VERSION} (VCPKG_ROOT=${VCPKG_ROOT})"
@@ -43,9 +43,10 @@ function vcpkg::bootstrap() {
   fi
 
   rm -rf "${VCPKG_ROOT}"
-  git clone --branch "${VCPKG_VERSION}" https://github.com/microsoft/vcpkg.git "${VCPKG_ROOT}"
+  git clone https://github.com/microsoft/vcpkg.git "${VCPKG_ROOT}"
   (
     cd "${VCPKG_ROOT}" || exit 1
+    git checkout "${VCPKG_VERSION}"
     ./bootstrap-vcpkg.sh -disableMetrics
   )
 }
