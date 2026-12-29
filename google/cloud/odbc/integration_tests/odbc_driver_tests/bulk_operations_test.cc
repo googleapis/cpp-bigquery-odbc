@@ -152,11 +152,14 @@ TEST(BulkOperationsTest, SQLBulkOperations_Add) {
 
   // Existing driver parity: Existing driver does NOT support SQLBulkOperations.
   // Windows Driver Manager returns IM001 (Driver does not support this function),
-  // while unixODBC returns 24000 (Invalid cursor state).
+  // while iODBC returns 24000 (Invalid cursor state).
   EXPECT_EQ(rc, SQL_ERROR);
   std::string sql_state = GetStatementSqlState(conn->hstmt);
-  EXPECT_TRUE(sql_state == "24000" || sql_state == "IM001")
-      << "Expected 24000 (unixODBC) or IM001 (Windows DM), got: " << sql_state;
+#ifdef _WIN32
+  EXPECT_EQ(sql_state, "IM001");
+#else
+  EXPECT_EQ(sql_state, "24000");
+#endif
 
   // Clean up cursor and test table
   SQLCloseCursor(conn->hstmt);
@@ -182,24 +185,33 @@ TEST(BulkOperationsTest, SQLBulkOperations_BookmarkOperations_NotSupported) {
   rc = SQLBulkOperations(conn->hstmt, SQL_UPDATE_BY_BOOKMARK);
   EXPECT_EQ(rc, SQL_ERROR);
   std::string sql_state = GetStatementSqlState(conn->hstmt);
-  // Existing driver: unixODBC returns HYC00 (Optional feature not implemented),
+  // Existing driver: iODBC returns HYC00 (Optional feature not implemented),
   // while Windows Driver Manager returns IM001 (Driver does not support this function).
-  EXPECT_TRUE(sql_state == "HYC00" || sql_state == "IM001")
-      << "Expected HYC00 or IM001, got: " << sql_state;
+#ifdef _WIN32
+  EXPECT_EQ(sql_state, "IM001");
+#else
+  EXPECT_EQ(sql_state, "HYC00");
+#endif
 
   // Test SQL_DELETE_BY_BOOKMARK
   rc = SQLBulkOperations(conn->hstmt, SQL_DELETE_BY_BOOKMARK);
   EXPECT_EQ(rc, SQL_ERROR);
   sql_state = GetStatementSqlState(conn->hstmt);
-  EXPECT_TRUE(sql_state == "HYC00" || sql_state == "IM001")
-      << "Expected HYC00 or IM001, got: " << sql_state;
+#ifdef _WIN32
+  EXPECT_EQ(sql_state, "IM001");
+#else
+  EXPECT_EQ(sql_state, "HYC00");
+#endif
 
   // Test SQL_FETCH_BY_BOOKMARK
   rc = SQLBulkOperations(conn->hstmt, SQL_FETCH_BY_BOOKMARK);
   EXPECT_EQ(rc, SQL_ERROR);
   sql_state = GetStatementSqlState(conn->hstmt);
-  EXPECT_TRUE(sql_state == "HYC00" || sql_state == "IM001")
-      << "Expected HYC00 or IM001, got: " << sql_state;
+#ifdef _WIN32
+  EXPECT_EQ(sql_state, "IM001");
+#else
+  EXPECT_EQ(sql_state, "HYC00");
+#endif
 
   SQLCloseCursor(conn->hstmt);
   EXPECT_EQ(Disconnect(conn), SQL_SUCCESS);
@@ -224,8 +236,7 @@ TEST(BulkOperationsTest, SQLBulkOperations_InvalidOperation) {
   EXPECT_EQ(rc, SQL_ERROR);
 
   std::string sql_state = GetStatementSqlState(conn->hstmt);
-  // Both existing driver and Google driver: ODBC Driver Manager validates the operation
-  // code and returns HY092 (Invalid attribute/option identifier).
+  // The Windows DM and iODBC validate the operation code and return HY092.
   EXPECT_EQ(sql_state, "HY092");
 
   SQLCloseCursor(conn->hstmt);
