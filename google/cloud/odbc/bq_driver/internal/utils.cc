@@ -966,7 +966,7 @@ bool IsSensitiveConnectionAttribute(std::string_view key) {
          absl::EqualsIgnoreCase(trimmed, "PROXYPWD") ||
          absl::EqualsIgnoreCase(trimmed, "REFRESHTOKEN") ||
          absl::EqualsIgnoreCase(trimmed, "CLIENTSECRET") ||
-         absl::EqualsIgnoreCase(trimmed, "BYOID_CREDENTIALSOURCE") ||
+         IsLegacyJsonAttribute(trimmed) ||
          absl::EndsWithIgnoreCase(trimmed, "_ENC");
 }
 

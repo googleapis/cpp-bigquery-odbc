@@ -2321,6 +2321,12 @@ TEST(ConnectionRedaction,
       RedactConnectionString(
           R"(BYOID_CREDENTIALSOURCE={{"file":"/tmp/a}b;c.txt"}};DSN=MyDsn)"),
       "BYOID_CREDENTIALSOURCE=****;DSN=MyDsn");
+  EXPECT_EQ(RedactConnectionString(
+                R"(BYOID_CredentialSource={"k":"a\"}b;c"};DSN=MyDsn)"),
+            "BYOID_CredentialSource=****;DSN=MyDsn");
+  EXPECT_EQ(
+      RedactConnectionString(R"(BYOID_CredentialSource={"k":"a\\"};DSN=MyDsn)"),
+      "BYOID_CredentialSource=****;DSN=MyDsn");
   // Non-JSON braced secrets use flat FindClosingBrace semantics (ignoring '{'
   // inside the value and honoring "}}" escapes) so they neither end redaction
   // prematurely nor swallow trailing attributes.

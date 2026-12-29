@@ -15,7 +15,9 @@
 #include "google/cloud/odbc/bq_driver/odbc_windows.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_internal_commons.h"
 #include <gtest/gtest.h>
+#include <initializer_list>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace google::cloud::odbc_bq_driver {
@@ -126,30 +128,42 @@ TEST(ConfigDSNInternal, SemicolonInDescriptionSucceeds) {
   EXPECT_EQ(it->second, "Dept A; Dept B");
 }
 
+namespace {
+
+std::string MakeDsnAttributes(std::initializer_list<std::string_view> entries) {
+  std::string attrs;
+  for (std::string_view entry : entries) {
+    attrs.append(entry);
+    attrs.push_back('\0');
+  }
+  attrs.push_back('\0');
+  return attrs;
+}
+
+struct ScopedDsnCleanup {
+  std::string driver;
+  std::string attributes;
+  ~ScopedDsnCleanup() {
+    EXPECT_TRUE(ConfigDSNInternal(NULL, ODBC_REMOVE_DSN, driver.c_str(),
+                                  attributes.c_str()));
+  }
+};
+
+}  // namespace
+
 TEST(ConfigDSNInternal, PreservesProxyPwdEncWithoutDoubleEncryption) {
   using google::cloud::odbc_bq_driver_internal::DecryptPassword;
   using google::cloud::odbc_bq_driver_internal::EncryptPassword;
 
-  LPCSTR lpsz_driver = "ODBC Driver for BigQuery";
+  std::string const driver = "ODBC Driver for BigQuery";
   std::string const encrypted_pwd = EncryptPassword("proxy-secret");
   ASSERT_FALSE(encrypted_pwd.empty());
 
-  std::string attrs = "DSN=ProxyEncPreserveTestDsn";
-  attrs.push_back('\0');
-  attrs += "ProxyPwd_Enc=" + encrypted_pwd;
-  attrs.push_back('\0');
-  attrs.push_back('\0');
-
-  bool added = ConfigDSNInternal(NULL, ODBC_ADD_DSN, lpsz_driver, attrs.data());
-  ASSERT_TRUE(added);
-
-  struct ScopedDsnCleanup {
-    LPCSTR driver;
-    LPCSTR attributes;
-    ~ScopedDsnCleanup() {
-      EXPECT_TRUE(ConfigDSNInternal(NULL, ODBC_REMOVE_DSN, driver, attributes));
-    }
-  } cleanup{lpsz_driver, attrs.data()};
+  std::string const attrs = MakeDsnAttributes(
+      {"DSN=ProxyEncPreserveTestDsn", "ProxyPwd_Enc=" + encrypted_pwd});
+  ASSERT_TRUE(
+      ConfigDSNInternal(NULL, ODBC_ADD_DSN, driver.c_str(), attrs.data()));
+  ScopedDsnCleanup cleanup{driver, attrs};
 
   auto status = GetDsnSectionWin("ProxyEncPreserveTestDsn");
   ASSERT_TRUE(status.Ok());
@@ -161,25 +175,28 @@ TEST(ConfigDSNInternal, PreservesProxyPwdEncWithoutDoubleEncryption) {
   auto decrypted = DecryptPassword(it->second);
   ASSERT_TRUE(decrypted.Ok());
   EXPECT_EQ(*decrypted, "proxy-secret");
+
+  // Re-configuring via silent ODBC_CONFIG_DSN also preserves ProxyPwd_Enc.
+  ASSERT_TRUE(
+      ConfigDSNInternal(NULL, ODBC_CONFIG_DSN, driver.c_str(), attrs.data()));
+  auto updated_status = GetDsnSectionWin("ProxyEncPreserveTestDsn");
+  ASSERT_TRUE(updated_status.Ok());
+  ASSERT_NE(*updated_status, nullptr);
+  auto const updated_it = (*updated_status)->find("ProxyPwd_Enc");
+  ASSERT_NE(updated_it, (*updated_status)->end());
+  EXPECT_EQ(updated_it->second, encrypted_pwd);
 }
 
 TEST(ConfigDSNInternal, EncryptsProxyPwdIntoProxyPwdEnc) {
   using google::cloud::odbc_bq_driver_internal::DecryptPassword;
+  using google::cloud::odbc_bq_driver_internal::EncryptPassword;
 
-  LPCSTR lpsz_driver = "ODBC Driver for BigQuery";
-  LPCSTR lpsz_attributes =
-      "DSN=ProxyEncPopulateTestDsn\0ProxyPwd=proxy-secret\0\0";
-  bool added =
-      ConfigDSNInternal(NULL, ODBC_ADD_DSN, lpsz_driver, lpsz_attributes);
-  ASSERT_TRUE(added);
-
-  struct ScopedDsnCleanup {
-    LPCSTR driver;
-    LPCSTR attributes;
-    ~ScopedDsnCleanup() {
-      EXPECT_TRUE(ConfigDSNInternal(NULL, ODBC_REMOVE_DSN, driver, attributes));
-    }
-  } cleanup{lpsz_driver, lpsz_attributes};
+  std::string const driver = "ODBC Driver for BigQuery";
+  std::string const attrs = MakeDsnAttributes(
+      {"DSN=ProxyEncPopulateTestDsn", "ProxyPwd=proxy-secret"});
+  ASSERT_TRUE(
+      ConfigDSNInternal(NULL, ODBC_ADD_DSN, driver.c_str(), attrs.data()));
+  ScopedDsnCleanup cleanup{driver, attrs};
 
   auto status = GetDsnSectionWin("ProxyEncPopulateTestDsn");
   ASSERT_TRUE(status.Ok());
@@ -191,6 +208,23 @@ TEST(ConfigDSNInternal, EncryptsProxyPwdIntoProxyPwdEnc) {
   auto decrypted = DecryptPassword(it->second);
   ASSERT_TRUE(decrypted.Ok());
   EXPECT_EQ(*decrypted, "proxy-secret");
+
+  // When both ProxyPwd and ProxyPwd_Enc are passed, ProxyPwd takes precedence.
+  std::string const stale_enc = EncryptPassword("stale-secret");
+  ASSERT_FALSE(stale_enc.empty());
+  std::string const override_attrs =
+      MakeDsnAttributes({"DSN=ProxyEncPopulateTestDsn", "ProxyPwd=new-secret",
+                         "ProxyPwd_Enc=" + stale_enc});
+  ASSERT_TRUE(ConfigDSNInternal(NULL, ODBC_CONFIG_DSN, driver.c_str(),
+                                override_attrs.data()));
+  auto override_status = GetDsnSectionWin("ProxyEncPopulateTestDsn");
+  ASSERT_TRUE(override_status.Ok());
+  ASSERT_NE(*override_status, nullptr);
+  auto const override_it = (*override_status)->find("ProxyPwd_Enc");
+  ASSERT_NE(override_it, (*override_status)->end());
+  auto override_decrypted = DecryptPassword(override_it->second);
+  ASSERT_TRUE(override_decrypted.Ok());
+  EXPECT_EQ(*override_decrypted, "new-secret");
 }
 
 TEST(ConvertLogLevel, ValidateLogLevelConversion) {
