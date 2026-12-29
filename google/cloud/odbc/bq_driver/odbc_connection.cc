@@ -100,6 +100,35 @@ void StripSkipHtapiArrowValidationKey(Section& section,
     }
   }
 }
+
+Section UppercaseSectionKeys(Section const& section) {
+  Section upper;
+  for (auto const& [key, value] : section) {
+    std::string upper_key = key;
+    GetUpperStr(upper_key);
+    upper[std::move(upper_key)] = value;
+  }
+  return upper;
+}
+
+std::optional<StatusRecord> CheckByoidHostPolicy(
+    Section const& conn_str_upper_params,
+    Section const& effective_upper_section, std::string const& dsn_name,
+    std::string_view caller, std::optional<ByoidHostPolicy>& resolved_policy) {
+  if (!RequiresByoidHostPolicyCheck(conn_str_upper_params,
+                                    effective_upper_section)) {
+    return std::nullopt;
+  }
+  resolved_policy = GetByoidHostPolicy();
+  StatusRecord status =
+      ValidateByoidHostPolicy(conn_str_upper_params, effective_upper_section,
+                              dsn_name, *resolved_policy);
+  if (!status.ok()) {
+    LOG(ERROR) << caller << "::ValidateByoidHostPolicy:: " << status.message;
+    return status;
+  }
+  return std::nullopt;
+}
 }  // namespace
 
 /////////////////////////////
@@ -231,23 +260,15 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
   }
 
   auto connection_params = *connection_params_status;
-  Section conn_str_upper_params;
-  for (auto const& [key, value] : connection_params) {
-    std::string upper_key = key;
-    GetUpperStr(upper_key);
-    conn_str_upper_params[std::move(upper_key)] = value;
-  }
-  std::string dsn_name = conn_str_upper_params["DSN"];
-  if (RequiresByoidHostPolicyCheck(conn_str_upper_params,
-                                   conn_str_upper_params)) {
-    ByoidHostPolicy const policy = GetByoidHostPolicy();
-    StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
-        conn_str_upper_params, conn_str_upper_params, dsn_name, policy);
-    if (!byoid_policy_status.ok()) {
-      LOG(ERROR) << "HandleDriverPrompt::ValidateByoidHostPolicy:: "
-                 << byoid_policy_status.message;
-      return LogAndReturnCode(*handle_ref, byoid_policy_status);
-    }
+  Section const conn_str_upper_params = UppercaseSectionKeys(connection_params);
+  auto const dsn_it = conn_str_upper_params.find("DSN");
+  std::string const dsn_name =
+      (dsn_it != conn_str_upper_params.end()) ? dsn_it->second : std::string{};
+  std::optional<ByoidHostPolicy> pre_dialog_policy;
+  if (auto policy_err = CheckByoidHostPolicy(
+          conn_str_upper_params, conn_str_upper_params, dsn_name,
+          "HandleDriverPrompt", pre_dialog_policy)) {
+    return LogAndReturnCode(*handle_ref, *policy_err);
   }
 
   DriverForm form(window_handle);
@@ -259,6 +280,8 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
       auto section = section_status.GetValue();
       (*section)["DSN"] = dsn_name;
       form.SetValues(*section);
+      form.GetAdvanceOptions()->SetValues(*section);
+      form.GetProxyOptions()->SetValues(*section);
     }
   }
 
@@ -304,11 +327,7 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
   if (!effective_dsn_name.empty()) {
     auto stored_status = GetDsnSection(effective_dsn_name);
     if (stored_status.Ok()) {
-      for (auto const& [key, value] : *(*stored_status)) {
-        std::string upper_key = key;
-        GetUpperStr(upper_key);
-        stored_dsn_upper[std::move(upper_key)] = value;
-      }
+      stored_dsn_upper = UppercaseSectionKeys(*(*stored_status));
       stored_dsn_upper_ptr = &stored_dsn_upper;
     }
   }
@@ -316,16 +335,10 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
   Section const prompt_overrides = BuildDriverPromptPolicyOverrides(
       conn_str_upper_params, dsn_section, stored_dsn_upper_ptr);
   std::optional<ByoidHostPolicy> resolved_byoid_policy;
-  if (RequiresByoidHostPolicyCheck(prompt_overrides, dsn_section)) {
-    resolved_byoid_policy = GetByoidHostPolicy();
-    StatusRecord byoid_policy_status =
-        ValidateByoidHostPolicy(prompt_overrides, dsn_section,
-                                effective_dsn_name, *resolved_byoid_policy);
-    if (!byoid_policy_status.ok()) {
-      LOG(ERROR) << "HandleDriverPrompt::ValidateByoidHostPolicy:: "
-                 << byoid_policy_status.message;
-      return LogAndReturnCode(*handle_ref, byoid_policy_status);
-    }
+  if (auto policy_err = CheckByoidHostPolicy(
+          prompt_overrides, dsn_section, effective_dsn_name,
+          "HandleDriverPrompt", resolved_byoid_policy)) {
+    return LogAndReturnCode(*handle_ref, *policy_err);
   }
 
   handle_ref->SetUp(dsn_section, effective_dsn_name);
@@ -476,15 +489,10 @@ SQLRETURN SQLDriverConnectInternal(SQLHDBC conn_handle, SQLHWND window_handle,
   }
   ApplyMaxThreadsFromSection(dsn_section);
   std::optional<ByoidHostPolicy> resolved_byoid_policy;
-  if (RequiresByoidHostPolicyCheck(conn_str_params, dsn_section)) {
-    resolved_byoid_policy = GetByoidHostPolicy();
-    StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
-        conn_str_params, dsn_section, dsn_name, *resolved_byoid_policy);
-    if (!byoid_policy_status.ok()) {
-      LOG(ERROR) << "SQLDriverConnect::ValidateByoidHostPolicy:: "
-                 << byoid_policy_status.message;
-      return LogAndReturnCode(*handle_ref, byoid_policy_status);
-    }
+  if (auto policy_err =
+          CheckByoidHostPolicy(conn_str_params, dsn_section, dsn_name,
+                               "SQLDriverConnect", resolved_byoid_policy)) {
+    return LogAndReturnCode(*handle_ref, *policy_err);
   }
   // Populate the DSN info inside the handle.
   // This wasn't being called before.
@@ -575,15 +583,9 @@ SQLRETURN SQLConnectInternal(SQLHDBC conn_handle, SQLCHAR* server_name,
     dsn_section["KEYFILEPATH"] = auth_string_str;
   }
   std::optional<ByoidHostPolicy> resolved_byoid_policy;
-  if (RequiresByoidHostPolicyCheck({}, dsn_section)) {
-    resolved_byoid_policy = GetByoidHostPolicy();
-    StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
-        {}, dsn_section, dsn_name, *resolved_byoid_policy);
-    if (!byoid_policy_status.ok()) {
-      LOG(ERROR) << "SQLConnect::ValidateByoidHostPolicy:: "
-                 << byoid_policy_status.message;
-      return LogAndReturnCode(handle_ref, byoid_policy_status);
-    }
+  if (auto policy_err = CheckByoidHostPolicy(
+          {}, dsn_section, dsn_name, "SQLConnect", resolved_byoid_policy)) {
+    return LogAndReturnCode(handle_ref, *policy_err);
   }
   // Populate the DSN info inside the handle.
   // This wasn't being called before.
@@ -765,15 +767,10 @@ SQLRETURN SQLBrowseConnectInternal(SQLHDBC conn_handle, SQLCHAR* in_conn_str,
     }
   }
   std::optional<ByoidHostPolicy> resolved_byoid_policy;
-  if (RequiresByoidHostPolicyCheck(conn_str_params, dsn_section)) {
-    resolved_byoid_policy = GetByoidHostPolicy();
-    StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
-        conn_str_params, dsn_section, dsn_name, *resolved_byoid_policy);
-    if (!byoid_policy_status.ok()) {
-      LOG(ERROR) << "SQLBrowseConnect::ValidateByoidHostPolicy:: "
-                 << byoid_policy_status.message;
-      return LogAndReturnCode(*handle_ref, byoid_policy_status);
-    }
+  if (auto policy_err =
+          CheckByoidHostPolicy(conn_str_params, dsn_section, dsn_name,
+                               "SQLBrowseConnect", resolved_byoid_policy)) {
+    return LogAndReturnCode(*handle_ref, *policy_err);
   }
   handle_ref->SetUp(dsn_section, dsn_name);
   auto missing_att_str = GetMissingAttributesStr(handle_ref);

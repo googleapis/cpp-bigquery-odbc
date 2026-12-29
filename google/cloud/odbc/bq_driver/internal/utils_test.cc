@@ -2813,6 +2813,23 @@ TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
           .ok());
 }
 
+TEST(ByoidHostPolicy, ParseDriverFormOAuthMechanismMapsDisplayNames) {
+  EXPECT_EQ(ParseDriverFormOAuthMechanism("Service Authentication"),
+            google::cloud::odbc_bigquery_client_interface::OauthMechanism::
+                kServiceAccount);
+  EXPECT_EQ(ParseDriverFormOAuthMechanism("User Authentication"),
+            google::cloud::odbc_bigquery_client_interface::OauthMechanism::
+                kUserAccount);
+  EXPECT_EQ(ParseDriverFormOAuthMechanism("Application Default Credentials"),
+            google::cloud::odbc_bigquery_client_interface::OauthMechanism::
+                kApplicationDefault);
+  EXPECT_EQ(ParseDriverFormOAuthMechanism("External Account Authentication"),
+            google::cloud::odbc_bigquery_client_interface::OauthMechanism::
+                kExternalUser);
+  EXPECT_FALSE(ParseDriverFormOAuthMechanism("4").has_value());
+  EXPECT_FALSE(ParseDriverFormOAuthMechanism("").has_value());
+}
+
 TEST(ByoidHostPolicy, NormalizeDriverFormOAuthMechanismMapsDisplayNames) {
   EXPECT_EQ(NormalizeDriverFormOAuthMechanism("Service Authentication"), "0");
   EXPECT_EQ(NormalizeDriverFormOAuthMechanism("User Authentication"), "1");
@@ -2856,6 +2873,30 @@ TEST(ByoidHostPolicy, BuildDriverPromptPolicyOverridesEnforcesDsnOnly) {
               SQLStates::k_HY000());
   }
 
+  // Case-insensitive ENABLEGCD ("TRUE" vs "1", "false" vs "") matches.
+  {
+    Section const dsn_false_gcd = {
+        {"DSN", "MyExtDsn"},
+        {"OAUTHMECHANISM", "4"},
+        {"KEYFILEPATH", "/etc/external_account.json"},
+        {"ENABLEGCD", "false"},
+    };
+    Section const prompt_gcd_empty = {
+        {"DSN", "MyExtDsn"},
+        {"OAUTHMECHANISM", "4"},
+        {"KEYFILEPATH", "/etc/external_account.json"},
+        {"ENABLEGCD", ""},
+    };
+    EXPECT_TRUE(
+        BuildDriverPromptPolicyOverrides({}, prompt_gcd_empty, &dsn_false_gcd)
+            .empty());
+    Section prompt_gcd_upper = unmodified_prompt;
+    prompt_gcd_upper["ENABLEGCD"] = "TRUE";
+    EXPECT_TRUE(
+        BuildDriverPromptPolicyOverrides({}, prompt_gcd_upper, &stored_dsn)
+            .empty());
+  }
+
   // Unset ENABLEGCD in stored DSN matches "0" from dialog checkbox.
   {
     Section const dsn_no_gcd = {
@@ -2880,28 +2921,34 @@ TEST(ByoidHostPolicy, BuildDriverPromptPolicyOverridesEnforcesDsnOnly) {
 
   // Prompt modification of KeyFilePath, UniverseDomain, EnableGCD, or
   // OAuthMechanism is caught under dsn_only.
-  for (Section const& modified_prompt : {
-           Section{{"DSN", "MyExtDsn"},
-                   {"OAUTHMECHANISM", "4"},
-                   {"KEYFILEPATH", "/tmp/attacker.json"},
-                   {"UNIVERSEDOMAIN", "tpc.example.com"},
-                   {"ENABLEGCD", "1"}},
-           Section{{"DSN", "MyExtDsn"},
-                   {"OAUTHMECHANISM", "4"},
-                   {"KEYFILEPATH", "/etc/external_account.json"},
-                   {"UNIVERSEDOMAIN", "evil.example"},
-                   {"ENABLEGCD", "1"}},
-           Section{{"DSN", "MyExtDsn"},
-                   {"OAUTHMECHANISM", "4"},
-                   {"KEYFILEPATH", "/etc/external_account.json"},
-                   {"UNIVERSEDOMAIN", ""},
-                   {"ENABLEGCD", "1"}},
-           Section{{"DSN", "MyExtDsn"},
-                   {"OAUTHMECHANISM", "4"},
-                   {"KEYFILEPATH", "/etc/external_account.json"},
-                   {"UNIVERSEDOMAIN", "tpc.example.com"},
-                   {"ENABLEGCD", "0"}},
+  for (auto const& [label, modified_prompt] :
+       std::vector<std::pair<char const*, Section>>{
+           {"changed_keyfilepath",
+            {{"DSN", "MyExtDsn"},
+             {"OAUTHMECHANISM", "4"},
+             {"KEYFILEPATH", "/tmp/attacker.json"},
+             {"UNIVERSEDOMAIN", "tpc.example.com"},
+             {"ENABLEGCD", "1"}}},
+           {"changed_universe_domain",
+            {{"DSN", "MyExtDsn"},
+             {"OAUTHMECHANISM", "4"},
+             {"KEYFILEPATH", "/etc/external_account.json"},
+             {"UNIVERSEDOMAIN", "evil.example"},
+             {"ENABLEGCD", "1"}}},
+           {"cleared_universe_domain",
+            {{"DSN", "MyExtDsn"},
+             {"OAUTHMECHANISM", "4"},
+             {"KEYFILEPATH", "/etc/external_account.json"},
+             {"UNIVERSEDOMAIN", ""},
+             {"ENABLEGCD", "1"}}},
+           {"changed_enable_gcd",
+            {{"DSN", "MyExtDsn"},
+             {"OAUTHMECHANISM", "4"},
+             {"KEYFILEPATH", "/etc/external_account.json"},
+             {"UNIVERSEDOMAIN", "tpc.example.com"},
+             {"ENABLEGCD", "0"}}},
        }) {
+    SCOPED_TRACE(label);
     Section const overrides =
         BuildDriverPromptPolicyOverrides({}, modified_prompt, &stored_dsn);
     EXPECT_EQ(ValidateByoidHostPolicy(overrides, modified_prompt, "MyExtDsn",
@@ -2930,10 +2977,13 @@ TEST(ByoidHostPolicy, BuildDriverPromptPolicyOverridesEnforcesDsnOnly) {
               SQLStates::k_HY000());
   }
 
-  // DSN-less or non-existent DSN prompt input is blocked under dsn_only.
+  // DSN-less or non-existent DSN prompt input is blocked under dsn_only, even
+  // if conn_str_upper_params contained an empty KEYFILEPATH="".
   {
-    Section const overrides =
-        BuildDriverPromptPolicyOverrides({}, unmodified_prompt, nullptr);
+    Section const empty_key_conn = {{"KEYFILEPATH", ""}};
+    Section const overrides = BuildDriverPromptPolicyOverrides(
+        empty_key_conn, unmodified_prompt, nullptr);
+    EXPECT_EQ(overrides.at("KEYFILEPATH"), "/etc/external_account.json");
     EXPECT_EQ(ValidateByoidHostPolicy(overrides, unmodified_prompt, "",
                                       ByoidHostPolicy::kDsnOnly)
                   .sql_state,
@@ -2959,5 +3009,53 @@ TEST(ByoidHostPolicy, BuildDriverPromptPolicyOverridesEnforcesDsnOnly) {
               SQLStates::k_HY000());
   }
 }
+
+#ifdef _WIN32
+TEST(ByoidHostPolicy, ResolveWindowsByoidHostPolicyTakesMostRestrictive) {
+  std::string const primary_key = "SOFTWARE\\GoogleTest_ByoidPrimary";
+  std::string const secondary_key = "SOFTWARE\\GoogleTest_ByoidSecondary";
+  std::string const missing_key = "SOFTWARE\\GoogleTest_ByoidMissing_12345";
+
+  RegCleaner cleaner{HKEY_CURRENT_USER, {primary_key, secondary_key}};
+
+  // Missing keys default to kAllow.
+  EXPECT_EQ(ResolveWindowsByoidHostPolicy(
+                {{missing_key, HKEY_CURRENT_USER, KEY_READ}}, std::nullopt),
+            ByoidHostPolicy::kAllow);
+
+  // Secondary (e.g. native 64-bit) key overrides permissive primary key.
+  ASSERT_TRUE(
+      SetRegValues(HKEY_CURRENT_USER, primary_key, {{"BYOIDPolicy", "allow"}})
+          .ok());
+  ASSERT_TRUE(SetRegValues(HKEY_CURRENT_USER, secondary_key,
+                           {{"BYOIDPolicy", "dsn_only"}})
+                  .ok());
+  EXPECT_EQ(ResolveWindowsByoidHostPolicy(
+                {{primary_key, HKEY_CURRENT_USER, KEY_READ},
+                 {secondary_key, HKEY_CURRENT_USER, KEY_READ}},
+                std::nullopt),
+            ByoidHostPolicy::kDsnOnly);
+
+  // Env var cannot weaken registry lockdown, but can tighten to kDisabled.
+  EXPECT_EQ(ResolveWindowsByoidHostPolicy(
+                {{primary_key, HKEY_CURRENT_USER, KEY_READ},
+                 {secondary_key, HKEY_CURRENT_USER, KEY_READ}},
+                std::optional<std::string>("allow")),
+            ByoidHostPolicy::kDsnOnly);
+  EXPECT_EQ(ResolveWindowsByoidHostPolicy(
+                {{primary_key, HKEY_CURRENT_USER, KEY_READ},
+                 {secondary_key, HKEY_CURRENT_USER, KEY_READ}},
+                std::optional<std::string>("disabled")),
+            ByoidHostPolicy::kDisabled);
+
+  // Unrecognized registry value fails closed to kDisabled.
+  ASSERT_TRUE(SetRegValues(HKEY_CURRENT_USER, primary_key,
+                           {{"BYOIDPolicy", "bogus_value"}})
+                  .ok());
+  EXPECT_EQ(ResolveWindowsByoidHostPolicy(
+                {{primary_key, HKEY_CURRENT_USER, KEY_READ}}, std::nullopt),
+            ByoidHostPolicy::kDisabled);
+}
+#endif  // _WIN32
 
 }  // namespace google::cloud::odbc_bq_driver_internal

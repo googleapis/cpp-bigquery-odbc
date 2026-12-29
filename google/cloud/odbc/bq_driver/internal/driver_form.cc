@@ -258,31 +258,37 @@ StatusRecordOr<std::string> DriverForm::GetCatalogAndDataset(
     std::string const& action, std::string const& key_file_path,
     std::string const& oauth_token, std::string const& catalog_name,
     std::string const& trusted_certs, bool use_system_trust_store) {
-  OauthMechanism oauth_value;
-  if (oauth_token == "Service Authentication") {
-    oauth_value = OauthMechanism::kServiceAccount;
-  } else if (oauth_token == "User Authentication") {
-    oauth_value = OauthMechanism::kUserAccount;
-  } else if (oauth_token == "Application Default Credentials") {
-    oauth_value = OauthMechanism::kApplicationDefault;
-    if (std::getenv("GOOGLE_APPLICATION_CREDENTIALS") == nullptr) {
-      return StatusRecord{
-          SQLStates::k_HY000(),
-          "Environment variable GOOGLE_APPLICATION_CREDENTIALS is not set. "
-          "Please set it before using Application Default Credentials."};
-    }
-  } else {
-    oauth_value = OauthMechanism::kExternalUser;
-  }
-
-  if (oauth_value == OauthMechanism::kExternalUser &&
-      GetByoidHostPolicy() == ByoidHostPolicy::kDisabled) {
-    LOG(ERROR) << "DriverForm::GetCatalogAndDataset:: External account / BYOID "
-                  "authentication is disabled by host administrator policy";
+  OauthMechanism oauth_value = ParseDriverFormOAuthMechanism(oauth_token)
+                                   .value_or(OauthMechanism::kExternalUser);
+  if (oauth_value == OauthMechanism::kApplicationDefault &&
+      std::getenv("GOOGLE_APPLICATION_CREDENTIALS") == nullptr) {
     return StatusRecord{
         SQLStates::k_HY000(),
-        "External account / BYOID authentication (OAuthMechanism=4) is "
-        "disabled by host administrator policy"};
+        "Environment variable GOOGLE_APPLICATION_CREDENTIALS is not set. "
+        "Please set it before using Application Default Credentials."};
+  }
+
+  if (oauth_value == OauthMechanism::kExternalUser) {
+    ByoidHostPolicy const policy = GetByoidHostPolicy();
+    if (policy == ByoidHostPolicy::kDisabled) {
+      LOG(ERROR) << "DriverForm::GetCatalogAndDataset:: External account / "
+                    "BYOID authentication is disabled by host administrator "
+                    "policy";
+      return StatusRecord{
+          SQLStates::k_HY000(),
+          "External account / BYOID authentication (OAuthMechanism=4) is "
+          "disabled by host administrator policy"};
+    }
+    if (policy == ByoidHostPolicy::kDsnOnly) {
+      LOG(ERROR) << "DriverForm::GetCatalogAndDataset:: External account / "
+                    "BYOID authentication is restricted to DSN configuration "
+                    "by host administrator policy";
+      return StatusRecord{
+          SQLStates::k_HY000(),
+          "External account / BYOID authentication (OAuthMechanism=4 / "
+          "KeyFilePath) is restricted to DSN configuration by host "
+          "administrator policy"};
+    }
   }
 
   ConnProps conn_props;
