@@ -168,11 +168,14 @@ TEST(BulkOperationsTest, SQLBulkOperations_Add) {
 #ifndef BQ_DRIVER_INTEGRATION_TESTS
   // Existing driver parity: Existing driver does NOT support SQLBulkOperations.
   // Windows Driver Manager returns IM001 (Driver does not support this function),
-  // while unixODBC returns 24000 (Invalid cursor state).
+  // while iODBC returns 24000 (Invalid cursor state).
   EXPECT_EQ(rc, SQL_ERROR);
   std::string sql_state = GetStatementSqlState(conn->hstmt);
-  EXPECT_TRUE(sql_state == "24000" || sql_state == "IM001")
-      << "Expected 24000 (unixODBC) or IM001 (Windows DM), got: " << sql_state;
+#ifdef _WIN32
+  EXPECT_EQ(sql_state, "IM001");
+#else
+  EXPECT_EQ(sql_state, "24000");
+#endif
 #else
   // Google BigQuery ODBC driver: SQLBulkOperations(SQL_ADD) succeeds and inserts rows.
   EXPECT_EQ(rc, SQL_SUCCESS);
@@ -226,10 +229,13 @@ TEST(BulkOperationsTest, SQLBulkOperations_BookmarkOperations_NotSupported) {
   EXPECT_EQ(rc, SQL_ERROR);
   std::string sql_state = GetStatementSqlState(conn->hstmt);
 #ifndef BQ_DRIVER_INTEGRATION_TESTS
-  // Existing driver: unixODBC returns HYC00 (Optional feature not implemented),
+  // Existing driver: iODBC returns HYC00 (Optional feature not implemented),
   // while Windows Driver Manager returns IM001 (Driver does not support this function).
-  EXPECT_TRUE(sql_state == "HYC00" || sql_state == "IM001")
-      << "Expected HYC00 or IM001, got: " << sql_state;
+#ifdef _WIN32
+  EXPECT_EQ(sql_state, "IM001");
+#else
+  EXPECT_EQ(sql_state, "HYC00");
+#endif
 #else
   EXPECT_EQ(sql_state, "HYC00");
 #endif
@@ -239,8 +245,11 @@ TEST(BulkOperationsTest, SQLBulkOperations_BookmarkOperations_NotSupported) {
   EXPECT_EQ(rc, SQL_ERROR);
   sql_state = GetStatementSqlState(conn->hstmt);
 #ifndef BQ_DRIVER_INTEGRATION_TESTS
-  EXPECT_TRUE(sql_state == "HYC00" || sql_state == "IM001")
-      << "Expected HYC00 or IM001, got: " << sql_state;
+#ifdef _WIN32
+  EXPECT_EQ(sql_state, "IM001");
+#else
+  EXPECT_EQ(sql_state, "HYC00");
+#endif
 #else
   EXPECT_EQ(sql_state, "HYC00");
 #endif
@@ -250,8 +259,11 @@ TEST(BulkOperationsTest, SQLBulkOperations_BookmarkOperations_NotSupported) {
   EXPECT_EQ(rc, SQL_ERROR);
   sql_state = GetStatementSqlState(conn->hstmt);
 #ifndef BQ_DRIVER_INTEGRATION_TESTS
-  EXPECT_TRUE(sql_state == "HYC00" || sql_state == "IM001")
-      << "Expected HYC00 or IM001, got: " << sql_state;
+#ifdef _WIN32
+  EXPECT_EQ(sql_state, "IM001");
+#else
+  EXPECT_EQ(sql_state, "HYC00");
+#endif
 #else
   EXPECT_EQ(sql_state, "HYC00");
 #endif
@@ -279,8 +291,7 @@ TEST(BulkOperationsTest, SQLBulkOperations_InvalidOperation) {
   EXPECT_EQ(rc, SQL_ERROR);
 
   std::string sql_state = GetStatementSqlState(conn->hstmt);
-  // Both existing driver and Google driver: ODBC Driver Manager validates the operation
-  // code and returns HY092 (Invalid attribute/option identifier).
+  // The Windows DM and iODBC validate the operation code and return HY092.
   EXPECT_EQ(sql_state, "HY092");
 
   SQLCloseCursor(conn->hstmt);
