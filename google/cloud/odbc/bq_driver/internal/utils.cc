@@ -1286,10 +1286,11 @@ ByoidHostPolicy ResolveByoidHostPolicy(
 #else
 namespace {
 ByoidHostPolicy ReadByoidHostPolicyFromRegistry(std::string const& registry_key,
-                                                HKEY root_hive) {
+                                                HKEY root_hive,
+                                                REGSAM sam_desired = KEY_READ) {
   HKEY raw_key_handle = nullptr;
   LONG status = RegOpenKeyEx(root_hive, LPCSTR(registry_key.c_str()), 0,
-                             KEY_READ, &raw_key_handle);
+                             sam_desired, &raw_key_handle);
   if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
     return ByoidHostPolicy::kAllow;
   }
@@ -1363,7 +1364,16 @@ ByoidHostPolicy GetByoidHostPolicy() {
   return ResolveByoidHostPolicy(config_paths, env_opt);
 #else
   ByoidHostPolicy policy = ReadByoidHostPolicyFromRegistry(
-      GetOdbcTraceConfigPath() + "\\Driver", HKEY_LOCAL_MACHINE);
+      GetOdbcTraceConfigPath() + "\\Driver", HKEY_LOCAL_MACHINE, KEY_READ);
+#ifndef _WIN64
+  // On 64-bit Windows, 32-bit x86 processes only inspect WOW6432Node by
+  // default. Also inspect the native 64-bit HKLM driver key so a host-wide
+  // policy set there cannot be bypassed by 32-bit clients.
+  policy =
+      std::max(policy, ReadByoidHostPolicyFromRegistry(
+                           R"(SOFTWARE\Google\ODBC Driver for BigQuery\Driver)",
+                           HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_64KEY));
+#endif  // !_WIN64
   if (env_opt && !env_opt->empty()) {
     policy = std::max(policy, ParseByoidHostPolicy(*env_opt));
   }
@@ -1468,6 +1478,92 @@ StatusRecord ValidateByoidHostPolicy(Section const& conn_str_upper_params,
         "by host administrator policy"};
   }
   return StatusRecord::Ok();
+}
+
+std::string NormalizeDriverFormOAuthMechanism(std::string_view value) {
+  if (value == "Service Authentication") {
+    return std::to_string(
+        static_cast<int>(google::cloud::odbc_bigquery_client_interface::
+                             OauthMechanism::kServiceAccount));
+  }
+  if (value == "User Authentication") {
+    return std::to_string(
+        static_cast<int>(google::cloud::odbc_bigquery_client_interface::
+                             OauthMechanism::kUserAccount));
+  }
+  if (value == "Application Default Credentials") {
+    return std::to_string(
+        static_cast<int>(google::cloud::odbc_bigquery_client_interface::
+                             OauthMechanism::kApplicationDefault));
+  }
+  if (value == "External Account Authentication") {
+    return std::to_string(
+        static_cast<int>(google::cloud::odbc_bigquery_client_interface::
+                             OauthMechanism::kExternalUser));
+  }
+  return std::string(value);
+}
+
+namespace {
+
+std::string GetSectionValueOrEmpty(Section const& section,
+                                   std::string const& key) {
+  auto it = section.find(key);
+  return it != section.end() ? it->second : std::string{};
+}
+
+bool IsTruthyFlag(std::string_view value) {
+  return value == "1" || absl::EqualsIgnoreCase(value, "true");
+}
+
+}  // namespace
+
+Section BuildDriverPromptPolicyOverrides(
+    Section const& conn_str_upper_params, Section const& prompt_upper_section,
+    Section const* stored_dsn_upper_section) {
+  Section overrides = conn_str_upper_params;
+
+  static constexpr char const* kPromptSensitiveKeys[] = {
+      "OAUTHMECHANISM",
+      "KEYFILEPATH",
+      "UNIVERSEDOMAIN",
+      "ENABLEGCD",
+  };
+
+  if (stored_dsn_upper_section == nullptr) {
+    for (char const* key : kPromptSensitiveKeys) {
+      std::string val = GetSectionValueOrEmpty(prompt_upper_section, key);
+      if (!val.empty()) {
+        overrides.emplace(key, std::move(val));
+      }
+    }
+    for (auto const& [key, val] : prompt_upper_section) {
+      if (IsByoidAttributeKey(key) && !val.empty()) {
+        overrides.emplace(key, val);
+      }
+    }
+    return overrides;
+  }
+
+  for (char const* key : kPromptSensitiveKeys) {
+    std::string prompt_val = GetSectionValueOrEmpty(prompt_upper_section, key);
+    std::string stored_val =
+        GetSectionValueOrEmpty(*stored_dsn_upper_section, key);
+    bool const changed =
+        (std::string_view(key) == "ENABLEGCD")
+            ? (IsTruthyFlag(prompt_val) != IsTruthyFlag(stored_val))
+            : (prompt_val != stored_val);
+    if (changed) {
+      overrides[key] = std::move(prompt_val);
+    }
+  }
+  for (auto const& [key, val] : prompt_upper_section) {
+    if (IsByoidAttributeKey(key) && !val.empty() &&
+        val != GetSectionValueOrEmpty(*stored_dsn_upper_section, key)) {
+      overrides[key] = val;
+    }
+  }
+  return overrides;
 }
 
 std::vector<std::string> SplitTableTypes(std::string const& table_types) {

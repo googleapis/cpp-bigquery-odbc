@@ -2813,4 +2813,151 @@ TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
           .ok());
 }
 
+TEST(ByoidHostPolicy, NormalizeDriverFormOAuthMechanismMapsDisplayNames) {
+  EXPECT_EQ(NormalizeDriverFormOAuthMechanism("Service Authentication"), "0");
+  EXPECT_EQ(NormalizeDriverFormOAuthMechanism("User Authentication"), "1");
+  EXPECT_EQ(
+      NormalizeDriverFormOAuthMechanism("Application Default Credentials"),
+      "3");
+  EXPECT_EQ(
+      NormalizeDriverFormOAuthMechanism("External Account Authentication"),
+      "4");
+  EXPECT_EQ(NormalizeDriverFormOAuthMechanism("4"), "4");
+  EXPECT_EQ(NormalizeDriverFormOAuthMechanism(""), "");
+}
+
+TEST(ByoidHostPolicy, BuildDriverPromptPolicyOverridesEnforcesDsnOnly) {
+  Section const stored_dsn = {
+      {"DSN", "MyExtDsn"},
+      {"OAUTHMECHANISM", "4"},
+      {"KEYFILEPATH", "/etc/external_account.json"},
+      {"UNIVERSEDOMAIN", "tpc.example.com"},
+      {"ENABLEGCD", "true"},
+  };
+
+  // Unmodified prompt fields on an existing DSN produce no overrides.
+  Section const unmodified_prompt = {
+      {"DSN", "MyExtDsn"},
+      {"OAUTHMECHANISM", "4"},
+      {"KEYFILEPATH", "/etc/external_account.json"},
+      {"UNIVERSEDOMAIN", "tpc.example.com"},
+      {"ENABLEGCD", "1"},
+  };
+  {
+    Section const overrides =
+        BuildDriverPromptPolicyOverrides({}, unmodified_prompt, &stored_dsn);
+    EXPECT_TRUE(overrides.empty());
+    EXPECT_TRUE(ValidateByoidHostPolicy(overrides, unmodified_prompt,
+                                        "MyExtDsn", ByoidHostPolicy::kDsnOnly)
+                    .ok());
+    EXPECT_EQ(ValidateByoidHostPolicy(overrides, unmodified_prompt, "MyExtDsn",
+                                      ByoidHostPolicy::kDisabled)
+                  .sql_state,
+              SQLStates::k_HY000());
+  }
+
+  // Unset ENABLEGCD in stored DSN matches "0" from dialog checkbox.
+  {
+    Section const dsn_no_gcd = {
+        {"DSN", "MyExtDsn"},
+        {"OAUTHMECHANISM", "4"},
+        {"KEYFILEPATH", "/etc/external_account.json"},
+    };
+    Section const prompt_gcd_zero = {
+        {"DSN", "MyExtDsn"},
+        {"OAUTHMECHANISM", "4"},
+        {"KEYFILEPATH", "/etc/external_account.json"},
+        {"ENABLEGCD", "0"},
+        {"UNIVERSEDOMAIN", ""},
+    };
+    Section const overrides =
+        BuildDriverPromptPolicyOverrides({}, prompt_gcd_zero, &dsn_no_gcd);
+    EXPECT_TRUE(overrides.empty());
+    EXPECT_TRUE(ValidateByoidHostPolicy(overrides, prompt_gcd_zero, "MyExtDsn",
+                                        ByoidHostPolicy::kDsnOnly)
+                    .ok());
+  }
+
+  // Prompt modification of KeyFilePath, UniverseDomain, EnableGCD, or
+  // OAuthMechanism is caught under dsn_only.
+  for (Section const& modified_prompt : {
+           Section{{"DSN", "MyExtDsn"},
+                   {"OAUTHMECHANISM", "4"},
+                   {"KEYFILEPATH", "/tmp/attacker.json"},
+                   {"UNIVERSEDOMAIN", "tpc.example.com"},
+                   {"ENABLEGCD", "1"}},
+           Section{{"DSN", "MyExtDsn"},
+                   {"OAUTHMECHANISM", "4"},
+                   {"KEYFILEPATH", "/etc/external_account.json"},
+                   {"UNIVERSEDOMAIN", "evil.example"},
+                   {"ENABLEGCD", "1"}},
+           Section{{"DSN", "MyExtDsn"},
+                   {"OAUTHMECHANISM", "4"},
+                   {"KEYFILEPATH", "/etc/external_account.json"},
+                   {"UNIVERSEDOMAIN", ""},
+                   {"ENABLEGCD", "1"}},
+           Section{{"DSN", "MyExtDsn"},
+                   {"OAUTHMECHANISM", "4"},
+                   {"KEYFILEPATH", "/etc/external_account.json"},
+                   {"UNIVERSEDOMAIN", "tpc.example.com"},
+                   {"ENABLEGCD", "0"}},
+       }) {
+    Section const overrides =
+        BuildDriverPromptPolicyOverrides({}, modified_prompt, &stored_dsn);
+    EXPECT_EQ(ValidateByoidHostPolicy(overrides, modified_prompt, "MyExtDsn",
+                                      ByoidHostPolicy::kDsnOnly)
+                  .sql_state,
+              SQLStates::k_HY000());
+  }
+
+  // Switching a non-BYOID DSN to External Account in the prompt is blocked.
+  {
+    Section const sa_dsn = {
+        {"DSN", "SaDsn"},
+        {"OAUTHMECHANISM", "0"},
+        {"KEYFILEPATH", "/etc/sa.json"},
+    };
+    Section const switched_prompt = {
+        {"DSN", "SaDsn"},
+        {"OAUTHMECHANISM", "4"},
+        {"KEYFILEPATH", "/etc/sa.json"},
+    };
+    Section const overrides =
+        BuildDriverPromptPolicyOverrides({}, switched_prompt, &sa_dsn);
+    EXPECT_EQ(ValidateByoidHostPolicy(overrides, switched_prompt, "SaDsn",
+                                      ByoidHostPolicy::kDsnOnly)
+                  .sql_state,
+              SQLStates::k_HY000());
+  }
+
+  // DSN-less or non-existent DSN prompt input is blocked under dsn_only.
+  {
+    Section const overrides =
+        BuildDriverPromptPolicyOverrides({}, unmodified_prompt, nullptr);
+    EXPECT_EQ(ValidateByoidHostPolicy(overrides, unmodified_prompt, "",
+                                      ByoidHostPolicy::kDsnOnly)
+                  .sql_state,
+              SQLStates::k_HY000());
+    EXPECT_EQ(ValidateByoidHostPolicy(overrides, unmodified_prompt,
+                                      "MissingDsn", ByoidHostPolicy::kDsnOnly)
+                  .sql_state,
+              SQLStates::k_HY000());
+  }
+
+  // Connection-string BYOID attributes passed to prompt remain blocked.
+  {
+    Section const conn_byoid = {
+        {"DSN", "MyExtDsn"},
+        {"BYOID_TOKENURL", "https://evil.example/token"},
+    };
+    Section const overrides = BuildDriverPromptPolicyOverrides(
+        conn_byoid, unmodified_prompt, &stored_dsn);
+    EXPECT_TRUE(RequiresByoidHostPolicyCheck(overrides, unmodified_prompt));
+    EXPECT_EQ(ValidateByoidHostPolicy(overrides, unmodified_prompt, "MyExtDsn",
+                                      ByoidHostPolicy::kDsnOnly)
+                  .sql_state,
+              SQLStates::k_HY000());
+  }
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal

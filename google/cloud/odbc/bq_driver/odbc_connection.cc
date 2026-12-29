@@ -39,6 +39,7 @@ namespace google::cloud::odbc_bq_driver {
 using google::cloud::odbc_bigquery_client_interface::OauthMechanism;
 using google::cloud::odbc_bq_driver_internal::Authentication;
 using google::cloud::odbc_bq_driver_internal::BoundedCharLength;
+using google::cloud::odbc_bq_driver_internal::BuildDriverPromptPolicyOverrides;
 using google::cloud::odbc_bq_driver_internal::ByoidHostPolicy;
 using google::cloud::odbc_bq_driver_internal::ConnectionHandle;
 using google::cloud::odbc_bq_driver_internal::ConnStrTraceOptionsAllowed;
@@ -51,6 +52,7 @@ using google::cloud::odbc_bq_driver_internal::GetDsnSection;
 using google::cloud::odbc_bq_driver_internal::GetTraceOptsFile;
 using google::cloud::odbc_bq_driver_internal::GetUpperStr;
 using google::cloud::odbc_bq_driver_internal::LogAndReturnCode;
+using google::cloud::odbc_bq_driver_internal::NormalizeDriverFormOAuthMechanism;
 using google::cloud::odbc_bq_driver_internal::PopulateOutputConnectionString;
 using google::cloud::odbc_bq_driver_internal::RedactConnectionAttribute;
 using google::cloud::odbc_bq_driver_internal::RemoveTraceOptionKeys;
@@ -229,10 +231,28 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
   }
 
   auto connection_params = *connection_params_status;
+  Section conn_str_upper_params;
+  for (auto const& [key, value] : connection_params) {
+    std::string upper_key = key;
+    GetUpperStr(upper_key);
+    conn_str_upper_params[std::move(upper_key)] = value;
+  }
+  std::string dsn_name = conn_str_upper_params["DSN"];
+  if (RequiresByoidHostPolicyCheck(conn_str_upper_params,
+                                   conn_str_upper_params)) {
+    ByoidHostPolicy const policy = GetByoidHostPolicy();
+    StatusRecord byoid_policy_status = ValidateByoidHostPolicy(
+        conn_str_upper_params, conn_str_upper_params, dsn_name, policy);
+    if (!byoid_policy_status.ok()) {
+      LOG(ERROR) << "HandleDriverPrompt::ValidateByoidHostPolicy:: "
+                 << byoid_policy_status.message;
+      return LogAndReturnCode(*handle_ref, byoid_policy_status);
+    }
+  }
+
   DriverForm form(window_handle);
   form.ResetToDefaults();
 
-  std::string dsn_name = connection_params["DSN"];
   if (!dsn_name.empty()) {
     auto section_status = GetDsnSection(dsn_name);
     if (section_status.Ok()) {
@@ -252,10 +272,12 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
   }
 
   // Retrieve user inputs and configure the connection.
+  std::string const effective_dsn_name = form.GetDSN();
   Section dsn_section = {
-      {"DSN", form.GetDSN()},
+      {"DSN", effective_dsn_name},
       {"KEYFILEPATH", form.GetKeyFilePath()},
-      {"OAUTHMECHANISM", form.GetOAuthMechanism()},
+      {"OAUTHMECHANISM",
+       NormalizeDriverFormOAuthMechanism(form.GetOAuthMechanism())},
       {"CATALOG", form.GetCatalogName()},
       {"DEFAULTDATASET", form.GetDatasetName()},
       {"TRUSTEDCERTS", form.GetTrustedCerts()},
@@ -277,9 +299,38 @@ SQLRETURN HandleDriverPrompt(std::string& conn_string, SQLHWND window_handle,
       {"UNIVERSEDOMAIN", form.GetAdvanceOptions()->GetUniverseDomain()},
   };
 
-  handle_ref->SetUp(dsn_section, form.GetDSN());
+  Section stored_dsn_upper;
+  Section const* stored_dsn_upper_ptr = nullptr;
+  if (!effective_dsn_name.empty()) {
+    auto stored_status = GetDsnSection(effective_dsn_name);
+    if (stored_status.Ok()) {
+      for (auto const& [key, value] : *(*stored_status)) {
+        std::string upper_key = key;
+        GetUpperStr(upper_key);
+        stored_dsn_upper[std::move(upper_key)] = value;
+      }
+      stored_dsn_upper_ptr = &stored_dsn_upper;
+    }
+  }
+
+  Section const prompt_overrides = BuildDriverPromptPolicyOverrides(
+      conn_str_upper_params, dsn_section, stored_dsn_upper_ptr);
+  std::optional<ByoidHostPolicy> resolved_byoid_policy;
+  if (RequiresByoidHostPolicyCheck(prompt_overrides, dsn_section)) {
+    resolved_byoid_policy = GetByoidHostPolicy();
+    StatusRecord byoid_policy_status =
+        ValidateByoidHostPolicy(prompt_overrides, dsn_section,
+                                effective_dsn_name, *resolved_byoid_policy);
+    if (!byoid_policy_status.ok()) {
+      LOG(ERROR) << "HandleDriverPrompt::ValidateByoidHostPolicy:: "
+                 << byoid_policy_status.message;
+      return LogAndReturnCode(*handle_ref, byoid_policy_status);
+    }
+  }
+
+  handle_ref->SetUp(dsn_section, effective_dsn_name);
   Authentication auth = CreateAuth(handle_ref->GetDsn());
-  auto status = handle_ref->Connect(auth);
+  auto status = handle_ref->Connect(auth, resolved_byoid_policy);
   if (!status.ok()) {
     LOG(ERROR) << "HandleDriverPrompt:: " << status.message << "\n";
     return LogAndReturnCode(*handle_ref, status);

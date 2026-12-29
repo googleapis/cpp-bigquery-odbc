@@ -577,6 +577,19 @@ odbc_internal::StatusRecord ValidateByoidHostPolicy(
     Section const& effective_upper_section, std::string const& dsn_name,
     ByoidHostPolicy policy);
 
+// Maps DriverForm OAuth mechanism display names (e.g. "External Account
+// Authentication") to their numeric OAuthMechanism codes ("0", "1", "3", "4");
+// returns `value` unchanged if it is not one of the known display names.
+std::string NormalizeDriverFormOAuthMechanism(std::string_view value);
+
+// Computes the effective non-DSN / prompt-override attribute map for
+// HandleDriverPrompt BYOID host-policy validation by combining
+// connection-string attributes with prompt inputs that are DSN-less or differ
+// from the stored DSN configuration.
+Section BuildDriverPromptPolicyOverrides(
+    Section const& conn_str_upper_params, Section const& prompt_upper_section,
+    Section const* stored_dsn_upper_section);
+
 std::string GetDefaultPemFile();
 
 // Translates an ODBC LIKE pattern into an RE2-compatible regex pattern.

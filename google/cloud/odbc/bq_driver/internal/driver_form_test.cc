@@ -13,9 +13,13 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_driver/internal/driver_form.h"
+#include "google/cloud/odbc/bq_client_interface/setenv.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_internal_commons.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
+#include "google/cloud/internal/getenv.h"
 #include <gtest/gtest.h>
+#include <filesystem>
+#include <fstream>
 
 namespace google::cloud::odbc_bq_driver_internal {
 using google::cloud::odbc_internal::SQLStates;
@@ -350,6 +354,75 @@ TEST_F(DriverFormTest, GetCatalogAndDatasetInvalidinputfordataset) {
   EXPECT_FALSE(result.Ok());
   EXPECT_EQ(result.GetStatusRecord().message,
             "Failed to create BigQuery client.");
+}
+
+namespace {
+
+struct ScopedByoidPolicyEnvGuard {
+  absl::optional<std::string> orig_policy;
+  explicit ScopedByoidPolicyEnvGuard(char const* value)
+      : orig_policy(
+            google::cloud::internal::GetEnv(kByoidPolicyEnvVar.c_str())) {
+    google::cloud::odbc_bigquery_client_interface::SetEnv(
+        kByoidPolicyEnvVar.c_str(), value);
+  }
+  ~ScopedByoidPolicyEnvGuard() {
+    if (orig_policy) {
+      google::cloud::odbc_bigquery_client_interface::SetEnv(
+          kByoidPolicyEnvVar.c_str(), *orig_policy);
+    } else {
+      google::cloud::odbc_bigquery_client_interface::UnsetEnv(
+          kByoidPolicyEnvVar.c_str());
+    }
+  }
+};
+
+}  // namespace
+
+TEST_F(DriverFormTest, GetCatalogAndDatasetRespectsDisabledByoidPolicy) {
+  ScopedByoidPolicyEnvGuard policy_guard("disabled");
+
+  auto result =
+      DriverForm::GetCatalogAndDataset("Catalog", "nonexistent_external.json",
+                                       "External Account Authentication");
+  EXPECT_FALSE(result.Ok());
+  EXPECT_THAT(result.GetStatusRecord(),
+              StatusRecIs(SQLStates::k_HY000(),
+                          HasSubstr("disabled by host administrator policy")));
+}
+
+TEST_F(DriverFormTest, GetCatalogAndDatasetRedactsExternalAccountTokenErrors) {
+  ScopedByoidPolicyEnvGuard policy_guard("allow");
+
+  auto const temp_dir = std::filesystem::temp_directory_path() /
+                        "odbc_driver_form_redaction_test";
+  std::filesystem::create_directories(temp_dir);
+  auto const ext_json = temp_dir / "external_account.json";
+  {
+    std::ofstream out(ext_json);
+    out << R"({
+      "type": "external_account",
+      "audience": "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/pr",
+      "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+      "token_url": "https://sts.googleapis.com/v1/token",
+      "credential_source": {
+        "file": ")"
+        << (temp_dir / "missing_secret_subject_token.txt").generic_string()
+        << R"("
+      }
+    })";
+  }
+
+  auto result = DriverForm::GetCatalogAndDataset(
+      "Catalog", ext_json.string(), "External Account Authentication");
+  std::error_code ec;
+  std::filesystem::remove_all(temp_dir, ec);
+
+  EXPECT_FALSE(result.Ok());
+  EXPECT_THAT(result.GetStatusRecord().message,
+              HasSubstr("Failed to obtain OAuth2 access token"));
+  EXPECT_THAT(result.GetStatusRecord().message,
+              ::testing::Not(HasSubstr("missing_secret_subject_token.txt")));
 }
 
 TEST_F(DriverFormTest, TestEncryptDataDropdown) {

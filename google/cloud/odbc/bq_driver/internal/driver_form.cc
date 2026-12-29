@@ -275,6 +275,16 @@ StatusRecordOr<std::string> DriverForm::GetCatalogAndDataset(
     oauth_value = OauthMechanism::kExternalUser;
   }
 
+  if (oauth_value == OauthMechanism::kExternalUser &&
+      GetByoidHostPolicy() == ByoidHostPolicy::kDisabled) {
+    LOG(ERROR) << "DriverForm::GetCatalogAndDataset:: External account / BYOID "
+                  "authentication is disabled by host administrator policy";
+    return StatusRecord{
+        SQLStates::k_HY000(),
+        "External account / BYOID authentication (OAuthMechanism=4) is "
+        "disabled by host administrator policy"};
+  }
+
   ConnProps conn_props;
   conn_props.auth_mechanism = oauth_value;
   conn_props.credentials_file_path = key_file_path;
@@ -301,6 +311,15 @@ StatusRecordOr<std::string> DriverForm::GetCatalogAndDataset(
   }
 
   ODBCBQClient& bq_client = **bq_client_ptr;
+
+  if (oauth_value == OauthMechanism::kExternalUser) {
+    auto access_token_resp = bq_client.GetOAuth2Token();
+    if (!access_token_resp) {
+      LOG(ERROR) << "DriverForm::GetCatalogAndDataset::GetOAuth2Token:: "
+                 << access_token_resp.GetStatusRecord().message;
+      return access_token_resp.GetStatusRecord();
+    }
+  }
 
   StatusRecordOr<ResultSet> result_set_status;
   if (action == "Catalog") {
