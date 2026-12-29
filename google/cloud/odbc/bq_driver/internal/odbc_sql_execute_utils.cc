@@ -17,6 +17,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_internal_commons.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
+#include "absl/strings/numbers.h"
 #include "absl/time/civil_time.h"
 #include "absl/time/time.h"
 #if (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
@@ -1316,19 +1317,9 @@ StatusRecord CreateLargeDatasetIfNeeded(std::shared_ptr<ODBCBQClient> bq_client,
   // The input is in milliseconds (string), but SQL DDL OPTIONS expects
   // 'default_table_expiration_days'.
   if (!large_table_expiration_time.empty()) {
-    try {
-      long long expiration_ms = std::stoll(large_table_expiration_time);
-      if (expiration_ms <= 0) {
-        throw std::invalid_argument("Expiration time cannot be negative");
-      }
-      if (expiration_ms > 0) {
-        // Convert milliseconds to days (MilliSeconds / 1000*24*60*60)
-        double expiration_days = static_cast<double>(expiration_ms) / 86400000;
-
-        query += " OPTIONS(default_table_expiration_days=" +
-                 std::to_string(expiration_days) + ")";
-      }
-    } catch (std::exception const& e) {
+    long long expiration_ms = 0;
+    if (!absl::SimpleAtoi(large_table_expiration_time, &expiration_ms) ||
+        expiration_ms <= 0) {
       std::string err_msg =
           "CreateLargeDatasetIfNeeded:: Invalid large_table_expiration_time "
           "format: " +
@@ -1336,6 +1327,11 @@ StatusRecord CreateLargeDatasetIfNeeded(std::shared_ptr<ODBCBQClient> bq_client,
       LOG(ERROR) << err_msg;
       return StatusRecord{SQLStates::k_HY000(), err_msg};
     }
+    // Convert milliseconds to days (MilliSeconds / 1000*24*60*60)
+    double expiration_days = static_cast<double>(expiration_ms) / 86400000;
+
+    query += " OPTIONS(default_table_expiration_days=" +
+             std::to_string(expiration_days) + ")";
   }
   LOG(INFO) << "CreateLargeDatasetIfNeeded:: Executing DDL: " << query;
 

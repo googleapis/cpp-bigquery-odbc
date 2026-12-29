@@ -22,6 +22,8 @@
 #include "google/cloud/odbc/internal/odbc_includes.h"
 #include "google/cloud/odbc/internal/sql_state_constants.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
+#include "absl/strings/numbers.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/variant.h"
 #if (!defined(_WIN32) || defined(_WIN64)) && !defined(NO_ARROW)
 #include <arrow/api.h>
@@ -252,8 +254,11 @@ inline void BytesToHex(std::vector<uint8_t> const& data,
 inline std::vector<uint8_t> HexToBytes(std::string const& hex) {
   std::vector<uint8_t> bytes;
   for (size_t i = 0; i < hex.length(); i += 2) {
-    std::string byte_string = hex.substr(i, 2);
-    bytes.push_back(static_cast<uint8_t>(std::stoul(byte_string, nullptr, 16)));
+    uint32_t byte_val = 0;
+    if (!absl::SimpleHexAtoi(absl::string_view(hex).substr(i, 2), &byte_val)) {
+      return {};
+    }
+    bytes.push_back(static_cast<uint8_t>(byte_val));
   }
   return bytes;
 }
@@ -394,10 +399,23 @@ inline void DSValueToBoolean(DSValue const& value, bool& bool_val) {
   bool_val = !(str_value == "false" || str_value == "0" || str_value.empty());
 }
 
-inline SQL_TIME_STRUCT ConvertToTimeStruct(std::string const& time_str) {
-  int hr = std::stoi(time_str.substr(0, 2));
-  int min = std::stoi(time_str.substr(3, 2));
-  int sec = std::stoi(time_str.substr(6, 2));
+inline odbc_internal::StatusRecordOr<SQL_TIME_STRUCT> ConvertToTimeStruct(
+    std::string const& time_str) {
+  if (time_str.size() < 8) {
+    return odbc_internal::StatusRecord{
+        odbc_internal::SQLStates::k_HY000(),
+        "Invalid time string format: the string is too short."};
+  }
+  absl::string_view time_view(time_str);
+  int hr = 0;
+  int min = 0;
+  int sec = 0;
+  if (!absl::SimpleAtoi(time_view.substr(0, 2), &hr) ||
+      !absl::SimpleAtoi(time_view.substr(3, 2), &min) ||
+      !absl::SimpleAtoi(time_view.substr(6, 2), &sec)) {
+    return odbc_internal::StatusRecord{odbc_internal::SQLStates::k_HY000(),
+                                       "Invalid time string format."};
+  }
 
   SQL_TIME_STRUCT time;
   time.hour = static_cast<SQLSMALLINT>(hr);
@@ -455,10 +473,13 @@ inline void GetSinglePrecisionInterval(
 
 inline void ArrayJsonToDSValue(std::string const& str, DSValue& value,
                                BQDataType array_type) {
-  nlohmann::json json_data = nlohmann::json::parse(str);
+  nlohmann::json json_data =
+      nlohmann::json::parse(str, /*cb=*/nullptr, /*allow_exceptions=*/false);
+  if (json_data.is_discarded() || !json_data.is_array()) {
+    value.clear();
+    return;
+  }
   std::string str_data;
-  nlohmann::json obj;
-  obj["v"] = json_data;
 
   switch (array_type) {
     case BQDataType::kString:
@@ -474,8 +495,8 @@ inline void ArrayJsonToDSValue(std::string const& str, DSValue& value,
     case BQDataType::kJson:
     case BQDataType::kFloat64: {
       std::vector<std::string> result;
-      for (auto const& item : obj["v"]) {
-        if (item.contains("v") && item["v"].is_string()) {
+      for (auto const& item : json_data) {
+        if (item.is_object() && item.contains("v") && item["v"].is_string()) {
           result.emplace_back(item["v"].get<std::string>());
         }
       }
@@ -484,27 +505,37 @@ inline void ArrayJsonToDSValue(std::string const& str, DSValue& value,
     }
     case BQDataType::kStruct: {
       nlohmann::json str_result = nlohmann::json::array();
-      for (auto& item : obj["v"]) {
-        std::string val = item["v"]["f"][0]["v"].get<std::string>();
-        nlohmann::json obj;
-        obj["value"] = val;
-        str_result.emplace_back(obj);
+      for (auto const& item : json_data) {
+        if (!item.is_object() || !item.contains("v") ||
+            !item["v"].is_object() || !item["v"].contains("f") ||
+            !item["v"]["f"].is_array() || item["v"]["f"].empty()) {
+          continue;
+        }
+        auto const& first_field = item["v"]["f"][0];
+        if (!first_field.is_object() || !first_field.contains("v")) {
+          continue;
+        }
+        nlohmann::json entry;
+        if (first_field["v"].is_string()) {
+          entry["value"] = first_field["v"].get<std::string>();
+        } else {
+          entry["value"] = first_field["v"];
+        }
+        str_result.emplace_back(std::move(entry));
       }
       str_data = str_result.dump();
       break;
     }
     case BQDataType::kInt64: {
       std::vector<std::string> result;
-      for (auto& item : obj["v"]) {
-        if (item.contains("v") && !item["v"].is_null()) {
-          try {
+      for (auto const& item : json_data) {
+        if (item.is_object() && item.contains("v") && !item["v"].is_null()) {
+          if (item["v"].is_number_integer()) {
             result.emplace_back(std::to_string(item["v"].get<int64_t>()));
-          } catch (nlohmann::json::exception const& e) {
-            try {
-              result.emplace_back(item["v"].get<std::string>());
-            } catch (...) {
-              result.emplace_back("0");
-            }
+          } else if (item["v"].is_string()) {
+            result.emplace_back(item["v"].get<std::string>());
+          } else {
+            result.emplace_back("0");
           }
         } else {
           result.emplace_back("0");
@@ -515,15 +546,19 @@ inline void ArrayJsonToDSValue(std::string const& str, DSValue& value,
     }
     case BQDataType::kTimeStamp: {
       std::vector<std::string> result;
-      for (auto const& item : obj["v"]) {
+      for (auto const& item : json_data) {
         if (item.is_object() && item.contains("v") && item["v"].is_string()) {
-          double unix_timestamp = std::stod(item["v"].get<std::string>());
-          SQL_TIMESTAMP_STRUCT timestamp_struct;
-          auto status_record = ConvertUnixTimestampToTimestampStruct(
-              unix_timestamp, timestamp_struct);
-          if (status_record.ok()) {
-            auto timestamp_string = FormatTimestampToString(timestamp_struct);
-            result.emplace_back(timestamp_string);
+          double unix_timestamp = 0.0;
+          if (absl::SimpleAtod(item["v"].get<std::string>(), &unix_timestamp)) {
+            SQL_TIMESTAMP_STRUCT timestamp_struct;
+            auto status_record = ConvertUnixTimestampToTimestampStruct(
+                unix_timestamp, timestamp_struct);
+            if (status_record.ok()) {
+              auto timestamp_string = FormatTimestampToString(timestamp_struct);
+              result.emplace_back(timestamp_string);
+            } else {
+              result.emplace_back("NULL");
+            }
           } else {
             result.emplace_back("NULL");
           }

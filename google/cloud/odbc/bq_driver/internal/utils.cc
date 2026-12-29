@@ -30,6 +30,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <random>
 #include <set>
 #include <sstream>
@@ -2844,6 +2845,26 @@ std::string TranslateOdbcEscapeSequences(std::string const& sql) {
   }
 
   return current;
+}
+
+void LogCallbackException(char const* callback_name) noexcept {
+  try {
+    char const* name =
+        callback_name != nullptr ? callback_name : "Win32Callback";
+    if (!std::current_exception()) {
+      LOG(ERROR) << name << ":: Unhandled exception";
+      return;
+    }
+    try {
+      throw;
+    } catch (std::exception const& ex) {
+      LOG(ERROR) << name << ":: Unhandled C++ exception: " << ex.what();
+    } catch (...) {
+      LOG(ERROR) << name << ":: Unhandled unknown C++ exception";
+    }
+  } catch (...) {
+    // Never allow a secondary exception to escape across a C-ABI callback.
+  }
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal

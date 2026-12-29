@@ -1539,7 +1539,9 @@ TEST(SQLDriverConnectApi, MalformedNumericInputReturnsErrorAndHY000) {
   ASSERT_NO_FATAL_FAILURE(handles.Allocate());
 
   std::string conn_str =
-      "Driver={Google BigQuery ODBC Driver};MaxRetries=invalid;";
+      "Driver={Google BigQuery ODBC Driver};LogLevel=invalid;"
+      "LogFileSize=invalid;LogFileCount=invalid;MaxThreads=invalid;"
+      "MaxRetries=invalid;";
   SQLRETURN rc =
       ::SQLDriverConnect(handles.dbc(), nullptr, ToSqlChar(conn_str.c_str()),
                          SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
@@ -1554,8 +1556,9 @@ TEST(SQLDriverConnectApi, MalformedNumericInputReturnsErrorAndHY000) {
                       &native_error, message, sizeof(message), &message_len),
       SQL_SUCCESS);
   EXPECT_STREQ(reinterpret_cast<char const*>(sql_state), "HY000");
-  EXPECT_NE(std::string(reinterpret_cast<char const*>(message))
-                .find("SQLDriverConnect"),
+  EXPECT_GT(message_len, 0);
+  EXPECT_EQ(std::string(reinterpret_cast<char const*>(message))
+                .find("Unhandled exception"),
             std::string::npos);
 }
 
@@ -1569,7 +1572,9 @@ TEST(SQLDriverConnectWApi, MalformedNumericInputReturnsErrorAndHY000) {
   ASSERT_NO_FATAL_FAILURE(handles.Allocate());
 
   std::string const conn_utf8 =
-      "Driver={Google BigQuery ODBC Driver};MaxRetries=invalid;";
+      "Driver={Google BigQuery ODBC Driver};LogLevel=invalid;"
+      "LogFileSize=invalid;LogFileCount=invalid;MaxThreads=invalid;"
+      "MaxRetries=invalid;";
   auto conn_wide = Utf8ToUtf16(conn_utf8);
   ASSERT_TRUE(conn_wide.Ok());
   std::vector<std::uint8_t> conn_buf(WireCharsToBytes(conn_utf8.size() + 2U),
@@ -1592,8 +1597,9 @@ TEST(SQLDriverConnectWApi, MalformedNumericInputReturnsErrorAndHY000) {
                       &native_error, message, sizeof(message), &message_len),
       SQL_SUCCESS);
   EXPECT_STREQ(reinterpret_cast<char const*>(sql_state), "HY000");
-  EXPECT_NE(std::string(reinterpret_cast<char const*>(message))
-                .find("SQLDriverConnectW"),
+  EXPECT_GT(message_len, 0);
+  EXPECT_EQ(std::string(reinterpret_cast<char const*>(message))
+                .find("Unhandled exception"),
             std::string::npos);
 }
 

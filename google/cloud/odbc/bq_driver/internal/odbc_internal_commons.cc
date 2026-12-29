@@ -16,6 +16,8 @@
 #include "google/cloud/odbc/bq_client_interface/utils.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
+#include "absl/strings/numbers.h"
+#include <cctype>
 #include <cmath>
 #include <ctime>
 #include <iomanip>
@@ -72,17 +74,19 @@ odbc_internal::StatusRecord GetNumericDetailsFromStr(
   auto status_record = odbc_internal::StatusRecord::Ok();
   // Handle leading whitespace
   size_t i = 0;
-  while (isspace(src_dsval[i])) {
+  while (i < src_dsval.size() &&
+         std::isspace(static_cast<unsigned char>(src_dsval[i]))) {
     i++;
   }
   // Check for sign
-  if (src_dsval[i] == '-') {
+  if (i < src_dsval.size() && src_dsval[i] == '-') {
     sign = 0;
     i++;
   }
 
   // Extract digits before decimal point
-  while (isdigit(src_dsval[i])) {
+  while (i < src_dsval.size() &&
+         std::isdigit(static_cast<unsigned char>(src_dsval[i]))) {
     char ch = src_dsval[i];
     if (integral_count != 0 || ch != '0') {
       num_str += ch;
@@ -91,16 +95,17 @@ odbc_internal::StatusRecord GetNumericDetailsFromStr(
     i++;
   }
 
-  if (integral_count == 1 && num_str.empty()) {
+  if (integral_count >= 1 && num_str.empty()) {
     num_str = "0";
   }
   // Find decimal point
-  if (src_dsval[i] == '.') {
+  if (i < src_dsval.size() && src_dsval[i] == '.') {
     i++;
   }
 
   // Extract digits after decimal point
-  while (isdigit(src_dsval[i])) {
+  while (i < src_dsval.size() &&
+         std::isdigit(static_cast<unsigned char>(src_dsval[i]))) {
     if (fractional_count < kMaxNumericScale) {
       num_str += src_dsval[i];
       fractional_count++;
@@ -144,10 +149,21 @@ odbc_internal::StatusRecord GetNumericDetailsFromStr(
                                  "Fractional truncation (loss of precision)"};
   }
 
+  if (num_str.empty()) {
+    LOG(ERROR) << "GetNumericDetailsFromStr::Invalid numeric string: "
+               << src_dsval;
+    return StatusRecord{SQLStates::k_22018(),
+                        "Invalid character value for cast"};
+  }
   numst.scale = scale;
   numst.precision = precision;
   numst.sign = sign;
-  uint64_t dd = std::stoull(num_str);
+  uint64_t dd = 0;
+  if (!absl::SimpleAtoi(num_str, &dd)) {
+    LOG(ERROR) << "GetNumericDetailsFromStr::Numeric value out of range: "
+               << src_dsval;
+    return StatusRecord{SQLStates::k_22003(), "Numeric value out of range"};
+  }
   memset(numst.val, 0, SQL_MAX_NUMERIC_LEN);
   memcpy(numst.val, &dd, sizeof(dd));
   return status_record;
@@ -227,9 +243,17 @@ StatusRecordOr<SQL_DATE_STRUCT> ConvertStringToDateStruct(
         SQLStates::k_HY000(),
         "Invalid date string format: the string is either empty or too short."};
   }
-  int year = std::stoi(date_str.substr(0, 4));
-  int month = std::stoi(date_str.substr(5, 2));
-  int day = std::stoi(date_str.substr(8, 2));
+  absl::string_view date_view(date_str);
+  int year = 0;
+  int month = 0;
+  int day = 0;
+  if (!absl::SimpleAtoi(date_view.substr(0, 4), &year) ||
+      !absl::SimpleAtoi(date_view.substr(5, 2), &month) ||
+      !absl::SimpleAtoi(date_view.substr(8, 2), &day)) {
+    LOG(ERROR) << "ConvertStringToDateStruct::Invalid date string format: "
+               << date_str;
+    return StatusRecord{SQLStates::k_HY000(), "Invalid date string format."};
+  }
 
   SQL_DATE_STRUCT date_struct;
   date_struct.year = static_cast<SQLSMALLINT>(year);
@@ -587,10 +611,8 @@ StatusRecordOr<ResultSet> ProcessResultSetRows(
             break;
           }
           case BQDataType::kInt64: {
-            SQLBIGINT l_data;
-            try {
-              l_data = std::stoll(data);
-            } catch (std::exception const& ex) {
+            SQLBIGINT l_data = 0;
+            if (!absl::SimpleAtoi(data, &l_data)) {
               return StatusRecord{SQLStates::k_HY000(),
                                   "data cannot be parsed as long long"};
             }
@@ -598,10 +620,8 @@ StatusRecordOr<ResultSet> ProcessResultSetRows(
             break;
           }
           case BQDataType::kFloat64: {
-            SQLDOUBLE d_data;
-            try {
-              d_data = std::stod(data);
-            } catch (std::exception const& ex) {
+            SQLDOUBLE d_data = 0.0;
+            if (!absl::SimpleAtod(data, &d_data)) {
               return StatusRecord{SQLStates::k_HY000(),
                                   "data cannot be parsed as double"};
             }
@@ -627,15 +647,16 @@ StatusRecordOr<ResultSet> ProcessResultSetRows(
             break;
           }
           case BQDataType::kTime: {
-            SQL_TIME_STRUCT t_data = ConvertToTimeStruct(data);
-            TimeToDSValue(t_data, row_val);
+            auto time_struct = ConvertToTimeStruct(data);
+            if (!time_struct.Ok()) {
+              return time_struct.GetStatusRecord();
+            }
+            TimeToDSValue(time_struct.GetValue(), row_val);
             break;
           }
           case BQDataType::kTimeStamp: {
-            double unix_timestamp;
-            try {
-              unix_timestamp = std::stod(data);
-            } catch (std::exception const& ex) {
+            double unix_timestamp = 0.0;
+            if (!absl::SimpleAtod(data, &unix_timestamp)) {
               return StatusRecord{SQLStates::k_HY000(),
                                   "data cannot be parsed as double"};
             }

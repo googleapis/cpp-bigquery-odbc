@@ -645,6 +645,10 @@ odbc_internal::StatusRecord AddLogTraceToRegistry(Section const& section);
 
 #endif  // _WIN32
 
+// Logs an active C++ exception caught at a C-ABI callback boundary (e.g., Win32
+// WNDPROC/CALLBACK). Never throws.
+void LogCallbackException(char const* callback_name) noexcept;
+
 inline int GetWholeDigitCount(std::string& src_str) {
   int digit_count = 0;
   for (char ch : src_str) {

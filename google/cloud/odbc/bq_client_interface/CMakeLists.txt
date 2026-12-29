@@ -36,6 +36,7 @@ add_library(
 
 target_link_libraries(
     odbc_bq_client_interface
+    absl::strings
     google-cloud-cpp::bigquery
     google-cloud-cpp::resourcemanager
     google-cloud-cpp::serviceusage

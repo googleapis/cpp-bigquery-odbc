@@ -24,6 +24,7 @@
 #include <fstream>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 #ifndef _WIN32
@@ -2811,6 +2812,20 @@ TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
   EXPECT_TRUE(
       ValidateByoidHostPolicy(sa_conn, sa_conn, "", ByoidHostPolicy::kDisabled)
           .ok());
+}
+
+TEST(LogCallbackException, HandlesStdUnknownAndNoActiveExceptionWithoutThrow) {
+  EXPECT_NO_THROW(LogCallbackException(nullptr));
+  try {
+    throw std::runtime_error("callback boom");
+  } catch (...) {
+    EXPECT_NO_THROW(LogCallbackException("TestWindowProc"));
+  }
+  try {
+    throw 42;
+  } catch (...) {
+    EXPECT_NO_THROW(LogCallbackException("TestWindowProc"));
+  }
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal

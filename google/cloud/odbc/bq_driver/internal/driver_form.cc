@@ -20,8 +20,10 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_info.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_tables.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/bq_driver/odbc_connection.h"
 #include "google/cloud/odbc/bq_driver/odbc_windows.h"
+#include "absl/strings/numbers.h"
 #include <commctrl.h>
 #include <shellapi.h>
 #pragma comment(lib, "Comctl32.lib")  // Link with Comctl32.lib
@@ -118,11 +120,8 @@ StatusRecord DriverForm::TestODBCConnection(
                       std::optional<int> fallback =
                           std::nullopt) -> std::optional<int> {
     if (value.empty()) return fallback;
-    try {
-      return std::stoi(value);
-    } catch (std::exception const&) {
-      return fallback;
-    }
+    int parsed = 0;
+    return absl::SimpleAtoi(value, &parsed) ? parsed : fallback;
   };
 
   log_level = safe_stoi(logging_section[kLogLevel], 0);
@@ -130,9 +129,13 @@ StatusRecord DriverForm::TestODBCConnection(
   log_file_count = safe_stoi(logging_section[kLogFileCount]);
   log_file_size = safe_stoi(logging_section[kLogFileSize]);
 
-  max_threads = (*section)[kMaxThreadsParam].empty()
-                    ? kDefaultMaxThreads
-                    : std::stoull((*section)[kMaxThreadsParam]);
+  std::uint32_t parsed_max_threads = kDefaultMaxThreads;
+  if (!(*section)[kMaxThreadsParam].empty()) {
+    if (!absl::SimpleAtoi((*section)[kMaxThreadsParam], &parsed_max_threads)) {
+      parsed_max_threads = kDefaultMaxThreads;
+    }
+  }
+  max_threads = parsed_max_threads;
   UpdateTraceOption(log_level, log_path, log_file_size, log_file_count,
                     max_threads);
   // Build connection string
@@ -1125,7 +1128,7 @@ void HandleSelectionChange(HWND hwnd, int control_id) {
 }
 
 LRESULT CALLBACK DriverForm::WindowProc(HWND hwnd, UINT u_msg, WPARAM w_param,
-                                        LPARAM l_param) {
+                                        LPARAM l_param) try {
   DriverForm* p_this =
       reinterpret_cast<DriverForm*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
   static HBRUSH h_brush =
@@ -1598,6 +1601,9 @@ LRESULT CALLBACK DriverForm::WindowProc(HWND hwnd, UINT u_msg, WPARAM w_param,
       PostQuitMessage(0);
       return 0;
   }
+  return DefWindowProc(hwnd, u_msg, w_param, l_param);
+} catch (...) {
+  LogCallbackException("DriverForm::WindowProc");
   return DefWindowProc(hwnd, u_msg, w_param, l_param);
 }
 

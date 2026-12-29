@@ -19,6 +19,7 @@
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/resourcemanager/v3/projects.pb.h"
 #include "absl/log/log.h"
+#include "absl/strings/numbers.h"
 
 namespace google::cloud::odbc_bigquery_client_interface {
 
@@ -70,7 +71,13 @@ StatusRecordOr<Project> ConvertFrom(
                             " was not found with valid project name"};
   }
   std::string s_numeric_id = rm_project.name().substr(index + 1);
-  bq_project.numeric_id = std::stoll(s_numeric_id);
+  if (!absl::SimpleAtoi(s_numeric_id, &bq_project.numeric_id)) {
+    LOG(ERROR) << "ConvertFrom:: The project " << rm_project.project_id()
+               << " has invalid numeric ID: " << s_numeric_id;
+    return StatusRecord{odbc_internal::SQLStates::k_HY000(),
+                        "The project " + rm_project.project_id() +
+                            " has invalid numeric project ID"};
+  }
   LOG(INFO) << "ConvertFrom::Project:: Request body: "
             << GetJsonRegResp<Project>(bq_project);
   return bq_project;

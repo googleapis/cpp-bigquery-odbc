@@ -15,6 +15,7 @@
 #include "google/cloud/odbc/bq_driver/internal/data_translation.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
+#include "absl/strings/numbers.h"
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -2107,37 +2108,41 @@ StatusRecord ConvertRangeToTimestampFormat(std::string& input) {
 
   // Check for invalid input format
   if (start_pos == std::string::npos || comma_pos == std::string::npos ||
-      end_pos == std::string::npos) {
+      end_pos == std::string::npos || comma_pos <= start_pos + 1 ||
+      end_pos <= comma_pos + 1) {
     LOG(ERROR) << "Invalid input format for timestamp range: " << input;
     return StatusRecord{SQLStates::k_01004(), "Invalid input format"};
   }
 
   // Parse start and end timestamps as double
-  double start_ts;
-  double end_ts;
-
-  try {
-    start_ts =
-        std::stod(input.substr(start_pos + 1, comma_pos - start_pos - 1));
-    end_ts = std::stod(input.substr(comma_pos + 1, end_pos - comma_pos - 1));
-  } catch (std::invalid_argument const& e) {
-    LOG(ERROR) << "Failed to parse timestamps: " << e.what();
+  double start_ts = 0.0;
+  double end_ts = 0.0;
+  absl::string_view input_view(input);
+  if (!absl::SimpleAtod(
+          input_view.substr(start_pos + 1, comma_pos - start_pos - 1),
+          &start_ts) ||
+      !absl::SimpleAtod(
+          input_view.substr(comma_pos + 1, end_pos - comma_pos - 1), &end_ts)) {
+    LOG(ERROR) << "Failed to parse timestamps: " << input;
     return StatusRecord{SQLStates::k_01004(), "Failed to parse timestamps"};
   }
 
   // Convert both timestamps
-  SQL_TIMESTAMP_STRUCT start_timestamp;
+  SQL_TIMESTAMP_STRUCT start_timestamp{};
   auto start_status =
       ConvertUnixTimestampToTimestampStruct(start_ts, start_timestamp);
+  if (!start_status.ok()) {
+    return start_status;
+  }
 
-  SQL_TIMESTAMP_STRUCT end_timestamp;
+  SQL_TIMESTAMP_STRUCT end_timestamp{};
   auto end_status =
       ConvertUnixTimestampToTimestampStruct(end_ts, end_timestamp);
+  if (!end_status.ok()) {
+    return end_status;
+  }
 
   // Format both timestamps
-  std::string start_str = FormatTimestampToString(start_timestamp);
-  std::string end_str = FormatTimestampToString(end_timestamp);
-
   input = "[" + FormatTimestampToString(start_timestamp) + ", " +
           FormatTimestampToString(end_timestamp) + ")";
 

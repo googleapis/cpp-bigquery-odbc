@@ -2513,6 +2513,23 @@ TEST(ConvertFromBytesDSValue, WCharDataNegativeBufferLength) {
             SQLStates::k_HY090());  // Negative buffer length error
 }
 
+TEST(ConvertFromRangeDSValue, OverflowAndMalformedDelimitersReturnError) {
+  for (std::string const& bad_range :
+       {"[1e500, 1e500)", "),[", "[not_a_number, 1710944130.0)"}) {
+    DSValue src_dsval;
+    StringToDSValue(bad_range, src_dsval);
+    std::vector<char> out_buf(128, 0);
+    SQLLEN res_len = 0;
+    DataBuffer dest_data{SQL_C_CHAR, out_buf.data(),
+                         static_cast<SQLLEN>(out_buf.size()), &res_len};
+    StatusRecord status;
+    ASSERT_NO_THROW(status = ConvertFromRangeDSValue(src_dsval, dest_data))
+        << "range=" << bad_range;
+    EXPECT_FALSE(status.ok()) << "range=" << bad_range;
+    EXPECT_EQ(status.sql_state, SQLStates::k_01004()) << "range=" << bad_range;
+  }
+}
+
 // Helper to manage buffers in fuzz tests so we don't manually malloc/free.
 struct ScopedDataBuffer {
   std::vector<uint64_t> aligned_buffer;

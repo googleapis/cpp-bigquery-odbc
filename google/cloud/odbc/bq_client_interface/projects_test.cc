@@ -964,4 +964,20 @@ TEST(FilterProjectsRMSearch, FailureUnauthenticatedrequest) {
                                        HasSubstr("denied")));
 }
 
+TEST(ConvertFrom, InvalidNumericIdReturnsError) {
+  google::cloud::resourcemanager::v3::Project rm_project;
+  rm_project.set_project_id("test-project");
+  rm_project.set_name("projects/not-a-number");
+
+  auto result = ConvertFrom(rm_project);
+  EXPECT_THAT(result, StatusRecordIs(odbc_internal::SQLStates::k_HY000(),
+                                     HasSubstr("invalid numeric project ID")));
+
+  rm_project.set_name("projects/999999999999999999999999999");
+  auto overflow_result = ConvertFrom(rm_project);
+  EXPECT_THAT(overflow_result,
+              StatusRecordIs(odbc_internal::SQLStates::k_HY000(),
+                             HasSubstr("invalid numeric project ID")));
+}
+
 }  // namespace google::cloud::odbc_bigquery_client_interface

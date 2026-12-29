@@ -14,6 +14,7 @@
 
 #include "google/cloud/odbc/bq_driver/internal/driver_form_proxy.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_internal_commons.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include <commctrl.h>
 #include <shellapi.h>
 #pragma comment(lib, "Comctl32.lib")  // Link with Comctl32.lib
@@ -280,7 +281,7 @@ void ProxyOptions::ResetToDefaults() {
 }
 
 LRESULT CALLBACK ProxyOptions::ProxyOptProc(HWND hwnd, UINT msg, WPARAM w_param,
-                                            LPARAM l_param) {
+                                            LPARAM l_param) try {
   switch (msg) {
     case WM_CREATE: {
       setWindowIcon(hwnd);
@@ -494,6 +495,9 @@ LRESULT CALLBACK ProxyOptions::ProxyOptProc(HWND hwnd, UINT msg, WPARAM w_param,
       PostQuitMessage(0);
       return 0;
   }
+  return DefWindowProc(hwnd, msg, w_param, l_param);
+} catch (...) {
+  LogCallbackException("ProxyOptions::ProxyOptProc");
   return DefWindowProc(hwnd, msg, w_param, l_param);
 }
 

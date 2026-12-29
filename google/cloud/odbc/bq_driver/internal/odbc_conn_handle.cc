@@ -177,16 +177,30 @@ void ConnectionHandle::SetUp(Section& dsn_section,
   }
 
   std::string max_retries = dsn_section["MAXRETRIES"];
-  dsn_.max_retries =
-      !max_retries.empty() ? std::stoull(max_retries) : kDefaultMaxRetries;
+  dsn_.max_retries = kDefaultMaxRetries;
+  if (!max_retries.empty()) {
+    std::uint32_t parsed_retries = 0;
+    if (absl::SimpleAtoi(max_retries, &parsed_retries)) {
+      dsn_.max_retries = parsed_retries;
+    } else {
+      LOG(ERROR) << "ConnectionHandle:: Ignoring invalid MaxRetries value: "
+                 << max_retries;
+    }
+  }
 
   dsn_.pem_file = dsn_section["TRUSTEDCERTS"];
 #ifdef _WIN32
   auto it = dsn_section.find("USESYSTEMTRUSTSTORE");
+  dsn_.use_trust_store = false;
   if (it != dsn_section.end() && !it->second.empty()) {
-    dsn_.use_trust_store = std::stoi(it->second) != 0;
-  } else {
-    dsn_.use_trust_store = false;
+    int parsed_use_trust_store = 0;
+    if (absl::SimpleAtoi(it->second, &parsed_use_trust_store)) {
+      dsn_.use_trust_store = parsed_use_trust_store != 0;
+    } else {
+      LOG(ERROR)
+          << "ConnectionHandle:: Ignoring invalid UseSystemTrustStore value: "
+          << it->second;
+    }
   }
 #endif
   dsn_.kms_key_name = dsn_section["KMSKEYNAME"];
