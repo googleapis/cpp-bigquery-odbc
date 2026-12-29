@@ -96,8 +96,10 @@ SQLRETURN SQLPrimaryKeysInternal(SQLHSTMT stmt_handle,
                                  SQLCHAR const* table_name,
                                  SQLSMALLINT table_name_len);
 
-// Implements SQLColumnPrivileges. Name lengths are expressed in the original
-// ANSI or Unicode wire units; unit_size is the byte width of one such unit.
+// On success, SQLColumnPrivileges always returns the eight standard columns
+// and zero rows. The driver does not report BigQuery column grants.
+// Name lengths use the original ANSI or Unicode wire units. Each unit is
+// unit_size bytes wide.
 SQLRETURN SQLColumnPrivilegesInternal(
     SQLHSTMT stmt_handle, void const* catalog_name,
     SQLSMALLINT catalog_name_len, void const* schema_name,

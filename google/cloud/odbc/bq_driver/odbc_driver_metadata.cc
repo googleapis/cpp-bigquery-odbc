@@ -29,7 +29,6 @@
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include <algorithm>
 #include <map>
-#include <new>
 #include <string>
 
 namespace google::cloud::odbc_bq_driver {
@@ -432,44 +431,49 @@ SQLRETURN SQLPrimaryKeysInternal(SQLHSTMT stmt_handle,
 
 namespace {
 
-struct ColumnPrivilegeField {
-  char const* name;
-  SQLSMALLINT size;
-  SQLSMALLINT nullable;
-};
+// BigQuery accepts column names up to 300 characters. The size reported
+// for the COLUMN_NAME result column is a separate metadata property.
+constexpr SQLUSMALLINT kMaxBigQueryColumnNameChars = 300;
 
-constexpr ColumnPrivilegeField kColumnPrivilegeFields[] = {
-    {"TABLE_CAT", 128, SQL_NULLABLE},   {"TABLE_SCHEM", 1024, SQL_NULLABLE},
-    {"TABLE_NAME", 1024, SQL_NO_NULLS}, {"COLUMN_NAME", 128, SQL_NO_NULLS},
-    {"GRANTOR", 1024, SQL_NULLABLE},    {"GRANTEE", 1024, SQL_NO_NULLS},
-    {"PRIVILEGE", 32, SQL_NO_NULLS},    {"IS_GRANTABLE", 3, SQL_NULLABLE},
-};
-
-// For SQL_NTS, look for a zero wire unit without reading more than the
-// advertised limit plus the terminator. Explicit lengths do not require a
-// null terminator and may describe an empty buffer.
 StatusRecord ValidatePrivilegeName(void const* name, SQLSMALLINT length,
-                                   SQLUSMALLINT max_length, SQLULEN unit_size) {
+                                   SQLUSMALLINT max_length, SQLULEN unit_size,
+                                   bool count_code_points) {
   if (length < 0 && length != SQL_NTS) {
     return {SQLStates::k_HY090(), "Invalid name length"};
   }
-  if (name == nullptr) return StatusRecord::Ok();
-  if (length == SQL_NTS) {
-    auto const* bytes = static_cast<unsigned char const*>(name);
-    for (SQLULEN i = 0; i <= max_length; ++i) {
-      bool zero = true;
-      for (SQLULEN j = 0; j < unit_size; ++j) {
-        if (bytes[i * unit_size + j] != 0) {
-          zero = false;
-          break;
-        }
-      }
-      if (zero) return StatusRecord::Ok();
-    }
-  } else if (length <= max_length) {
+  bool const nts = length == SQL_NTS;
+  if (name == nullptr || (!nts && length <= max_length)) {
     return StatusRecord::Ok();
   }
-  return {SQLStates::k_HY090(), "Name exceeds maximum supported length"};
+
+  // Bound the scan even for an unterminated SQL_NTS input. A Unicode code
+  // point needs at most four UTF-8 bytes, two UTF-16 units or one UTF-32 unit.
+  SQLULEN const max_units =
+      count_code_points ? max_length * (4 / unit_size) : max_length;
+  auto const too_long = [] {
+    return StatusRecord{SQLStates::k_HY090(),
+                        "Name exceeds maximum supported length"};
+  };
+  if (!nts && static_cast<SQLULEN>(length) > max_units) return too_long();
+
+  auto const* bytes = static_cast<unsigned char const*>(name);
+  SQLULEN count = 0;
+  for (SQLULEN i = 0; i <= max_units; ++i) {
+    if (!nts && i == static_cast<SQLULEN>(length)) return StatusRecord::Ok();
+    auto const* unit = bytes + i * unit_size;
+    if (nts && std::all_of(unit, unit + unit_size,
+                           [](unsigned char c) { return c == 0; })) {
+      return StatusRecord::Ok();
+    }
+    // UTF-8 continuation bytes and UTF-16LE low surrogates belong to the
+    // preceding character. Catalog, schema and table limits use wire units.
+    if (count_code_points && ((unit_size == 1 && (unit[0] & 0xc0) == 0x80) ||
+                              (unit_size == 2 && (unit[1] & 0xfc) == 0xdc))) {
+      continue;
+    }
+    if (++count > max_length) break;
+  }
+  return too_long();
 }
 
 }  // namespace
@@ -531,77 +535,65 @@ SQLRETURN SQLColumnPrivilegesInternal(
     void const* name;
     SQLSMALLINT length;
     SQLUSMALLINT max_length;
+    bool count_code_points = false;
   };
   NameArgument const arguments[] = {
       {catalog_name, catalog_name_len, internal::kMaxCatalogNameLen},
       {schema_name, schema_name_len, internal::kMaxSchemaNameLen},
       {table_name, table_name_len, internal::kMaxTableNameLen},
-      {column_name, column_name_len, internal::kMaxColNameLen},
+      {column_name, column_name_len, kMaxBigQueryColumnNameChars, true},
   };
   for (auto const& argument : arguments) {
     auto status = ValidatePrivilegeName(argument.name, argument.length,
-                                        argument.max_length, unit_size);
+                                        argument.max_length, unit_size,
+                                        argument.count_code_points);
     if (!status.ok()) return LogAndReturnCode(handle, status);
   }
 
-  try {
-    // BigQuery IAM and column policies do not map directly to SQL column
-    // grants. Expose the catalog schema without inventing privilege rows.
-    ResultSet result_set;
-    std::map<std::string, internal::ColumnSchema> metadata_schema;
-    int index = 0;
-    for (auto const& field : kColumnPrivilegeFields) {
-      internal::ColumnSchema schema{index++, internal::BQDataType::kString};
-      metadata_schema.emplace(field.name, schema);
-      result_set.row_schema.emplace_back(schema);
-    }
-    auto table_schema =
-        BuildTableSchemaFromRowSchema(result_set.row_schema, metadata_schema);
-    if (!table_schema) return LogAndReturnCode(handle, table_schema);
-
-    // Build and validate the new metadata before replacing the current IRD.
-    DescriptorHandle new_ird(DescriptorType::kIRD);
-    new_ird.SetConnectionHandle(conn);
-    TableReference table_fields;
-    auto status = StatementHandle::PopulateIrd(new_ird, *table_schema,
-                                               table_fields, true);
-    if (!status.ok()) return LogAndReturnCode(handle, status);
-    SQLSMALLINT ordinal = 1;
-    for (auto const& field : kColumnPrivilegeFields) {
-      auto& record = new_ird.GetDescriptorRecord(ordinal++);
-      status = record.SetConciseType(SQL_WVARCHAR, DescriptorType::kIRD);
-      if (!status.ok()) return LogAndReturnCode(handle, status);
-      record.type_name = "WVARCHAR";
-      record.local_type_name = "WVARCHAR";
-      record.length = field.size;
-      record.precision = field.size;
-      record.scale = 0;
-      record.nullable = field.nullable;
-      record.case_sensitive = SQL_FALSE;
-      record.searchable = SQL_UNSEARCHABLE;
-      status = record.SetDisplaySize(SQL_WVARCHAR, field.size, field.size);
-      if (!status.ok()) return LogAndReturnCode(handle, status);
-      status = record.SetOctetLength(SQL_WVARCHAR, field.size, field.size);
-      if (!status.ok()) return LogAndReturnCode(handle, status);
-    }
-
-    auto& ird = handle.GetDescriptorHandle(DescriptorType::kIRD);
-    ird.SetConnectionHandle(conn);
-    status = ird.SetDescriptorRecords(new_ird.GetDescriptorRecords());
-    if (!status.ok()) return LogAndReturnCode(handle, status);
-
-    // Do not fetch pages or Storage API rows from a previous SQL statement.
-    handle.GetPagingInfo() = {};
-    handle.SetDSResults(DSResults{});
-    handle.ClearReadRowsIterator();
-    handle.ClearReadRowsStream();
-    handle.SetResultSet(result_set);
-    handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
-    return SQL_SUCCESS;
-  } catch (std::bad_alloc const&) {
-    return LogAndReturnCode(
-        handle, StatusRecord{SQLStates::k_HY001(), "Memory allocation failed"});
+  // BigQuery IAM and column policies do not map directly to SQL column
+  // grants. PopulateIrd applies the shared catalog sizes and nullability.
+  constexpr char const* kColumnPrivilegeFields[] = {
+      internal::kTableCatColName,
+      internal::kTableSchemaColName,
+      internal::kTableNameColName,
+      internal::kColumnNameColName,
+      "GRANTOR",
+      "GRANTEE",
+      "PRIVILEGE",
+      "IS_GRANTABLE"};
+  ResultSet result_set;
+  std::map<std::string, internal::ColumnSchema> metadata_schema;
+  int index = 0;
+  for (auto const* name : kColumnPrivilegeFields) {
+    internal::ColumnSchema schema{index++, internal::BQDataType::kString};
+    metadata_schema.emplace(name, schema);
+    result_set.row_schema.emplace_back(schema);
   }
+  auto table_schema =
+      BuildTableSchemaFromRowSchema(result_set.row_schema, metadata_schema);
+  if (!table_schema) return LogAndReturnCode(handle, table_schema);
+
+  // Build and validate the new metadata before replacing the current IRD.
+  DescriptorHandle new_ird(DescriptorType::kIRD);
+  new_ird.SetConnectionHandle(conn);
+  TableReference table_fields;
+  auto status =
+      StatementHandle::PopulateIrd(new_ird, *table_schema, table_fields, true);
+  if (!status.ok()) return LogAndReturnCode(handle, status);
+
+  auto& ird = handle.GetDescriptorHandle(DescriptorType::kIRD);
+  ird.SetConnectionHandle(conn);
+  status = ird.SetDescriptorRecords(new_ird.GetDescriptorRecords());
+  if (!status.ok()) return LogAndReturnCode(handle, status);
+
+  // Do not fetch pages or Storage API rows from a previous SQL statement.
+  handle.GetPagingInfo() = {};
+  handle.SetDSResults(DSResults{});
+  handle.ClearReadRowsIterator();
+  handle.ClearReadRowsStream();
+  handle.SetResultSet(result_set);
+  handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
+  return SQL_SUCCESS;
 }
 
 SQLRETURN SQLSpecialColumnsInternal(

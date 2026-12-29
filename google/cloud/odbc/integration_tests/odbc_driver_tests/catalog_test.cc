@@ -2706,9 +2706,7 @@ TEST(CatalogTest, SQLColumnPrivileges_ExistingTable) {
       SQL_SUCCESS);
   ASSERT_EQ(supported, SQL_TRUE);
 
-  // Ensure the shared catalog table exists even when running this test alone.
-  CreateTableDirect(conn, kTableWithPKSchema, true);
-  ASSERT_EQ(SQLFreeStmt(conn->hstmt, SQL_CLOSE), SQL_SUCCESS);
+  // Use the shared table name. SQLColumnPrivileges needs no table setup.
   ASSERT_EQ(
       SQLColumnPrivilegesA(conn->hstmt, ToSqlChar(kCatalogName.c_str()),
                            SQL_NTS, ToSqlChar(kDatasetName.c_str()), SQL_NTS,
