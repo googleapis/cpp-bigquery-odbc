@@ -15,6 +15,7 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_fetch.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
+#include "google/cloud/odbc/bq_driver/odbc_descriptor.h"
 #include "google/cloud/odbc/bq_driver/odbc_sql_results.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include <gtest/gtest.h>
@@ -608,6 +609,91 @@ TEST(WriteRowset, ArithmeticToWCharRespectsByteBufferLength) {
     for (size_t i = kGuard + kSmallBufBytes; i < storage.size(); ++i) {
       EXPECT_EQ(storage[i], kSentinel);
     }
+  }
+}
+
+TEST(WriteRowset, SetDescFieldNegativeAndZeroLengthGuardedForJsonArrayBytes) {
+  using google::cloud::odbc_bq_driver::SQLSetDescFieldInternal;
+
+  constexpr size_t kGuard = 16;
+  constexpr uint8_t kSentinel = 0xCC;
+
+  // Negative SQL_DESC_OCTET_LENGTH via SQLSetDescFieldInternal must return
+  // HY090 without wrapping signed-to-unsigned division for JSON/STRUCT/ARRAY
+  // WCHAR.
+  for (BQDataType bq_type :
+       {BQDataType::kJson, BQDataType::kStruct, BQDataType::kArray}) {
+    StatementHandle stmt_handle = CreateStatementHandle();
+    DescriptorHandle& ard =
+        stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
+    DescriptorHandle& ird =
+        stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+
+    std::vector<uint8_t> storage(kGuard * 2, kSentinel);
+    SQLLEN octet_len_out = 99;
+    ASSERT_EQ(
+        SQL_SUCCESS,
+        SQLSetDescFieldInternal(
+            &ard, 1, SQL_DESC_CONCISE_TYPE,
+            reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(SQL_C_WCHAR)), 0));
+    ASSERT_EQ(SQL_SUCCESS,
+              SQLSetDescFieldInternal(
+                  &ard, 1, SQL_DESC_OCTET_LENGTH,
+                  reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(-1)), 0));
+    ASSERT_EQ(SQL_SUCCESS, SQLSetDescFieldInternal(&ard, 1, SQL_DESC_DATA_PTR,
+                                                   storage.data() + kGuard, 0));
+    ASSERT_EQ(SQL_SUCCESS,
+              SQLSetDescFieldInternal(&ard, 1, SQL_DESC_OCTET_LENGTH_PTR,
+                                      &octet_len_out, 0));
+
+    DSValue val;
+    StringToDSValue(R"({"v":[{"v":"alpha"}]})", val);
+    stmt_handle.GetResultSet().row_schema = {{0, bq_type}};
+    stmt_handle.GetResultSet().rows = {{val}};
+    stmt_handle.GetResultSet().cursor = 0;
+
+    StatusRecord status = WriteRowset(stmt_handle, 1, ard, ird);
+    EXPECT_EQ(status.sql_state, SQLStates::k_HY090());
+    EXPECT_EQ(octet_len_out, 99);
+    EXPECT_EQ(storage, std::vector<uint8_t>(kGuard * 2, kSentinel));
+  }
+
+  // Zero SQL_DESC_OCTET_LENGTH via SQLSetDescFieldInternal for BYTES ->
+  // SQL_C_CHAR must return 01004 without underflow or OOB write.
+  {
+    StatementHandle stmt_handle = CreateStatementHandle();
+    DescriptorHandle& ard =
+        stmt_handle.GetDescriptorHandle(DescriptorType::kARD);
+    DescriptorHandle& ird =
+        stmt_handle.GetDescriptorHandle(DescriptorType::kIRD);
+
+    std::vector<uint8_t> storage(kGuard * 2, kSentinel);
+    SQLLEN octet_len_out = 99;
+    ASSERT_EQ(
+        SQL_SUCCESS,
+        SQLSetDescFieldInternal(
+            &ard, 1, SQL_DESC_CONCISE_TYPE,
+            reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(SQL_C_CHAR)), 0));
+    ASSERT_EQ(SQL_SUCCESS,
+              SQLSetDescFieldInternal(
+                  &ard, 1, SQL_DESC_OCTET_LENGTH,
+                  reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(0)), 0));
+    ASSERT_EQ(SQL_SUCCESS, SQLSetDescFieldInternal(&ard, 1, SQL_DESC_DATA_PTR,
+                                                   storage.data() + kGuard, 0));
+    ASSERT_EQ(SQL_SUCCESS,
+              SQLSetDescFieldInternal(&ard, 1, SQL_DESC_OCTET_LENGTH_PTR,
+                                      &octet_len_out, 0));
+
+    DSValue val;
+    StringToDSValue("SEVMTE9XT1JMRA==", val);
+    stmt_handle.GetResultSet().row_schema = {{0, BQDataType::kBytes}};
+    stmt_handle.GetResultSet().rows = {{val}};
+    stmt_handle.GetResultSet().cursor = 0;
+
+    StatusRecord status = WriteRowset(stmt_handle, 1, ard, ird);
+    EXPECT_EQ(status.sql_state, SQLStates::k_01004());
+    EXPECT_EQ(octet_len_out, 0);
+    EXPECT_EQ(storage, std::vector<uint8_t>(kGuard * 2, kSentinel));
   }
 }
 

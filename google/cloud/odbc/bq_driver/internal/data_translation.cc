@@ -1394,6 +1394,34 @@ odbc_internal::StatusRecord ConvertFromDateDSValue(DSValue const& src_dsval,
   return status_record;
 }
 
+namespace {
+StatusRecord ConvertUtf8StringToWCharOutputBuffer(std::string const& src_str,
+                                                  DataBuffer& dest_data,
+                                                  char const* caller_name) {
+  if (!dest_data.buf) {
+    LOG(ERROR) << caller_name << ":: Destination buffer is null.";
+    return StatusRecord{SQLStates::k_HY090(), "Destination buffer is null"};
+  }
+  if (dest_data.buflen < 0) {
+    LOG(ERROR) << caller_name << ":: Buffer length is negative.";
+    return StatusRecord{SQLStates::k_HY090(), "Buffer length is negative"};
+  }
+  StatusRecordOr<std::wstring> wide_string = Utf8ToUtf16(src_str);
+  if (!wide_string.Ok()) {
+    LOG(ERROR) << caller_name
+               << "::Utf8ToUtf16:: " << wide_string.GetStatusRecord().message;
+    return StatusRecord{SQLStates::k_HY000(), "Conversion to UTF-16 failed"};
+  }
+  SQLLEN wchar_capacity =
+      dest_data.buflen / static_cast<SQLLEN>(WireWcharSize());
+  auto src_len = static_cast<SQLINTEGER>(wide_string->length());
+  SQLINTEGER required_chars = src_len + 1;
+  return WStrToOutputBufferResponse(
+      wide_string.GetValue(), dest_data.buf, wchar_capacity, src_len,
+      required_chars, reinterpret_cast<SQLLEN*>(dest_data.result_len));
+}
+}  // namespace
+
 StatusRecord ConvertStringToJsonOutputBuffer(std::string const& src_str,
                                              DataBuffer& dest_data) {
   SQLSMALLINT dest_type = dest_data.type;
@@ -1406,19 +1434,8 @@ StatusRecord ConvertStringToJsonOutputBuffer(std::string const& src_str,
       return StringValueToOutputBufferResponse(src_str.c_str(), dest_data);
     }
     case SQL_C_WCHAR: {
-      StatusRecordOr<std::wstring> wide_string = Utf8ToUtf16(src_str);
-      if (!wide_string.Ok()) {
-        LOG(ERROR) << "ConvertStringToJsonOutputBuffer::Utf8ToUtf16:: "
-                   << wide_string.GetStatusRecord().message;
-        return StatusRecord{SQLStates::k_HY000(),
-                            "Conversion to UTF-16 failed"};
-      }
-      SQLLEN wchar_capacity = buffer_length / WireWcharSize();
-      auto src_len = static_cast<SQLINTEGER>(wide_string->length());
-      SQLINTEGER required_chars = src_len + 1;
-      return WStrToOutputBufferResponse(wide_string.GetValue(), dest_buf,
-                                        wchar_capacity, src_len, required_chars,
-                                        reinterpret_cast<SQLLEN*>(res_len));
+      return ConvertUtf8StringToWCharOutputBuffer(
+          src_str, dest_data, "ConvertStringToJsonOutputBuffer");
     }
     case SQL_C_BINARY: {
       return StringValueToOutputBufferResponse<SQLLEN>(
@@ -1473,16 +1490,8 @@ StatusRecord ConvertFromArrayDSValue(DSValue const& src_dsval,
       return StringValueToOutputBufferResponse(src_str.c_str(), dest_data);
     }
     case SQL_C_WCHAR: {
-      StatusRecordOr<std::wstring> wide_string = Utf8ToUtf16(src_str);
-      if (!wide_string.Ok()) {
-        return StatusRecord{SQLStates::k_HY000(), "Conversion Failed"};
-      }
-      SQLLEN wchar_capacity = dest_data.buflen / WireWcharSize();
-      auto src_len = static_cast<SQLINTEGER>(wide_string->length());
-      SQLINTEGER required_chars = src_len + 1;
-      return WStrToOutputBufferResponse(
-          *wide_string, dest_data.buf, wchar_capacity, src_len, required_chars,
-          reinterpret_cast<SQLLEN*>(dest_data.result_len));
+      return ConvertUtf8StringToWCharOutputBuffer(src_str, dest_data,
+                                                  "ConvertFromArrayDSValue");
     }
     case SQL_C_BINARY: {
       return BoundedCopyToDataBuffer(src_str, dest_data,
@@ -2004,8 +2013,13 @@ StatusRecord ConvertBytesToChar(DSValue const& conn_val,
 
   // Check for truncation and copy data accordingly
   if (dest_data.buflen < static_cast<SQLLEN>(conn_val.size()) + 1) {
-    std::memcpy(dest, conn_val.data(), dest_data.buflen - 1);
-    dest[dest_data.buflen - 1] = '\0';
+    if (dest_data.buflen > 0) {
+      if (dest_data.buflen > 1) {
+        std::memcpy(dest, conn_val.data(),
+                    static_cast<size_t>(dest_data.buflen - 1));
+      }
+      dest[dest_data.buflen - 1] = '\0';
+    }
     if (dest_data.result_len) {
       *dest_data.result_len = dest_data.buflen;
     }
