@@ -329,24 +329,11 @@ jobs:
     # Revoke BUILD_CACHE_KEY from gcloud's local config DB (persisted by
     # setup-gcloud) and remove its credentials file before the second auth call
     # overwrites GOOGLE_GHA_CREDS_PATH (post-step cleanup only deletes the
-    # latest path). Revoke per account so any GCE-provided metadata account
-    # does not abort revocation of stored service accounts.
+    # latest path).
     - name: Clean up build cache credentials
       shell: pwsh
       run: |
-        if (Get-Command gcloud -ErrorAction SilentlyContinue) {
-          Remove-Item Env:CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE -ErrorAction SilentlyContinue
-          $accounts = @(gcloud auth list --format='value(account)' 2>$null)
-          foreach ($acct in $accounts) {
-            if ($acct) {
-              gcloud auth revoke $acct --quiet 2>$null
-            }
-          }
-          $global:LASTEXITCODE = 0
-        }
-        if ($env:GOOGLE_GHA_CREDS_PATH -and (Test-Path -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -PathType Leaf)) {
-          Remove-Item -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -Force
-        }
+        .\ci\gha\builds\lib\revoke-gcloud-credentials.ps1
 
     # Switch from BUILD_CACHE_KEY to the release-only staging credential.
     - name: Authenticate with release staging credential
@@ -388,21 +375,12 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     # Ensure no gcloud credentials linger in local config DB on job exit
-    # (including early failure or non-ephemeral runners).
+    # (including early failure or non-ephemeral runners). Guard on script
+    # existence in case the job fails before actions/checkout.
     - name: Revoke gcloud credentials
       if: always()
       shell: pwsh
       run: |
-        if (Get-Command gcloud -ErrorAction SilentlyContinue) {
-          Remove-Item Env:CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE -ErrorAction SilentlyContinue
-          $accounts = @(gcloud auth list --format='value(account)' 2>$null)
-          foreach ($acct in $accounts) {
-            if ($acct) {
-              gcloud auth revoke $acct --quiet 2>$null
-            }
-          }
-          $global:LASTEXITCODE = 0
-        }
-        if ($env:GOOGLE_GHA_CREDS_PATH -and (Test-Path -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -PathType Leaf)) {
-          Remove-Item -LiteralPath $env:GOOGLE_GHA_CREDS_PATH -Force
+        if (Test-Path -LiteralPath 'ci/gha/builds/lib/revoke-gcloud-credentials.ps1' -PathType Leaf) {
+          .\ci\gha\builds\lib\revoke-gcloud-credentials.ps1
         }
