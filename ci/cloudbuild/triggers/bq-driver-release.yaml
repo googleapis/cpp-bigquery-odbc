@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-filename: ci/cloudbuild/cloudbuild.yaml
+filename: ci/cloudbuild/cloudbuild-release.yaml
 github:
   name: cpp-bigquery-odbc
   owner: googleapis

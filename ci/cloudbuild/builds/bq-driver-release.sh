@@ -94,7 +94,11 @@ io::run zip -r "../${ZIP_NAME}" .
 cd ..
 io::log "ZIP package created: ${ZIP_NAME}"
 
-# Upload to GCS
-export GCS_BUCKET=bq_devtools_release_private
-io::log "Uploading ${ZIP_NAME} to gs://${GCS_BUCKET}/drivers/odbc/linux/"
-io::run gcloud storage cp "${ZIP_NAME}" "gs://${GCS_BUCKET}/drivers/odbc/linux/"
+# Upload to GCS only on tag builds (never on PR or untagged dry runs).
+if [[ -n "${TAG_NAME:-}" && -z "${PR_NUMBER:-}" ]]; then
+  export GCS_BUCKET=bq_devtools_release_private
+  io::log "Uploading ${ZIP_NAME} to gs://${GCS_BUCKET}/drivers/odbc/linux/"
+  io::run gcloud storage cp "${ZIP_NAME}" "gs://${GCS_BUCKET}/drivers/odbc/linux/"
+else
+  io::log_yellow "TAG_NAME is not set (or PR_NUMBER is set); skipping upload of ${ZIP_NAME} to release bucket."
+fi

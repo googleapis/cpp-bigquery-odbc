@@ -69,8 +69,8 @@
 #
 # Note: Builds with the `--docker` flag inherit some (but not all) environment
 # variables from the calling process, such as USE_BAZEL_VERSION
-# (https://github.com/bazelbuild/bazelisk), CODECOV_TOKEN
-# (https://codecov.io/), and every variable starting with GOOGLE_CLOUD_.
+# (https://github.com/bazelbuild/bazelisk) and every variable starting with
+# GOOGLE_CLOUD_.
 #
 
 set -euo pipefail
@@ -194,9 +194,7 @@ fi
 : "${COMMIT_SHA:=$(git rev-parse HEAD)}"
 : "${DISTRO:=${DISTRO_FLAG}}"
 : "${DEPENDENCIES:=${DEPENDENCIES_FLAG}}"
-CODECOV_TOKEN="$(tr -d '[:space:]' <<<"${CODECOV_TOKEN:-}")"
 
-export CODECOV_TOKEN
 export BRANCH_NAME
 export COMMIT_SHA
 export DEPENDENCIES
@@ -293,16 +291,6 @@ if [[ -n "${CLOUD_FLAG}" ]]; then
 
   # Uses Google Cloud build to run the specified build.
   io::log_h1 "Starting cloud build: ${BUILD_FLAG}"
-  # The cloudbuild.yaml file expects certain "secrets" to be present in the
-  # project's "Secret Manager". This is true for our main production project, but
-  # for personal projects we may need to create them (with empty strings).
-  if [[ "${CLOUD_FLAG}" != "bigquery-devtools-drivers" ]]; then
-    secret="CODECOV_TOKEN"
-    if ! gcloud --project "${CLOUD_FLAG}" secrets describe "${secret}" >/dev/null; then
-      io::log_yellow "Adding missing secret ${secret} to ${CLOUD_FLAG}"
-      echo | gcloud --project "${CLOUD_FLAG}" secrets create "${secret}" --data-file=-
-    fi
-  fi
   account="$(gcloud config get-value account 2>/dev/null)"
   subs=("_DISTRO=${DISTRO_FLAG}")
   subs+=("_BUILD_NAME=${BUILD_FLAG}")
@@ -365,7 +353,6 @@ if [[ "${DOCKER_FLAG}" = "true" ]]; then
     "--env=TERM=$([[ -t 0 ]] && echo "${TERM:-dumb}" || echo dumb)"
     "--env=TZ=UTC0"
     "--env=CI_LIB_IO_FIRST_TIMESTAMP=${CI_LIB_IO_FIRST_TIMESTAMP:-}"
-    "--env=CODECOV_TOKEN=${CODECOV_TOKEN:-}"
     "--env=BRANCH_NAME=${BRANCH_NAME}"
     "--env=CACHE_BUCKET=${CACHE_BUCKET:-}"
     "--env=COMMIT_SHA=${COMMIT_SHA}"
