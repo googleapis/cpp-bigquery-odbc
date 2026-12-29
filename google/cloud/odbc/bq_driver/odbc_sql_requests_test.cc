@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstring>
 #include <future>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -1769,6 +1770,118 @@ TEST(AsyncFutures, EngagedInvalidFutureReturnsHY000AndClearsState) {
     ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
     EXPECT_EQ(SQLStates::k_HY000(),
               handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+}
+
+TEST(AsyncFutures, WarningStatusPreservesPreparedAndExecutedState) {
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementAsyncPrepare);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFuturePrepareQuery(promise.get_future());
+    promise.set_value(StatusRecord{SQLStates::k_01S01(), "Prepare warning"});
+
+    std::string query_str = "SELECT 1";
+    auto* query = ToSqlChar(query_str.c_str());
+    auto len = static_cast<SQLINTEGER>(query_str.length());
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, SQLPrepareInternal(&handle, query, len));
+    EXPECT_FALSE(handle.GetPossibleFuturePrepareQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementPrepared);
+    EXPECT_TRUE(handle.StatementPrepared());
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_01S01(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementExecutedWithRs);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureMoreResultsQuery(promise.get_future());
+    promise.set_value(StatusRecord{SQLStates::k_01S01(), "Result warning"});
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, SQLMoreResultsInternal(&handle));
+    EXPECT_FALSE(handle.GetPossibleFutureMoreResults().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementExecutedWithRs);
+    ASSERT_EQ(1, handle.GetDiagnostics().GetStatusRecords().size());
+    EXPECT_EQ(SQLStates::k_01S01(),
+              handle.GetDiagnostics().GetStatusRecords()[0].sql_state);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementExecutedWithoutRs);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureMoreResultsQuery(promise.get_future());
+    promise.set_value(
+        StatusRecord{SQLStates::k_SQL_NO_DATA(), "No more results"});
+
+    EXPECT_EQ(SQL_NO_DATA, SQLMoreResultsInternal(&handle));
+    EXPECT_FALSE(handle.GetPossibleFutureMoreResults().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementExecutedWithoutRs);
+    EXPECT_TRUE(handle.GetDiagnostics().GetStatusRecords().empty());
+  }
+}
+
+TEST(AsyncFutures, ThrowingWorkerClearsFutureAndResetsState) {
+  std::string query_str = "SELECT 1";
+  auto* query = ToSqlChar(query_str.c_str());
+  auto len = static_cast<SQLINTEGER>(query_str.length());
+
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementAsyncPrepare);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFuturePrepareQuery(promise.get_future());
+    promise.set_exception(
+        std::make_exception_ptr(std::runtime_error("prepare boom")));
+
+    EXPECT_THROW(SQLPrepareInternal(&handle, query, len), std::runtime_error);
+    EXPECT_FALSE(handle.GetPossibleFuturePrepareQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureExecDirectQuery(promise.get_future());
+    promise.set_exception(
+        std::make_exception_ptr(std::runtime_error("exec direct boom")));
+
+    EXPECT_THROW(SQLExecDirectInternal(&handle, query, len),
+                 std::runtime_error);
+    EXPECT_FALSE(handle.GetPossibleFutureExecDirectQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementAsyncExecute);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureExecuteQuery(promise.get_future());
+    promise.set_exception(
+        std::make_exception_ptr(std::runtime_error("execute boom")));
+
+    EXPECT_THROW(SQLExecuteInternal(&handle), std::runtime_error);
+    EXPECT_FALSE(handle.GetPossibleFutureExecuteQuery().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementPrepared);
+  }
+  {
+    StatementHandle handle =
+        CreateStmtHandleWithState(StmtStates::kStatementStillExecuting);
+    handle.SetAttribute(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON);
+    std::promise<StatusRecord> promise;
+    handle.SetFutureMoreResultsQuery(promise.get_future());
+    promise.set_exception(
+        std::make_exception_ptr(std::runtime_error("more results boom")));
+
+    EXPECT_THROW(SQLMoreResultsInternal(&handle), std::runtime_error);
+    EXPECT_FALSE(handle.GetPossibleFutureMoreResults().has_value());
+    EXPECT_EQ(handle.GetStmtState(), StmtStates::kStatementNotPrepared);
   }
 }
 
