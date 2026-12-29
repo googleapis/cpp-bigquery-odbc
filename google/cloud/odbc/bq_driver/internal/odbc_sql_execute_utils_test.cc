@@ -634,6 +634,24 @@ TEST(CreateLargeDatasetIfNeeded, AcceptsSafeIdentifiersAndReachesClient) {
   }
 }
 
+TEST(CreateLargeDatasetIfNeeded, RejectsInvalidExpirationTimeWithoutThrow) {
+  for (std::string const& bad_expiration :
+       {"invalid", "0", "-5", "999999999999999999999999"}) {
+    StatusRecord status;
+    ASSERT_NO_THROW(status = CreateLargeDatasetIfNeeded(
+                        /*bq_client=*/nullptr, "valid-project-123",
+                        "_bqodbc_temp_tables", "US", bad_expiration,
+                        ::google::cloud::Options{}))
+        << "expiration=" << bad_expiration;
+    EXPECT_FALSE(status.ok()) << "expiration=" << bad_expiration;
+    EXPECT_EQ(status.sql_state, SQLStates::k_HY000())
+        << "expiration=" << bad_expiration;
+    EXPECT_THAT(status.message,
+                HasSubstr("Invalid large_table_expiration_time format"))
+        << "expiration=" << bad_expiration;
+  }
+}
+
 TEST(FetchBQDataRead, RejectsUriInjectionInCatalog) {
   for (std::string const& catalog :
        {"proj/../../other", "proj?foo=bar", "proj#frag", "%2e%2e",

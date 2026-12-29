@@ -69,16 +69,10 @@ odbc_internal::StatusRecord ConvertFromNumericDSValue(DSValue const& src_dsval,
   SQLDOUBLE numeric_no = *conversion_status;
   switch (dest_data.type) {
     case SQL_C_NUMERIC: {
-      SQL_NUMERIC_STRUCT numst;
-      try {
-        status_record = GetNumericDetailsFromStr(str_input, numst);
-      } catch (std::exception const& e) {
-        LOG(ERROR) << "ConvertFromNumericDSValue::GetNumericDetailsFromStr:: "
-                   << "Invalid character value for cast: " << e.what();
-        return StatusRecord{SQLStates::k_22018(),
-                            "Invalid character value for cast"};
-      }
-      if (status_record.sql_state == SQLStates::k_22003()) {
+      SQL_NUMERIC_STRUCT numst{};
+      status_record = GetNumericDetailsFromStr(str_input, numst);
+      if (!status_record.ok() &&
+          status_record.sql_state != SQLStates::k_01S07()) {
         LOG(ERROR) << "ConvertFromNumericDSValue::GetNumericDetailsFromStr:: "
                    << status_record.message;
         return status_record;
@@ -791,17 +785,12 @@ odbc_internal::StatusRecord ConvertFromStringDSValue(DSValue const& src_dsval,
       return StatusRecord{SQLStates::k_22003(), "Numeric value out of range"};
     }
     case SQL_C_NUMERIC: {
-      SQL_NUMERIC_STRUCT numst;
-      StatusRecord status_record;
-      try {
-        status_record = GetNumericDetailsFromStr(src_str, numst);
-      } catch (std::exception const& e) {
+      SQL_NUMERIC_STRUCT numst{};
+      StatusRecord status_record = GetNumericDetailsFromStr(src_str, numst);
+      if (!status_record.ok() &&
+          status_record.sql_state != SQLStates::k_01S07()) {
         LOG(ERROR) << "ConvertFromStringDSValue::GetNumericDetailsFromStr:: "
-                   << "Invalid character value for cast: " << e.what();
-        return StatusRecord{SQLStates::k_22018(),
-                            "Invalid character value for cast"};
-      }
-      if (status_record.sql_state == SQLStates::k_22003()) {
+                   << status_record.message;
         return status_record;
       }
       auto* dest_val = reinterpret_cast<SQL_NUMERIC_STRUCT*>(dest_data.buf);

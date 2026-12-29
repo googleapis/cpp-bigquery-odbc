@@ -2515,7 +2515,9 @@ TEST(ConvertFromBytesDSValue, WCharDataNegativeBufferLength) {
 
 TEST(ConvertFromRangeDSValue, OverflowAndMalformedDelimitersReturnError) {
   for (std::string const& bad_range :
-       {"[1e500, 1e500)", "),[", "[not_a_number, 1710944130.0)"}) {
+       {"[1e500, 1e500)", "),[", "[1710944130.0,)",
+        "[not_a_number, 1710944130.0)", "[-1.0, 1710944130.0)",
+        "[1710944130.0, -1.0)"}) {
     DSValue src_dsval;
     StringToDSValue(bad_range, src_dsval);
     std::vector<char> out_buf(128, 0);
@@ -2527,6 +2529,33 @@ TEST(ConvertFromRangeDSValue, OverflowAndMalformedDelimitersReturnError) {
         << "range=" << bad_range;
     EXPECT_FALSE(status.ok()) << "range=" << bad_range;
     EXPECT_EQ(status.sql_state, SQLStates::k_01004()) << "range=" << bad_range;
+  }
+}
+
+TEST(ConvertFromStringDSValue, InvalidNumericDoesNotOverwriteDestination) {
+  DSValue src_dsval;
+  StringToDSValue("+42", src_dsval);
+
+  SQL_NUMERIC_STRUCT sentinel{};
+  std::memset(&sentinel, 0xA5, sizeof(sentinel));
+
+  {
+    SQL_NUMERIC_STRUCT dest = sentinel;
+    SQLLEN res_len = -123;
+    DataBuffer data{SQL_C_NUMERIC, &dest, sizeof(dest), &res_len};
+    StatusRecord status = ConvertFromStringDSValue(src_dsval, data);
+    EXPECT_EQ(status.sql_state, SQLStates::k_22018());
+    EXPECT_EQ(std::memcmp(&dest, &sentinel, sizeof(dest)), 0);
+    EXPECT_EQ(res_len, -123);
+  }
+  {
+    SQL_NUMERIC_STRUCT dest = sentinel;
+    SQLLEN res_len = -123;
+    DataBuffer data{SQL_C_NUMERIC, &dest, sizeof(dest), &res_len};
+    StatusRecord status = ConvertFromNumericDSValue(src_dsval, data);
+    EXPECT_EQ(status.sql_state, SQLStates::k_22018());
+    EXPECT_EQ(std::memcmp(&dest, &sentinel, sizeof(dest)), 0);
+    EXPECT_EQ(res_len, -123);
   }
 }
 

@@ -2815,16 +2815,33 @@ TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
 }
 
 TEST(LogCallbackException, HandlesStdUnknownAndNoActiveExceptionWithoutThrow) {
-  EXPECT_NO_THROW(LogCallbackException(nullptr));
-  try {
-    throw std::runtime_error("callback boom");
-  } catch (...) {
-    EXPECT_NO_THROW(LogCallbackException("TestWindowProc"));
+  {
+    ScopedLogCapture capture;
+    EXPECT_NO_THROW(LogCallbackException(nullptr));
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, HasSubstr("Win32Callback:: Unhandled exception"));
   }
-  try {
-    throw 42;
-  } catch (...) {
-    EXPECT_NO_THROW(LogCallbackException("TestWindowProc"));
+  {
+    ScopedLogCapture capture;
+    try {
+      throw std::runtime_error("callback boom");
+    } catch (...) {
+      EXPECT_NO_THROW(LogCallbackException("TestWindowProc"));
+    }
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, HasSubstr("TestWindowProc:: Unhandled C++ exception: "
+                                "callback boom"));
+  }
+  {
+    ScopedLogCapture capture;
+    try {
+      throw 42;
+    } catch (...) {
+      EXPECT_NO_THROW(LogCallbackException("TestWindowProc"));
+    }
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, HasSubstr("TestWindowProc:: Unhandled unknown C++ "
+                                "exception"));
   }
 }
 

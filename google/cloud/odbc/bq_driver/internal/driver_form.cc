@@ -119,7 +119,6 @@ StatusRecord DriverForm::TestODBCConnection(
   auto safe_stoi = [](std::string const& value,
                       std::optional<int> fallback =
                           std::nullopt) -> std::optional<int> {
-    if (value.empty()) return fallback;
     int parsed = 0;
     return absl::SimpleAtoi(value, &parsed) ? parsed : fallback;
   };
@@ -130,10 +129,8 @@ StatusRecord DriverForm::TestODBCConnection(
   log_file_size = safe_stoi(logging_section[kLogFileSize]);
 
   std::uint32_t parsed_max_threads = kDefaultMaxThreads;
-  if (!(*section)[kMaxThreadsParam].empty()) {
-    if (!absl::SimpleAtoi((*section)[kMaxThreadsParam], &parsed_max_threads)) {
-      parsed_max_threads = kDefaultMaxThreads;
-    }
+  if (!absl::SimpleAtoi((*section)[kMaxThreadsParam], &parsed_max_threads)) {
+    parsed_max_threads = kDefaultMaxThreads;
   }
   max_threads = parsed_max_threads;
   UpdateTraceOption(log_level, log_path, log_file_size, log_file_count,

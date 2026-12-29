@@ -17,6 +17,7 @@
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "absl/strings/numbers.h"
+#include <nlohmann/json.hpp>
 #include <cctype>
 #include <cmath>
 #include <ctime>
@@ -563,6 +564,138 @@ StatusRecordOr<SQL_TIMESTAMP_STRUCT> ConvertStringToTimestampStruct(
   return date_struct;
 }
 
+namespace {
+
+StatusRecordOr<SQLDOUBLE> ParseDoubleField(std::string const& data) {
+  SQLDOUBLE value = 0.0;
+  if (!absl::SimpleAtod(data, &value)) {
+    return StatusRecord{SQLStates::k_HY000(),
+                        "data cannot be parsed as double"};
+  }
+  return value;
+}
+
+}  // namespace
+
+void ArrayJsonToDSValue(std::string const& str, DSValue& value,
+                        BQDataType array_type) {
+  nlohmann::json json_data =
+      nlohmann::json::parse(str, /*cb=*/nullptr, /*allow_exceptions=*/false);
+  if (json_data.is_discarded() || !json_data.is_array()) {
+    value.clear();
+    return;
+  }
+  std::string str_data;
+
+  switch (array_type) {
+    case BQDataType::kString:
+    case BQDataType::kNumeric:
+    case BQDataType::kBigNumeric:
+    case BQDataType::kBytes:
+    case BQDataType::kBool:
+    case BQDataType::kDate:
+    case BQDataType::kTime:
+    case BQDataType::kDatetime:
+    case BQDataType::kGeography:
+    case BQDataType::kRange:
+    case BQDataType::kJson:
+    case BQDataType::kFloat64: {
+      std::vector<std::string> result;
+      for (auto const& item : json_data) {
+        if (item.is_object()) {
+          auto it = item.find("v");
+          if (it != item.end() && it->is_string()) {
+            result.emplace_back(it->get_ref<std::string const&>());
+          }
+        }
+      }
+      str_data = nlohmann::json(result).dump();
+      break;
+    }
+    case BQDataType::kStruct: {
+      nlohmann::json str_result = nlohmann::json::array();
+      for (auto const& item : json_data) {
+        if (!item.is_object()) {
+          continue;
+        }
+        auto v_it = item.find("v");
+        if (v_it == item.end() || !v_it->is_object()) {
+          continue;
+        }
+        auto f_it = v_it->find("f");
+        if (f_it == v_it->end() || !f_it->is_array() || f_it->empty()) {
+          continue;
+        }
+        auto const& first_field = (*f_it)[0];
+        if (!first_field.is_object()) {
+          continue;
+        }
+        auto first_v_it = first_field.find("v");
+        if (first_v_it == first_field.end()) {
+          continue;
+        }
+        str_result.push_back({{"value", *first_v_it}});
+      }
+      str_data = str_result.dump();
+      break;
+    }
+    case BQDataType::kInt64: {
+      std::vector<std::string> result;
+      for (auto const& item : json_data) {
+        if (!item.is_object()) {
+          result.emplace_back("0");
+          continue;
+        }
+        auto it = item.find("v");
+        if (it != item.end() && !it->is_null()) {
+          if (it->is_number_integer()) {
+            result.emplace_back(std::to_string(it->get<int64_t>()));
+          } else if (it->is_string()) {
+            result.emplace_back(it->get_ref<std::string const&>());
+          } else {
+            result.emplace_back("0");
+          }
+        } else {
+          result.emplace_back("0");
+        }
+      }
+      str_data = nlohmann::json(result).dump();
+      break;
+    }
+    case BQDataType::kTimeStamp: {
+      std::vector<std::string> result;
+      for (auto const& item : json_data) {
+        if (!item.is_object()) {
+          continue;
+        }
+        auto it = item.find("v");
+        if (it == item.end() || !it->is_string()) {
+          continue;
+        }
+        double unix_timestamp = 0.0;
+        SQL_TIMESTAMP_STRUCT timestamp_struct{};
+        if (absl::SimpleAtod(it->get_ref<std::string const&>(),
+                             &unix_timestamp) &&
+            ConvertUnixTimestampToTimestampStruct(unix_timestamp,
+                                                  timestamp_struct)
+                .ok()) {
+          result.emplace_back(FormatTimestampToString(timestamp_struct));
+        } else {
+          result.emplace_back("NULL");
+        }
+      }
+      str_data = nlohmann::json(result).dump();
+      break;
+    }
+    default: {
+      str_data = "";
+      break;
+    }
+  }
+  value.resize(str_data.size());
+  std::copy(str_data.begin(), str_data.end(), value.begin());
+}
+
 StatusRecordOr<ResultSet> ProcessResultSetRows(
     TableSchema const& schema, std::vector<RowData> const& rows) {
   ResultSet result_set;
@@ -620,12 +753,11 @@ StatusRecordOr<ResultSet> ProcessResultSetRows(
             break;
           }
           case BQDataType::kFloat64: {
-            SQLDOUBLE d_data = 0.0;
-            if (!absl::SimpleAtod(data, &d_data)) {
-              return StatusRecord{SQLStates::k_HY000(),
-                                  "data cannot be parsed as double"};
+            auto d_data = ParseDoubleField(data);
+            if (!d_data.Ok()) {
+              return d_data.GetStatusRecord();
             }
-            ArithmeticToDSValue<SQLDOUBLE>(d_data, row_val);
+            ArithmeticToDSValue<SQLDOUBLE>(d_data.GetValue(), row_val);
             break;
           }
           case BQDataType::kJson:
@@ -655,13 +787,13 @@ StatusRecordOr<ResultSet> ProcessResultSetRows(
             break;
           }
           case BQDataType::kTimeStamp: {
-            double unix_timestamp = 0.0;
-            if (!absl::SimpleAtod(data, &unix_timestamp)) {
-              return StatusRecord{SQLStates::k_HY000(),
-                                  "data cannot be parsed as double"};
+            auto unix_timestamp = ParseDoubleField(data);
+            if (!unix_timestamp.Ok()) {
+              return unix_timestamp.GetStatusRecord();
             }
             SQL_TIMESTAMP_STRUCT time_struct;
-            ConvertUnixTimestampToTimestampStruct(unix_timestamp, time_struct);
+            ConvertUnixTimestampToTimestampStruct(unix_timestamp.GetValue(),
+                                                  time_struct);
             TimestampToDSValue(time_struct, row_val);
             break;
           }

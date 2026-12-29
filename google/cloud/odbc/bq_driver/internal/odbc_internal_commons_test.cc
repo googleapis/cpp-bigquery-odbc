@@ -851,6 +851,43 @@ TEST(ProcessResultSetRows, SuccessBasic) {
   AssertResults(results_status);
 }
 
+TEST(ProcessResultSetRows, InvalidValuesReturnHY000WithoutThrow) {
+  auto make_single_col_schema = [](std::string const& bq_type) {
+    TableSchema schema;
+    TableFieldSchema field;
+    field.name = "col";
+    field.type = bq_type;
+    schema.fields.push_back(field);
+    return schema;
+  };
+  auto make_single_row = [](std::string const& val) {
+    RowData row;
+    ColumnData col;
+    col.value = val;
+    col.is_null = false;
+    row.columns.push_back(col);
+    return std::vector<RowData>{row};
+  };
+
+  for (auto const& [bq_type, bad_val] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"INT64", "not-an-int"},
+           {"INT64", "999999999999999999999999"},
+           {"FLOAT64", "not-a-double"},
+           {"TIME", "12:34"},
+           {"TIME", "ab:cd:ef"},
+           {"TIMESTAMP", "not-a-timestamp"},
+       }) {
+    StatusRecordOr<ResultSet> res;
+    ASSERT_NO_THROW(res = ProcessResultSetRows(make_single_col_schema(bq_type),
+                                               make_single_row(bad_val)))
+        << "type=" << bq_type << " val=" << bad_val;
+    ASSERT_FALSE(res.Ok()) << "type=" << bq_type << " val=" << bad_val;
+    EXPECT_EQ(res.GetStatusRecord().sql_state, SQLStates::k_HY000())
+        << "type=" << bq_type << " val=" << bad_val;
+  }
+}
+
 TEST(GetSQLDataType, GetInvalidDataType) {
   std::string f1 = "INT65";
   auto res = GetSQLDataType(f1);
@@ -1329,26 +1366,58 @@ TEST(ArrayJsonToDSValue, StructArrayWithMalformedEntriesDoesNotThrow) {
   EXPECT_EQ(returned, "[]");
 }
 
-TEST(ArrayJsonToDSValue, MalformedJsonDoesNotThrow) {
-  std::string src_val = "{not valid json";
+TEST(ArrayJsonToDSValue, StructArrayWithNumericFieldDoesNotThrow) {
+  std::string src_val = R"([{"v":{"f":[{"v":42}]}}])";
   DSValue value;
-  ASSERT_NO_THROW(ArrayJsonToDSValue(src_val, value, BQDataType::kString));
-  EXPECT_TRUE(value.empty());
+  ASSERT_NO_THROW(ArrayJsonToDSValue(src_val, value, BQDataType::kStruct));
+
+  std::string returned;
+  DSValueToString(value, returned);
+  EXPECT_EQ(returned, R"([{"value":42}])");
 }
 
-TEST(ArrayJsonToDSValue, TimestampArrayInvalidNumberDoesNotThrow) {
-  std::string src_val = R"([{"v":"not-a-timestamp"}])";
+TEST(ArrayJsonToDSValue, MalformedAndNonArrayJsonDoesNotThrow) {
+  for (std::string const& bad_json : {"{not valid json", "{}", "null"}) {
+    DSValue value;
+    ASSERT_NO_THROW(ArrayJsonToDSValue(bad_json, value, BQDataType::kString));
+    EXPECT_TRUE(value.empty()) << "json=" << bad_json;
+  }
+}
+
+TEST(ArrayJsonToDSValue, StringArrayIgnoresNonStringAndNonObjectEntries) {
+  std::string src_val = R"([{"v":"ok"},{"v":123},null])";
+  DSValue value;
+  ASSERT_NO_THROW(ArrayJsonToDSValue(src_val, value, BQDataType::kString));
+
+  std::string returned;
+  DSValueToString(value, returned);
+  EXPECT_EQ(returned, R"(["ok"])");
+}
+
+TEST(ArrayJsonToDSValue, Int64ArrayHandlesMixedAndNonObjectEntries) {
+  std::string src_val =
+      R"([{"v":42},{"v":"7"},{"v":null},{"v":{"bad":1}},null])";
+  DSValue value;
+  ASSERT_NO_THROW(ArrayJsonToDSValue(src_val, value, BQDataType::kInt64));
+
+  std::string returned;
+  DSValueToString(value, returned);
+  EXPECT_EQ(returned, R"(["42","7","0","0","0"])");
+}
+
+TEST(ArrayJsonToDSValue, TimestampArrayInvalidAndNegativeValuesDoNotThrow) {
+  std::string src_val = R"([{"v":"not-a-timestamp"},{"v":"-1.0"}])";
   DSValue value;
   ASSERT_NO_THROW(ArrayJsonToDSValue(src_val, value, BQDataType::kTimeStamp));
 
   std::string returned;
   DSValueToString(value, returned);
-  EXPECT_EQ(returned, R"(["NULL"])");
+  EXPECT_EQ(returned, R"(["NULL","NULL"])");
 }
 
 TEST(ConvertToTimeStruct, ValidAndInvalidTimeStrings) {
   auto valid = ConvertToTimeStruct("12:34:56");
-  ASSERT_TRUE(valid.Ok());
+  ASSERT_STATUS_RECORD_OK(valid);
   EXPECT_EQ(valid.GetValue().hour, 12);
   EXPECT_EQ(valid.GetValue().minute, 34);
   EXPECT_EQ(valid.GetValue().second, 56);
@@ -1378,6 +1447,12 @@ TEST(GetNumericDetailsFromStr, InvalidAndOverflowStringsReturnError) {
   auto overflow = GetNumericDetailsFromStr("999999999999999999999999", numst);
   EXPECT_FALSE(overflow.ok());
   EXPECT_EQ(overflow.sql_state, SQLStates::k_22003());
+
+  SQL_NUMERIC_STRUCT zero_numst{};
+  EXPECT_TRUE(GetNumericDetailsFromStr("000", zero_numst).ok());
+  EXPECT_EQ(zero_numst.scale, 0);
+  EXPECT_TRUE(GetNumericDetailsFromStr("000.25", zero_numst).ok());
+  EXPECT_EQ(zero_numst.scale, 2);
 }
 
 TEST(ValidatingBinaryValues, Base64ToHex) {
