@@ -18,6 +18,7 @@
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
+#include "absl/strings/numbers.h"
 
 namespace google::cloud::odbc_bq_driver_internal {
 using ::google::cloud::bigquery_v2_minimal_internal::QueryParameter;
@@ -389,13 +390,23 @@ StatusRecordOr<SQLProcedures> FetchBQSQLProcedureData(
                         "Unexpected column count in parameter response"};
   }
 
-  if (procedure.procedure_type == SQL_PT_FUNCTION) {
-    procedure.num_input_params = std::stoi(param_columns[0].value) - 1;
-  } else {
-    procedure.num_input_params = std::stoi(param_columns[0].value);
+  int input_params = 0;
+  int output_params = 0;
+  if (!absl::SimpleAtoi(param_columns[0].value, &input_params) ||
+      !absl::SimpleAtoi(param_columns[1].value, &output_params)) {
+    LOG(ERROR) << "FetchBQSQLProcedureData:: Invalid parameter count in "
+                  "parameter response.";
+    return StatusRecord{SQLStates::k_HY000(),
+                        "Invalid parameter count in parameter response"};
   }
 
-  procedure.num_output_params = std::stoi(param_columns[1].value);
+  if (procedure.procedure_type == SQL_PT_FUNCTION) {
+    procedure.num_input_params = input_params - 1;
+  } else {
+    procedure.num_input_params = input_params;
+  }
+
+  procedure.num_output_params = output_params;
 
   return procedure;
 }
@@ -601,15 +612,12 @@ StatusRecordOr<DSRow> CreateProcedureColumnResultSetDSRow(
 
   // COLUMN_TYPE
   DSValue ds_column_type;
-  std::string value;
+  SQLBIGINT bigint_value = 1;
   if (proc_column.column_type == "OUT") {
-    value = "4";
+    bigint_value = 4;
   } else if (proc_column.column_type == "INOUT") {
-    value = "2";
-  } else {
-    value = "1";
+    bigint_value = 2;
   }
-  SQLBIGINT bigint_value = std::stoll(value);
   ArithmeticToDSValue<SQLBIGINT>(bigint_value, ds_column_type);
   ds_row.emplace_back(ds_column_type);
 
@@ -745,11 +753,12 @@ StatusRecordOr<DSRow> CreateProcedureColumnResultSetDSRow(
 
   // ORDINAL_POSITION
   DSValue ds_ord_pos = kNullValue;
-  if (std::stoll(proc_column.ordinal_number) < 0) {
+  SQLBIGINT ordinal_position = 0;
+  if (!absl::SimpleAtoi(proc_column.ordinal_number, &ordinal_position) ||
+      ordinal_position < 0) {
     return StatusRecord{SQLStates::k_HY000(), "Invalid ordinal position"};
   }
-  ArithmeticToDSValue<SQLBIGINT>(std::stoll(proc_column.ordinal_number),
-                                 ds_ord_pos);
+  ArithmeticToDSValue<SQLBIGINT>(ordinal_position, ds_ord_pos);
   ds_row.emplace_back(ds_ord_pos);
 
   // IS_NULLABLE

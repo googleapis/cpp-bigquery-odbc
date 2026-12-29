@@ -15,6 +15,7 @@
 #include "google/cloud/odbc/bq_driver/internal/data_translation.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/bq_driver/internal/utils.h"
+#include "absl/strings/numbers.h"
 
 namespace google::cloud::odbc_bq_driver_internal {
 
@@ -68,16 +69,10 @@ odbc_internal::StatusRecord ConvertFromNumericDSValue(DSValue const& src_dsval,
   SQLDOUBLE numeric_no = *conversion_status;
   switch (dest_data.type) {
     case SQL_C_NUMERIC: {
-      SQL_NUMERIC_STRUCT numst;
-      try {
-        status_record = GetNumericDetailsFromStr(str_input, numst);
-      } catch (std::exception const& e) {
-        LOG(ERROR) << "ConvertFromNumericDSValue::GetNumericDetailsFromStr:: "
-                   << "Invalid character value for cast: " << e.what();
-        return StatusRecord{SQLStates::k_22018(),
-                            "Invalid character value for cast"};
-      }
-      if (status_record.sql_state == SQLStates::k_22003()) {
+      SQL_NUMERIC_STRUCT numst{};
+      status_record = GetNumericDetailsFromStr(str_input, numst);
+      if (!status_record.ok() &&
+          status_record.sql_state != SQLStates::k_01S07()) {
         LOG(ERROR) << "ConvertFromNumericDSValue::GetNumericDetailsFromStr:: "
                    << status_record.message;
         return status_record;
@@ -790,17 +785,12 @@ odbc_internal::StatusRecord ConvertFromStringDSValue(DSValue const& src_dsval,
       return StatusRecord{SQLStates::k_22003(), "Numeric value out of range"};
     }
     case SQL_C_NUMERIC: {
-      SQL_NUMERIC_STRUCT numst;
-      StatusRecord status_record;
-      try {
-        status_record = GetNumericDetailsFromStr(src_str, numst);
-      } catch (std::exception const& e) {
+      SQL_NUMERIC_STRUCT numst{};
+      StatusRecord status_record = GetNumericDetailsFromStr(src_str, numst);
+      if (!status_record.ok() &&
+          status_record.sql_state != SQLStates::k_01S07()) {
         LOG(ERROR) << "ConvertFromStringDSValue::GetNumericDetailsFromStr:: "
-                   << "Invalid character value for cast: " << e.what();
-        return StatusRecord{SQLStates::k_22018(),
-                            "Invalid character value for cast"};
-      }
-      if (status_record.sql_state == SQLStates::k_22003()) {
+                   << status_record.message;
         return status_record;
       }
       auto* dest_val = reinterpret_cast<SQL_NUMERIC_STRUCT*>(dest_data.buf);
@@ -2107,37 +2097,41 @@ StatusRecord ConvertRangeToTimestampFormat(std::string& input) {
 
   // Check for invalid input format
   if (start_pos == std::string::npos || comma_pos == std::string::npos ||
-      end_pos == std::string::npos) {
+      end_pos == std::string::npos || comma_pos <= start_pos + 1 ||
+      end_pos <= comma_pos + 1) {
     LOG(ERROR) << "Invalid input format for timestamp range: " << input;
     return StatusRecord{SQLStates::k_01004(), "Invalid input format"};
   }
 
   // Parse start and end timestamps as double
-  double start_ts;
-  double end_ts;
-
-  try {
-    start_ts =
-        std::stod(input.substr(start_pos + 1, comma_pos - start_pos - 1));
-    end_ts = std::stod(input.substr(comma_pos + 1, end_pos - comma_pos - 1));
-  } catch (std::invalid_argument const& e) {
-    LOG(ERROR) << "Failed to parse timestamps: " << e.what();
+  double start_ts = 0.0;
+  double end_ts = 0.0;
+  absl::string_view input_view(input);
+  if (!absl::SimpleAtod(
+          input_view.substr(start_pos + 1, comma_pos - start_pos - 1),
+          &start_ts) ||
+      !absl::SimpleAtod(
+          input_view.substr(comma_pos + 1, end_pos - comma_pos - 1), &end_ts)) {
+    LOG(ERROR) << "Failed to parse timestamps: " << input;
     return StatusRecord{SQLStates::k_01004(), "Failed to parse timestamps"};
   }
 
   // Convert both timestamps
-  SQL_TIMESTAMP_STRUCT start_timestamp;
+  SQL_TIMESTAMP_STRUCT start_timestamp{};
   auto start_status =
       ConvertUnixTimestampToTimestampStruct(start_ts, start_timestamp);
+  if (!start_status.ok()) {
+    return start_status;
+  }
 
-  SQL_TIMESTAMP_STRUCT end_timestamp;
+  SQL_TIMESTAMP_STRUCT end_timestamp{};
   auto end_status =
       ConvertUnixTimestampToTimestampStruct(end_ts, end_timestamp);
+  if (!end_status.ok()) {
+    return end_status;
+  }
 
   // Format both timestamps
-  std::string start_str = FormatTimestampToString(start_timestamp);
-  std::string end_str = FormatTimestampToString(end_timestamp);
-
   input = "[" + FormatTimestampToString(start_timestamp) + ", " +
           FormatTimestampToString(end_timestamp) + ")";
 

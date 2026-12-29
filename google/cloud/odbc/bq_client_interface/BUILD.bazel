@@ -25,6 +25,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//google/cloud/odbc/internal:odbc_internal",
+        "@abseil-cpp//absl/strings",
         "@com_google_cloud_cpp//:bigquery",
         "@com_google_cloud_cpp//:experimental-bigquery-rest",
         "@com_google_cloud_cpp//:oauth2",

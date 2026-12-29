@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "google/cloud/odbc/bq_driver/internal/odbc_conn_handle.h"
+#include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
 #include "google/cloud/odbc/internal/sql_state_constants.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include "google/cloud/internal/getenv.h"
@@ -1432,5 +1433,35 @@ TEST(ConnectionHandle, ShouldValidateHtapiArrowBatchesPolicy) {
     handle.SetUp(dsn_section, "TestDSN");
     EXPECT_TRUE(handle.ShouldValidateHtapiArrowBatches());
   }
+}
+
+TEST(ConnectionHandle,
+     DsnSetupInvalidMaxThreadsAndMaxRetriesFallbackToDefault) {
+  Section dsn_section;
+  dsn_section["MAXTHREADS"] = "invalid";
+  dsn_section["MAXRETRIES"] = "invalid";
+#ifdef _WIN32
+  dsn_section["USESYSTEMTRUSTSTORE"] = "invalid";
+#endif
+
+  ConnectionHandle handle;
+  EXPECT_NO_THROW(handle.SetUp(dsn_section, "TestDSN"));
+  EXPECT_EQ(handle.GetDsn().max_threads, kDefaultMaxThreads);
+  EXPECT_EQ(handle.GetDsn().max_retries, kDefaultMaxRetries);
+#ifdef _WIN32
+  EXPECT_FALSE(handle.GetDsn().use_trust_store);
+#endif
+
+  dsn_section["MAXTHREADS"] = "-5";
+  dsn_section["MAXRETRIES"] = "999999999999999999999";
+#ifdef _WIN32
+  dsn_section["USESYSTEMTRUSTSTORE"] = "999999999999999999999";
+#endif
+  EXPECT_NO_THROW(handle.SetUp(dsn_section, "TestDSN"));
+  EXPECT_EQ(handle.GetDsn().max_threads, kDefaultMaxThreads);
+  EXPECT_EQ(handle.GetDsn().max_retries, kDefaultMaxRetries);
+#ifdef _WIN32
+  EXPECT_FALSE(handle.GetDsn().use_trust_store);
+#endif
 }
 }  // namespace google::cloud::odbc_bq_driver_internal

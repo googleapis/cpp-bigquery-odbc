@@ -14,6 +14,7 @@
 
 #include "google/cloud/odbc/bq_driver/internal/driver_log_form.h"
 #include "google/cloud/odbc/bq_driver/internal/trace_utils.h"
+#include "google/cloud/odbc/bq_driver/internal/utils.h"
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -282,7 +283,8 @@ void LogTraceDialog::Show() {
 }
 
 LRESULT CALLBACK LogTraceDialog::LogTraceProc(HWND hwnd, UINT u_msg,
-                                              WPARAM w_param, LPARAM l_param) {
+                                              WPARAM w_param,
+                                              LPARAM l_param) try {
   static HFONT h_font_hyperlink = NULL;
   LogTraceDialog* p_this = NULL;
   if (u_msg == WM_NCCREATE) {
@@ -513,6 +515,9 @@ LRESULT CALLBACK LogTraceDialog::LogTraceProc(HWND hwnd, UINT u_msg,
       PostQuitMessage(0);
       return 0;
   }
+  return DefWindowProc(hwnd, u_msg, w_param, l_param);
+} catch (...) {
+  LogCallbackException("LogTraceDialog::LogTraceProc");
   return DefWindowProc(hwnd, u_msg, w_param, l_param);
 }
 }  // namespace google::cloud::odbc_bq_driver_internal

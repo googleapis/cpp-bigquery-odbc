@@ -24,6 +24,7 @@
 #include <fstream>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 #ifndef _WIN32
@@ -2811,6 +2812,37 @@ TEST(ByoidHostPolicy, ValidatePolicyEnforcesDsnOnlyAndDisabled) {
   EXPECT_TRUE(
       ValidateByoidHostPolicy(sa_conn, sa_conn, "", ByoidHostPolicy::kDisabled)
           .ok());
+}
+
+TEST(LogCallbackException, HandlesStdUnknownAndNoActiveExceptionWithoutThrow) {
+  {
+    ScopedLogCapture capture;
+    EXPECT_NO_THROW(LogCallbackException(nullptr));
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, HasSubstr("Win32Callback:: Unhandled exception"));
+  }
+  {
+    ScopedLogCapture capture;
+    try {
+      throw std::runtime_error("callback boom");
+    } catch (...) {
+      EXPECT_NO_THROW(LogCallbackException("TestWindowProc"));
+    }
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, HasSubstr("TestWindowProc:: Unhandled C++ exception: "
+                                "callback boom"));
+  }
+  {
+    ScopedLogCapture capture;
+    try {
+      throw 42;
+    } catch (...) {
+      EXPECT_NO_THROW(LogCallbackException("TestWindowProc"));
+    }
+    std::string const logs = capture.JoinedMessages();
+    EXPECT_THAT(logs, HasSubstr("TestWindowProc:: Unhandled unknown C++ "
+                                "exception"));
+  }
 }
 
 }  // namespace google::cloud::odbc_bq_driver_internal

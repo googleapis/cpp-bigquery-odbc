@@ -121,4 +121,26 @@ TEST(FetchBQProceduresData, NullClientReturnsError) {
             "Invalid or null BQ Client within the connection handle");
 }
 
+TEST(ProcessProcedureColumnResults, InvalidOrdinalNumberReturnsError) {
+  Procedure proc;
+  proc.catalog = "project";
+  proc.dataset = "dataset";
+  proc.procedure_name = "my_proc";
+  ProcedureFieldSchema field;
+  field.catalog = "project";
+  field.dataset = "dataset";
+  field.procedure = "my_proc";
+  field.name = "arg1";
+  field.column_type = "IN";
+  field.type_name = "INT64";
+  field.nullable = "YES";
+  field.ordinal_number = "not-a-number";
+  proc.schema.fields.push_back(field);
+
+  auto result = ProcessProcedureColumnResults(proc, "%", 0);
+  ASSERT_FALSE(result.Ok());
+  EXPECT_EQ(result.GetStatusRecord().sql_state, SQLStates::k_HY000());
+  EXPECT_EQ(result.GetStatusRecord().message, "Invalid ordinal position");
+}
+
 }  // namespace google::cloud::odbc_bq_driver_internal
