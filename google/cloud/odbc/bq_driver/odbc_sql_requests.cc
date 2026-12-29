@@ -70,6 +70,34 @@ bool IsAsyncFutureRunning(
              std::future_status::ready;
 }
 
+// Transfers ownership out of `future_query`, clears the optional before
+// calling `.get()` so a worker exception cannot leave an engaged invalid
+// future, and logs/returns the ODBC status while resetting `stmt_state_` to
+// `fallback_state` on `SQL_ERROR` or exception.
+// Requires `future_query.has_value()`.
+SQLRETURN CompleteAsyncFuture(
+    StatementHandle& stmt_handle,
+    std::optional<std::future<StatusRecord>>& future_query,
+    StmtStates fallback_state, std::string const& error_log_prefix = "") {
+  std::future<StatusRecord> fut = std::move(*future_query);
+  future_query.reset();
+  StatusRecord status;
+  try {
+    status = fut.get();
+  } catch (...) {
+    stmt_handle.SetStmtState(fallback_state);
+    throw;
+  }
+  SQLRETURN rc = LogAndReturnCode(stmt_handle, status);
+  if (rc == SQL_ERROR) {
+    if (!error_log_prefix.empty()) {
+      LOG(ERROR) << error_log_prefix << status.message;
+    }
+    stmt_handle.SetStmtState(fallback_state);
+  }
+  return rc;
+}
+
 // Check if previous prepare operation is still executing, if so do the
 // following: 1) If the operation wasn't canceled then
 //    a) Complete the execution of the prepare future.
@@ -87,21 +115,16 @@ SQLRETURN HandleAsyncPrepare(StatementHandle& handle_ref) {
       std::future_status fut_status =
           future_query->wait_for(std::chrono::seconds(0));
       if (fut_status == std::future_status::ready) {
-        auto status = future_query->get();
-        // Once the prepare future is executed, reset it regardless of status so
-        // we don't try to run it again.
-        handle_ref.SetNullFuturePrepareQuery();
-        if (status.ok()) {
+        SQLRETURN rc = CompleteAsyncFuture(handle_ref, future_query,
+                                           StmtStates::kStatementNotPrepared);
+        if (rc != SQL_ERROR) {
           handle_ref.SetStmtState(StmtStates::kStatementPrepared);
           // The states set through `SetStmtState` can be updated.
           // SetStatementPrepared() persists the info that the stmt was
           // prepared.
           handle_ref.SetStatementPrepared();
-        } else {
-          // Reset the state to not prepared so it can be executed again.
-          handle_ref.SetStmtState(StmtStates::kStatementNotPrepared);
         }
-        return LogAndReturnCode(handle_ref, status);
+        return rc;
       }
       // return that we are still executing
       return SQL_STILL_EXECUTING;
@@ -160,14 +183,8 @@ SQLRETURN HandleAsyncExecDirect(StatementHandle& stmt_handle,
   }
   // Future is ready (or SQL_ASYNC_ENABLE_OFF was set after launching async, so
   // wait synchronously for completion).
-  StatusRecord execute_status = future_query->get();
-  stmt_handle.SetNullFutureExecDirectQuery();
-  SQLRETURN rc = LogAndReturnCode(stmt_handle, execute_status);
-  if (rc == SQL_ERROR) {
-    // Reset the state to not prepared so it can be executed again.
-    stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
-  }
-  return rc;
+  return CompleteAsyncFuture(stmt_handle, future_query,
+                             StmtStates::kStatementNotPrepared);
 }
 
 // Check if previous execute operation is still executing, if so do the
@@ -189,17 +206,8 @@ SQLRETURN HandleAsyncExecute(StatementHandle& handle_ref) {
       std::future_status fut_status =
           future_query->wait_for(std::chrono::seconds(0));
       if (fut_status == std::future_status::ready) {
-        auto status = future_query->get();
-        // Once the execute future is executed, reset it regardless of status so
-        // we don't try to execute it again.
-        handle_ref.SetNullFutureExecuteQuery();
-        SQLRETURN rc = LogAndReturnCode(handle_ref, status);
-        if (rc == SQL_ERROR) {
-          // Reset the state to prepared so it can be executed again in future
-          // requests synchronously or asynchronously.
-          handle_ref.SetStmtState(StmtStates::kStatementPrepared);
-        }
-        return rc;
+        return CompleteAsyncFuture(handle_ref, future_query,
+                                   StmtStates::kStatementPrepared);
       }
       // return that we are still executing
       return SQL_STILL_EXECUTING;
@@ -516,16 +524,9 @@ SQLRETURN HandleAsyncGetResults(StatementHandle& stmt_handle,
   }
   // Future is ready (or SQL_ASYNC_ENABLE_OFF was set after launching async, so
   // wait synchronously for completion).
-  StatusRecord execute_status = future_query->get();
-
-  stmt_handle.SetNullFutureMoreResultsQuery();  // Clean up after execution
-  if (!execute_status.ok()) {
-    // Reset the state to not prepared so it can be executed again.
-    LOG(ERROR) << "HandleAsyncGetResults::GetPossibleFutureMoreResults:: "
-               << execute_status.message;
-    stmt_handle.SetStmtState(StmtStates::kStatementNotPrepared);
-  }
-  return LogAndReturnCode(stmt_handle, execute_status);
+  return CompleteAsyncFuture(
+      stmt_handle, future_query, StmtStates::kStatementNotPrepared,
+      "HandleAsyncGetResults::GetPossibleFutureMoreResults:: ");
 }
 
 StatusRecord ActuallyGetMoreResults(StatementHandle& stmt_handle) {
