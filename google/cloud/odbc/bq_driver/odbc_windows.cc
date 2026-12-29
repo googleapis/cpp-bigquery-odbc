@@ -192,7 +192,7 @@ bool ConfigDSNInternal(HWND hwnd_parent, WORD f_request, LPCSTR lpsz_driver,
   std::string proxy_username = GetValueOrDefault(section, proxy_username_key);
   std::string proxy_pwd = GetValueOrDefault(section, proxy_pwd_key);
   std::string proxy_pwd_enc =
-      EncryptPassword(GetValueOrDefault(section, proxy_pwd_enc_key));
+      get_encrypted_secret(proxy_pwd_key, proxy_pwd_enc_key);
   std::string encryption_type_value =
       GetValueOrDefault(section, encryption_type);
   std::string private_service_connect_uris =

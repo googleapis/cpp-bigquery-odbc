@@ -2317,9 +2317,32 @@ TEST(ConnectionRedaction,
       RedactConnectionString(
           R"(BYOID_CredentialSource={"url":"https://x","headers":{"Auth":"Bearer a;b"}};DSN=MyDsn)"),
       "BYOID_CredentialSource=****;DSN=MyDsn");
+  EXPECT_EQ(
+      RedactConnectionString(
+          R"(BYOID_CREDENTIALSOURCE={{"file":"/tmp/a}b;c.txt"}};DSN=MyDsn)"),
+      "BYOID_CREDENTIALSOURCE=****;DSN=MyDsn");
+  EXPECT_EQ(RedactConnectionString(
+                R"(BYOID_CredentialSource={"k":"a\"}b;c"};DSN=MyDsn)"),
+            "BYOID_CredentialSource=****;DSN=MyDsn");
+  EXPECT_EQ(
+      RedactConnectionString(R"(BYOID_CredentialSource={"k":"a\\"};DSN=MyDsn)"),
+      "BYOID_CredentialSource=****;DSN=MyDsn");
+  // Non-JSON braced secrets use flat FindClosingBrace semantics (ignoring '{'
+  // inside the value and honoring "}}" escapes) so they neither end redaction
+  // prematurely nor swallow trailing attributes.
+  EXPECT_EQ(RedactConnectionString("PWD={a{b}};secret=1};DSN=MyDsn"),
+            "PWD=****;DSN=MyDsn");
+  EXPECT_EQ(RedactConnectionString("PWD={a{b}}};Catalog=proj"),
+            "PWD=****;Catalog=proj");
+  EXPECT_EQ(RedactConnectionString("PWD={a{b};Catalog=proj"),
+            "PWD=****;Catalog=proj");
+  EXPECT_EQ(RedactConnectionString("PWD={a{b}};ProxyPwd=secret"), "PWD=****");
   // Unclosed brace fails closed without leaking remainder.
   EXPECT_EQ(RedactConnectionString("ProxyPwd={secret;tail;DSN=MyDsn"),
             "ProxyPwd=****");
+  EXPECT_EQ(RedactConnectionString(
+                R"(BYOID_CredentialSource={"file":"unclosed;DSN=MyDsn)"),
+            "BYOID_CredentialSource=****");
   // Non-sensitive values follow the parser's semicolon delimiter.
   EXPECT_EQ(RedactConnectionString("Driver={BigQuery;Driver};ProxyPwd={s;e;c}"),
             "Driver={BigQuery;<invalid>;ProxyPwd=****");
