@@ -26,6 +26,8 @@ options:
     'PROJECT_ID=${PROJECT_ID}',
     'BUILD_ID=${BUILD_ID}',
     'COMMIT_SHA=${COMMIT_SHA}',
+    'BRANCH_NAME=${_BRANCH_NAME}',
+    'PR_NUMBER=',
     'TAG_NAME=${TAG_NAME}',
     'TRIGGER_TYPE=${_TRIGGER_TYPE}',
     'CONSOLE_LOG_URL=https://console.cloud.google.com/cloud-build/builds;region=us-east1/${BUILD_ID};tab=detail?project=${PROJECT_ID}',
@@ -42,6 +44,7 @@ substitutions:
   _IMAGE: 'cloudbuild-release/${_DISTRO}'
   _TRIGGER_TYPE: 'ci'
   _LOGS_BUCKET: 'odbc-cpp-community-publiclogs'
+  _BRANCH_NAME: '${TAG_NAME:-release}'
   _TAG1: 'team-only'
 
 timeout: 21600s

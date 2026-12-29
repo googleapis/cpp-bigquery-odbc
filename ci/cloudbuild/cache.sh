@@ -72,9 +72,9 @@ fi
 BUCKET_URL="${BUCKET_URL%/}"
 
 # Defense-in-depth: never allow PR builds to write to main caches or save
-# without a PR_NUMBER, and never treat a main key as a PR's primary key.
+# without a PR_NUMBER, and never treat a main/traversal key as a PR's primary key.
 if [[ "${TRIGGER_TYPE:-}" == "pr" || -n "${PR_NUMBER:-}" ]]; then
-  if [[ -z "${PR_NUMBER:-}" || "${KEY}" == "main" || "${KEY}" == main/* ]]; then
+  if [[ -z "${PR_NUMBER:-}" || "${KEY}" =~ (^|/)main(/|$) || "${KEY}" =~ (^|/)\.\.(/|$) ]]; then
     if [[ "${ACTION}" == "save" ]]; then
       echo "Skipping cache save: PR build (PR_NUMBER='${PR_NUMBER:-}') cannot write to key '${KEY}'."
       exit 0
@@ -84,29 +84,29 @@ if [[ "${TRIGGER_TYPE:-}" == "pr" || -n "${PR_NUMBER:-}" ]]; then
   fi
 fi
 
+function restore_from_key() {
+  local label="$1"
+  local key="$2"
+  local url="${BUCKET_URL}/${key}.tar.gz"
+  echo "Attempting to restore ${label} cache from ${url}..."
+  if gcloud storage objects list --stat --fetch-encrypted-object-hashes "${url}"; then
+    echo "Found cache at ${label} key. Downloading and extracting..."
+    gcloud storage cp "${url}" - | tar -xzf -
+    echo "Cache restored successfully from ${label}."
+    return 0
+  fi
+  return 1
+}
+
 case "${ACTION}" in
   restore)
     # Try to restore from primary key, then fallback key
-    if [[ -n "${KEY}" ]]; then
-      TARGET_URL="${BUCKET_URL}/${KEY}.tar.gz"
-      echo "Attempting to restore cache from ${TARGET_URL}..."
-
-      if gcloud storage objects list --stat --fetch-encrypted-object-hashes "${TARGET_URL}"; then
-        echo "Found cache at primary key. Downloading and extracting..."
-        gcloud storage cp "${TARGET_URL}" - | tar -xzf -
-        echo "Cache restored successfully."
-        exit 0
-      fi
+    if [[ -n "${KEY}" ]] && restore_from_key "primary" "${KEY}"; then
+      exit 0
     fi
 
     if [[ -n "${FALLBACK_KEY}" ]]; then
-      FALLBACK_URL="${BUCKET_URL}/${FALLBACK_KEY}.tar.gz"
-      echo "Primary cache not found. Attempting fallback: ${FALLBACK_URL}..."
-      if gcloud storage objects list --stat --fetch-encrypted-object-hashes "${FALLBACK_URL}"; then
-        echo "Found cache at fallback key. Downloading and extracting..."
-        gcloud storage cp "${FALLBACK_URL}" - | tar -xzf -
-        echo "Cache restored successfully from fallback."
-      else
+      if ! restore_from_key "fallback" "${FALLBACK_KEY}"; then
         echo "Fallback cache not found. Starting with clean environment."
       fi
     else

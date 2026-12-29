@@ -124,12 +124,14 @@ steps:
   # Remove the images created by this build.
 - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
   allowFailure: true
-  entrypoint: 'bash'
-  args:
-    - '-c'
-    - |
-      set +e
-      gcloud container images delete -q gcr.io/${PROJECT_ID}/${_IMAGE}:${BUILD_ID}
+  entrypoint: 'gcloud'
+  args: [
+    'container',
+    'images',
+    'delete',
+    '-q',
+    'gcr.io/${PROJECT_ID}/${_IMAGE}:${BUILD_ID}'
+  ]
 
   # The previous step may not run if the build fails. Garbage collect any
   # images created by this script, and/or similar scripts in this repository.
@@ -145,11 +147,13 @@ steps:
     - '-c'
     - |
       set +e
-      gcloud container images list-tags gcr.io/${PROJECT_ID}/${_IMAGE} \
+      gcloud container images list-tags "$1" \
         --format='get(digest)' --filter='timestamp.datetime < -P4W' | \
-        xargs -r printf "gcr.io/${PROJECT_ID}/${_IMAGE}@%s\n" | \
+        xargs -r -n 1 printf '%s@%s\n' "$1" | \
         xargs -r -P 4 -L 32 gcloud container images delete -q --force-delete-tags
       exit 0
+    - '_'
+    - 'gcr.io/${PROJECT_ID}/${_IMAGE}'
 
   # Cancels *this* specific build if one is already queued up for a newer
   # commit. This frees up resources to run the build for the newer commit.
@@ -157,19 +161,20 @@ steps:
   allowFailure: true
   waitFor: [ '-' ]
   entrypoint: 'bash'
+  env: [ 'BUILD_NAME=${_BUILD_NAME}' ]
   args:
     - '-c'
     - |
       set -xe
-      test -z "${_PR_NUMBER}" && exit 0
-      ctime="$(gcloud builds describe --region 'us-east1' --format 'value(create_time)' '${BUILD_ID}')"
+      test -z "$${PR_NUMBER}" && exit 0
+      ctime="$(gcloud builds describe --region 'us-east1' --format 'value(create_time)' "$${BUILD_ID}")"
       query="tags=pr"
-      query+=" AND tags=${_PR_NUMBER}"
-      query+=" AND tags=${_BUILD_NAME}"
-      query+=" AND substitutions.COMMIT_SHA != ${COMMIT_SHA}"
-      query+=" AND create_time > ${ctime}"
-      gcloud builds list --region 'us-east1' --limit 1 --format='value(id)' --filter "${query}" | \
-        grep . && gcloud builds cancel --region 'us-east1' '${BUILD_ID}' || true
+      query+=" AND tags=$${PR_NUMBER}"
+      query+=" AND tags=$${BUILD_NAME}"
+      query+=" AND substitutions.COMMIT_SHA != $${COMMIT_SHA}"
+      query+=" AND create_time > $${ctime}"
+      gcloud builds list --region 'us-east1' --limit 1 --format='value(id)' --filter "$${query}" | \
+        grep . && gcloud builds cancel --region 'us-east1' "$${BUILD_ID}" || true
 
   # Cancels in-progress builds for previous commits in the current PR so we can
   # free up resources to start running the builds for the new commit.
@@ -180,11 +185,11 @@ steps:
     - '-c'
     - |
       set -xe
-      test -z "${_PR_NUMBER}" && exit 0
-      ctime="$(gcloud builds describe --region 'us-east1' --format 'value(create_time)' '${BUILD_ID}')"
+      test -z "$${PR_NUMBER}" && exit 0
+      ctime="$(gcloud builds describe --region 'us-east1' --format 'value(create_time)' "$${BUILD_ID}")"
       query="tags=pr"
-      query+=" AND tags=${_PR_NUMBER}"
-      query+=" AND substitutions.COMMIT_SHA != ${COMMIT_SHA}"
-      query+=" AND create_time < ${ctime}"
-      gcloud builds list --region 'us-east1' --ongoing --format='value(id)' --filter "${query}" | \
+      query+=" AND tags=$${PR_NUMBER}"
+      query+=" AND substitutions.COMMIT_SHA != $${COMMIT_SHA}"
+      query+=" AND create_time < $${ctime}"
+      gcloud builds list --region 'us-east1' --ongoing --format='value(id)' --filter "$${query}" | \
         xargs -r -t gcloud builds cancel --region 'us-east1' || exit 0

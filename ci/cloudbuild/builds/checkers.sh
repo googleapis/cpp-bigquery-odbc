@@ -151,7 +151,7 @@ time {
 # Run hermetic CI shell unit tests.
 printf "%-50s" "Running CI shell tests:" >&2
 time {
-  bash ci/cloudbuild/builds/lib/cache_test.sh
+  bash ci/cloudbuild/builds/lib/cache_test.sh >/dev/null
 }
 
 # The version of clang-format is important, different versions have slightly
