@@ -28,6 +28,7 @@ extern HINSTANCE g_hDllInstance;
 #include <dlfcn.h>
 #endif  //_WIN32
 
+#include "google/cloud/odbc/bq_client_interface/odbc_authentication.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include "google/cloud/bigquery/v2/minimal/internal/common_v2_resources.h"
 #include "google/cloud/status_or.h"
@@ -547,6 +548,22 @@ ByoidHostPolicy GetByoidHostPolicyFromSections(Sections const& sections);
 ByoidHostPolicy ResolveByoidHostPolicy(
     std::vector<std::string> const& config_paths,
     std::optional<std::string> const& env_value);
+#else
+struct RegistryPolicyLocation {
+  std::string registry_key;
+  HKEY root_hive;
+  REGSAM sam_desired;
+};
+
+ByoidHostPolicy ReadByoidHostPolicyFromRegistry(std::string const& registry_key,
+                                                HKEY root_hive,
+                                                REGSAM sam_desired);
+
+// Resolves the most restrictive BYOID host policy across the provided Windows
+// registry locations and an optional environment variable value.
+ByoidHostPolicy ResolveWindowsByoidHostPolicy(
+    std::vector<RegistryPolicyLocation> const& locations,
+    std::optional<std::string> const& env_value);
 #endif  // !_WIN32
 
 // Returns the active out-of-band host BYOID policy, combining host config
@@ -576,6 +593,24 @@ odbc_internal::StatusRecord ValidateByoidHostPolicy(
     Section const& conn_str_upper_params,
     Section const& effective_upper_section, std::string const& dsn_name,
     ByoidHostPolicy policy);
+
+// Parses a DriverForm OAuth mechanism display name (e.g. "External Account
+// Authentication") into its OauthMechanism enum value.
+std::optional<google::cloud::odbc_bigquery_client_interface::OauthMechanism>
+ParseDriverFormOAuthMechanism(std::string_view value);
+
+// Maps DriverForm OAuth mechanism display names (e.g. "External Account
+// Authentication") to their numeric OAuthMechanism codes ("0", "1", "3", "4");
+// returns `value` unchanged if it is not one of the known display names.
+std::string NormalizeDriverFormOAuthMechanism(std::string_view value);
+
+// Computes the effective non-DSN / prompt-override attribute map for
+// HandleDriverPrompt BYOID host-policy validation by combining
+// connection-string attributes with prompt inputs that are DSN-less or differ
+// from the stored DSN configuration.
+Section BuildDriverPromptPolicyOverrides(
+    Section const& conn_str_upper_params, Section const& prompt_upper_section,
+    Section const* stored_dsn_upper_section);
 
 std::string GetDefaultPemFile();
 

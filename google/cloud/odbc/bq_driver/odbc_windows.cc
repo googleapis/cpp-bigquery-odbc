@@ -42,28 +42,17 @@ using ::google::cloud::odbc_bq_driver_internal::LanguageDialect;
 using google::cloud::odbc_bq_driver_internal::LogLevel;
 using google::cloud::odbc_bq_driver_internal::LogTraceDialog;
 using google::cloud::odbc_bq_driver_internal::ParseConfigDsnAttributes;
+using google::cloud::odbc_bq_driver_internal::ParseDriverFormOAuthMechanism;
 using google::cloud::odbc_bq_driver_internal::ProxyOptions;
 using google::cloud::odbc_bq_driver_internal::Section;
 using google::cloud::odbc_bq_driver_internal::Trim;
 using google::cloud::odbc_internal::StatusRecordOr;
 
 std::string ConvertOAuthMechanism(std::string o_auth_mechanism) {
-  std::string o_auth_value;
-  if (o_auth_mechanism == "Service Authentication") {
-    o_auth_value =
-        std::to_string(static_cast<int>(OauthMechanism::kServiceAccount));
-  } else if (o_auth_mechanism == "User Authentication") {
-    o_auth_value =
-        std::to_string(static_cast<int>(OauthMechanism::kUserAccount));
-  } else if (o_auth_mechanism == "Application Default Credentials") {
-    o_auth_value =
-        std::to_string(static_cast<int>(OauthMechanism::kApplicationDefault));
-  } else if (o_auth_mechanism == "External Account Authentication") {
-    o_auth_value =
-        std::to_string(static_cast<int>(OauthMechanism::kExternalUser));
-  } else
-    o_auth_value = "";
-  return o_auth_value;
+  if (auto mech = ParseDriverFormOAuthMechanism(o_auth_mechanism)) {
+    return std::to_string(static_cast<int>(*mech));
+  }
+  return "";
 }
 
 std::string ConvertLanguageDialect(std::string language_dialect) {

@@ -2291,4 +2291,31 @@ TEST(SQLDriverConnectInternal, RejectsMismatchedUniverseDomainCredentials) {
   expect_mismatch("gdu_service_account.json",
                   "EnableGCD=1;UniverseDomain=localhost.test;");
 }
+
+#ifdef _WIN32
+TEST(SQLDriverConnectInternal,
+     PromptRejectsConnectionStringByoidBeforeDialogUnderHostPolicy) {
+  auto dummy_hwnd = reinterpret_cast<SQLHWND>(static_cast<std::uintptr_t>(1));
+  for (char const* policy : {"dsn_only", "disabled"}) {
+    SCOPED_TRACE(policy);
+    ScopedEnvVarGuard policy_guard("GOOGLE_BIGQUERY_ODBC_BYOID_POLICY", policy);
+    ConnectionHandle conn_handle = CreateConnectionHandle(false);
+    std::string conn_str =
+        "DRIVER={ODBC Driver for BigQuery};OAuthMechanism=4;"
+        "BYOID_AudienceUrl=//iam.googleapis.com/test;"
+        "BYOID_CredentialSource={{\"file\":\"/tmp/tok\"}};";
+    SQLCHAR out_conn_str[256] = {0};
+    SQLSMALLINT out_conn_str_len = 0;
+
+    auto status = SQLDriverConnectInternal(
+        &conn_handle, dummy_hwnd, ToSqlChar(conn_str.c_str()), SQL_NTS,
+        out_conn_str, sizeof(out_conn_str), &out_conn_str_len,
+        SQL_DRIVER_PROMPT);
+    EXPECT_EQ(status, SQL_ERROR);
+    ASSERT_FALSE(conn_handle.GetDiagnostics().GetStatusRecords().empty());
+    EXPECT_EQ(conn_handle.GetDiagnostics().GetStatusRecords()[0].sql_state,
+              SQLStates::k_HY000());
+  }
+}
+#endif  // _WIN32
 }  // namespace google::cloud::odbc_bq_driver

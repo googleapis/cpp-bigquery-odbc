@@ -46,6 +46,7 @@ namespace fs = std::filesystem;
 
 namespace google::cloud::odbc_bq_driver_internal {
 bool g_suppress_dropdown = false;
+using ::google::cloud::odbc_bigquery_client_interface::OauthMechanism;
 using ::google::cloud::odbc_internal::SQLStates;
 using ::google::cloud::odbc_internal::StatusRecord;
 using ::google::cloud::odbc_internal::StatusRecordOr;
@@ -100,7 +101,6 @@ void SetWcharEncodingFromConfig(std::string const& value) {
 #endif
 
 #ifdef _WIN32
-using google::cloud::odbc_bigquery_client_interface::OauthMechanism;
 static std::string const kOAuthMechanism = "OAuthMechanism";
 static std::string const kKeyFilePath = "KeyFilePath";
 static std::string const kRefreshToken = "RefreshToken";
@@ -1284,12 +1284,12 @@ ByoidHostPolicy ResolveByoidHostPolicy(
   return policy;
 }
 #else
-namespace {
 ByoidHostPolicy ReadByoidHostPolicyFromRegistry(std::string const& registry_key,
-                                                HKEY root_hive) {
+                                                HKEY root_hive,
+                                                REGSAM sam_desired) {
   HKEY raw_key_handle = nullptr;
   LONG status = RegOpenKeyEx(root_hive, LPCSTR(registry_key.c_str()), 0,
-                             KEY_READ, &raw_key_handle);
+                             sam_desired, &raw_key_handle);
   if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
     return ByoidHostPolicy::kAllow;
   }
@@ -1343,7 +1343,24 @@ ByoidHostPolicy ReadByoidHostPolicyFromRegistry(std::string const& registry_key,
   }
   return ParseByoidHostPolicy(buffer);
 }
-}  // namespace
+
+ByoidHostPolicy ResolveWindowsByoidHostPolicy(
+    std::vector<RegistryPolicyLocation> const& locations,
+    std::optional<std::string> const& env_value) {
+  ByoidHostPolicy policy = ByoidHostPolicy::kAllow;
+  for (auto const& loc : locations) {
+    if (loc.registry_key.empty()) {
+      continue;
+    }
+    policy =
+        std::max(policy, ReadByoidHostPolicyFromRegistry(
+                             loc.registry_key, loc.root_hive, loc.sam_desired));
+  }
+  if (env_value && !env_value->empty()) {
+    policy = std::max(policy, ParseByoidHostPolicy(*env_value));
+  }
+  return policy;
+}
 #endif  // !_WIN32
 
 ByoidHostPolicy GetByoidHostPolicy() {
@@ -1362,12 +1379,17 @@ ByoidHostPolicy GetByoidHostPolicy() {
   }
   return ResolveByoidHostPolicy(config_paths, env_opt);
 #else
-  ByoidHostPolicy policy = ReadByoidHostPolicyFromRegistry(
-      GetOdbcTraceConfigPath() + "\\Driver", HKEY_LOCAL_MACHINE);
-  if (env_opt && !env_opt->empty()) {
-    policy = std::max(policy, ParseByoidHostPolicy(*env_opt));
-  }
-  return policy;
+  std::vector<RegistryPolicyLocation> locations;
+  locations.push_back(
+      {GetOdbcTraceConfigPath() + "\\Driver", HKEY_LOCAL_MACHINE, KEY_READ});
+#ifndef _WIN64
+  // On 64-bit Windows, 32-bit x86 processes only inspect WOW6432Node by
+  // default. Also inspect the native 64-bit HKLM driver key so a host-wide
+  // policy set there cannot be bypassed by 32-bit clients.
+  locations.push_back({R"(SOFTWARE\Google\ODBC Driver for BigQuery\Driver)",
+                       HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_64KEY});
+#endif  // !_WIN64
+  return ResolveWindowsByoidHostPolicy(locations, env_opt);
 #endif  // !_WIN32
 }
 
@@ -1468,6 +1490,75 @@ StatusRecord ValidateByoidHostPolicy(Section const& conn_str_upper_params,
         "by host administrator policy"};
   }
   return StatusRecord::Ok();
+}
+
+std::optional<OauthMechanism> ParseDriverFormOAuthMechanism(
+    std::string_view value) {
+  static constexpr std::array<std::pair<std::string_view, OauthMechanism>, 4>
+      kMappings = {{
+          {"Service Authentication", OauthMechanism::kServiceAccount},
+          {"User Authentication", OauthMechanism::kUserAccount},
+          {"Application Default Credentials",
+           OauthMechanism::kApplicationDefault},
+          {"External Account Authentication", OauthMechanism::kExternalUser},
+      }};
+  for (auto const& [label, mech] : kMappings) {
+    if (value == label) {
+      return mech;
+    }
+  }
+  return std::nullopt;
+}
+
+std::string NormalizeDriverFormOAuthMechanism(std::string_view value) {
+  if (auto mech = ParseDriverFormOAuthMechanism(value)) {
+    return std::to_string(static_cast<int>(*mech));
+  }
+  return std::string(value);
+}
+
+namespace {
+
+std::string GetSectionValueOrEmpty(Section const& section,
+                                   std::string const& key) {
+  auto it = section.find(key);
+  return it != section.end() ? it->second : std::string{};
+}
+
+bool IsTruthyFlag(std::string_view value) {
+  return value == "1" || absl::EqualsIgnoreCase(value, "true");
+}
+
+}  // namespace
+
+Section BuildDriverPromptPolicyOverrides(
+    Section const& conn_str_upper_params, Section const& prompt_upper_section,
+    Section const* stored_dsn_upper_section) {
+  Section overrides = conn_str_upper_params;
+  static Section const kEmptySection;
+  Section const& baseline = (stored_dsn_upper_section != nullptr)
+                                ? *stored_dsn_upper_section
+                                : kEmptySection;
+
+  static constexpr char const* kPromptSensitiveKeys[] = {
+      "OAUTHMECHANISM",
+      "KEYFILEPATH",
+      "UNIVERSEDOMAIN",
+      "ENABLEGCD",
+  };
+
+  for (char const* key : kPromptSensitiveKeys) {
+    std::string prompt_val = GetSectionValueOrEmpty(prompt_upper_section, key);
+    std::string stored_val = GetSectionValueOrEmpty(baseline, key);
+    bool const changed =
+        (std::string_view(key) == "ENABLEGCD")
+            ? (IsTruthyFlag(prompt_val) != IsTruthyFlag(stored_val))
+            : (prompt_val != stored_val);
+    if (changed) {
+      overrides[key] = std::move(prompt_val);
+    }
+  }
+  return overrides;
 }
 
 std::vector<std::string> SplitTableTypes(std::string const& table_types) {
