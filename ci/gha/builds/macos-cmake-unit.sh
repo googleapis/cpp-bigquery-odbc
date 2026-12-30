@@ -16,6 +16,9 @@
 
 set -euo pipefail
 
+: "${VCPKG_ROOT:?Set VCPKG_ROOT to the vcpkg checkout}"
+: "${ODBC_INCLUDE_PATH:?Set ODBC_INCLUDE_PATH to the iODBC include directory}"
+
 source "$(dirname "$0")/../../lib/init.sh"
 source module ci/gha/builds/lib/macos.sh
 source module ci/gha/builds/lib/cmake.sh
@@ -32,12 +35,16 @@ args+=(
   -DCLIENT_LIBRARY_INTEGRATION_TESTING=OFF
   -DBQ_DRIVER_INTEGRATION_TESTS=OFF
   -DCMAKE_CXX_FLAGS="-I${ODBC_INCLUDE_PATH}"
-  -DCMAKE_CXX_STANDARD=20
+  -DCMAKE_CXX_STANDARD=17
 )
 
 io::log_h1 "Starting macOS Unit Test Build"
 io::run cmake "${args[@]}" "${vcpkg_args[@]}"
-io::run cmake --build "$unit_build" --parallel
+io::run cmake --build "$unit_build" --parallel --target \
+  google_cloud_odbc_bq_driver_unit_tests \
+  odbc_bq_client_interface_unit_tests \
+  odbc_internal_unit_tests
+
 io::log_h1 "Running macOS unit tests"
 io::run ctest --test-dir "$unit_build" \
   -LE integration-test \
