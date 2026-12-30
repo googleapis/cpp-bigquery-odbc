@@ -1,0 +1,36 @@
+name: PR 1492 macOS unit check
+on:
+  push:
+    branches: ['verify/pr1492-*']
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332
+        with:
+          persist-credentials: false
+      - name: Set up macOS dependencies
+        run: |
+          set -euo pipefail
+          brew install bash ninja bison flex libiodbc
+          cmake_pkg=cmake-3.29.0-macos-universal
+          curl -fsSL --retry 3 "https://github.com/Kitware/CMake/releases/download/v3.29.0/$cmake_pkg.tar.gz" \
+            -o "$RUNNER_TEMP/cmake.tar.gz"
+          tar -xzf "$RUNNER_TEMP/cmake.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$cmake_pkg/CMake.app/Contents/bin" >> "$GITHUB_PATH"
+          git clone --branch "$(cat ci/etc/vcpkg-version.txt)" \
+            https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+      - name: Build and run macOS unit tests
+        run: |
+          set -euo pipefail
+          export VCPKG_ROOT="$RUNNER_TEMP/vcpkg"
+          export ODBC_PREFIX="$(brew --prefix libiodbc)"
+          export ODBC_INCLUDE_PATH="$ODBC_PREFIX/include"
+          export PATH="$(brew --prefix bash)/bin:$VCPKG_ROOT:$PATH"
+          export LDFLAGS="-L$ODBC_PREFIX/lib -liconv"
+          cmake --version
+          bash ci/gha/builds/macos-cmake-unit.sh
