@@ -89,6 +89,7 @@ struct Dsn {
   // When true, skips Arrow RecordBatch memory-safety validation on the HTAPI
   // path for users with trusted custom endpoints (DSN-only setting).
   bool skip_htapi_arrow_validation = false;
+  bool use_wvarchar = false;
   std::string large_table_expiration_time = kDefaultLargeResultsTableExpiration;
 
   /////////////////////////////////////////////////////////////////

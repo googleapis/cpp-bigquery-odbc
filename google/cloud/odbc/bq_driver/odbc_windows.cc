@@ -176,7 +176,7 @@ bool ConfigDSNInternal(HWND hwnd_parent, WORD f_request, LPCSTR lpsz_driver,
       GetValueOrDefault(section, allowed_projects_key);
   std::string query_properties =
       GetValueOrDefault(section, query_properties_key);
-  // std::string use_wchar = GetValueOrDefault(section, use_wchar_key);
+  std::string use_wvarchar = GetValueOrDefault(section, use_wvarchar_key);
   std::string enable_session = GetValueOrDefault(section, enable_session_key);
   std::string allow_htapi_for_large_results =
       GetValueOrDefault(section, allow_htapi_for_large_results_key);
@@ -236,7 +236,7 @@ bool ConfigDSNInternal(HWND hwnd_parent, WORD f_request, LPCSTR lpsz_driver,
         {additional_projects_key, additional_projects},
         {allowed_projects_key, allowed_projects},
         {query_properties_key, query_properties},
-        // {use_wchar_key, use_wchar},
+        {use_wvarchar_key, use_wvarchar},
         {enable_session_key, enable_session},
         {max_threads_key, max_threads},
         {max_retries_key, max_retries},
@@ -309,7 +309,7 @@ bool ConfigDSNInternal(HWND hwnd_parent, WORD f_request, LPCSTR lpsz_driver,
     additional_projects = advance_form.GetAdditionalProjects();
     allowed_projects = advance_form.GetAllowedProjects();
     query_properties = advance_form.GetQueryProperties();
-    // use_wchar = advance_form.GetUseWchar();
+    use_wvarchar = advance_form.GetUseWVarChar();
     enable_session = advance_form.GetEnableSession();
     max_threads = advance_form.GetMaxThreads();
     max_retries = advance_form.GetMaxRetries();

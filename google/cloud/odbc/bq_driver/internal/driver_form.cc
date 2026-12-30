@@ -236,7 +236,7 @@ static Section BuildTestConnectionAttributes(
   attributes_map["AdditionalProjects"] = adv_form.GetAdditionalProjects();
   attributes_map["AllowedProjects"] = adv_form.GetAllowedProjects();
   attributes_map["QueryProperties"] = adv_form.GetQueryProperties();
-  attributes_map["UseWVarChar"] = adv_form.GetUseWchar();
+  attributes_map["UseWVarChar"] = adv_form.GetUseWVarChar();
   attributes_map["EnableSession"] = adv_form.GetEnableSession();
   attributes_map["AllowHtapiForLargeResults"] =
       adv_form.GetAllowHtapiForLargeResultsCheckbox();
