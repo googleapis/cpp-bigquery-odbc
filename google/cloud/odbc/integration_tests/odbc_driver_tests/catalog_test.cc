@@ -16,6 +16,7 @@
 #include "google/cloud/odbc/testing/odbc_utils/connection.h"
 #include "google/cloud/odbc/testing/odbc_utils/statement.h"
 #include "gmock/gmock.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <iterator>
@@ -2760,6 +2761,14 @@ TEST(CatalogTest, SQLColumnPrivileges_UnicodeAndValidation) {
                              SQL_NTS, wide(pattern), SQL_NTS),
         SQL_SUCCESS);
     ASSERT_NO_FATAL_FAILURE(VerifyEmptyColumnPrivileges(conn->hstmt));
+
+    // A narrow read would see a short name and miss the 1024-character limit.
+    alignas(SQLWCHAR) WireChar long_table[1026] = {};
+    std::fill_n(long_table, 1025, WireChar{'a'});
+    ASSERT_EQ(SQLColumnPrivilegesW(conn->hstmt, nullptr, 0, nullptr, 0,
+                                   wide(long_table), SQL_NTS, nullptr, 0),
+              SQL_ERROR);
+    EXPECT_EQ(ColumnPrivilegesSqlState(conn->hstmt), "HY090");
 
     ASSERT_EQ(SQLColumnPrivilegesW(conn->hstmt, wide(catalog), 1, wide(schema),
                                    1, wide(table), 4, wide(column), 1),
