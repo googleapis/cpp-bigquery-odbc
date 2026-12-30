@@ -54,7 +54,7 @@ std::string AdvanceOptions::default_string_length_ = kDefaultStringLength;
 std::string AdvanceOptions::session_location_;
 std::string AdvanceOptions::additional_projects_;
 std::string AdvanceOptions::query_properties_;
-std::string AdvanceOptions::use_wchar_;
+std::string AdvanceOptions::use_wvarchar_;
 std::string AdvanceOptions::enable_session_;
 std::string AdvanceOptions::allow_htapi_for_large_results_checkbox_;
 std::string AdvanceOptions::skip_htapi_arrow_validation_;
@@ -79,7 +79,7 @@ std::string const kLargeResultsTempTableExpirationTime =
 std::string const kSessionLocation = "SessionLocation";
 std::string const kAdditionalProjects = "AdditionalProjects";
 std::string const kQueryProperties = "QueryProperties";
-std::string const kUseWChar = "UseWVarChar";
+std::string const kUseWVarchar = "UseWVarChar";
 std::string const kEnableSession = "EnableSession";
 std::string const kAllowHtapiForLargeResults = "AllowHtapiForLargeResults";
 std::string const kSkipHtapiArrowValidation = "SkipHtapiArrowValidation";
@@ -458,21 +458,20 @@ void AdvanceOptions::CreateAdditionalControls(HFONT h_font) {
                     InputSubclassProc, 0, 0);
   SetWindowText(h_allowed_projects_edit, allowed_projects_.c_str());
 
-  // TODO(b/497725655): Enable UI feature after public release
-  // HWND h_variables_checkbox = CreateCheckBox(
-  //     adv_hwnd, "Use SQL_WVARCHAR instead of SQL_VARCHAR", kXAxis, kYAxis +
-  //     390, kWidth * 7, kHeight, kIdcVariableCheckbox);
-  // CheckDlgButton(adv_hwnd, kIdcVariableCheckbox,
-  //                (use_wchar_ == "1") ? BST_CHECKED : BST_UNCHECKED);
-  // SendMessage(h_variables_checkbox, WM_SETFONT, (WPARAM)h_font, TRUE);
-  // SetWindowSubclass(GetDlgItem(adv_hwnd, kIdcVariableCheckbox),
-  //                   CheckboxSubclassProc, 0, 0);
+  HWND h_variables_checkbox = CreateCheckBox(
+      adv_hwnd, "Use SQL_WVARCHAR instead of SQL_VARCHAR", kXAxis, kYAxis + 560,
+      kWidth * 7, kHeight, kIdcUseWVarcharCheckbox);
+  CheckDlgButton(adv_hwnd, kIdcUseWVarcharCheckbox,
+                 (use_wvarchar_ == "1") ? BST_CHECKED : BST_UNCHECKED);
+  SendMessage(h_variables_checkbox, WM_SETFONT, (WPARAM)h_font, TRUE);
+  SetWindowSubclass(GetDlgItem(adv_hwnd, kIdcUseWVarcharCheckbox),
+                    CheckboxSubclassProc, 0, 0);
   HWND h_additional_projects_label =
-      CreateLabel(adv_hwnd, "Additional projects:", kXAxis, kYAxis + 560,
+      CreateLabel(adv_hwnd, "Additional projects:", kXAxis, kYAxis + 585,
                   kWidth * 5, kHeight, WS_VISIBLE | SS_LEFT);
   SendMessage(h_additional_projects_label, WM_SETFONT, (WPARAM)h_font, TRUE);
   HWND h_additional_projects_edit =
-      CreateScrollableEditBox(adv_hwnd, kXAxis, kYAxis + 580, kWidth + 445,
+      CreateScrollableEditBox(adv_hwnd, kXAxis, kYAxis + 605, kWidth + 445,
                               kHeight + 6, kIdcAdditionalProjectsEdit);
   SendMessage(h_additional_projects_edit, WM_SETFONT, (WPARAM)h_font, TRUE);
 
@@ -481,11 +480,11 @@ void AdvanceOptions::CreateAdditionalControls(HFONT h_font) {
                     InputSubclassProc, 0, 0);
 
   HWND h_query_properties_label =
-      CreateLabel(adv_hwnd, "Query properties:", kXAxis, kYAxis + 610,
+      CreateLabel(adv_hwnd, "Query properties:", kXAxis, kYAxis + 635,
                   kWidth * 5, kHeight, WS_VISIBLE | SS_LEFT);
   SendMessage(h_query_properties_label, WM_SETFONT, (WPARAM)h_font, TRUE);
   HWND h_query_properties_edit =
-      CreateScrollableEditBox(adv_hwnd, kXAxis, kYAxis + 630, kWidth + 445,
+      CreateScrollableEditBox(adv_hwnd, kXAxis, kYAxis + 655, kWidth + 445,
                               kHeight + 6, kIdcQueryPropertiesEdit);
   SendMessage(h_query_properties_edit, WM_SETFONT, (WPARAM)h_font, TRUE);
 
@@ -510,12 +509,12 @@ void AdvanceOptions::CreateAdditionalControls(HFONT h_font) {
 
 void AdvanceOptions::CreateButtons(HFONT h_font) {
   HWND h_ok_button =
-      CreateButton(adv_hwnd, "OK", kOkButtonX + 12, kButtonY + 44, kButtonWidth,
+      CreateButton(adv_hwnd, "OK", kOkButtonX + 12, kButtonY + 69, kButtonWidth,
                    kButtonHeight, kIdcOKButton);
   SendMessage(h_ok_button, WM_SETFONT, (WPARAM)h_font, TRUE);
 
   HWND h_cancel_button =
-      CreateButton(adv_hwnd, "Cancel", kCancelButtonX + 10, kButtonY + 44,
+      CreateButton(adv_hwnd, "Cancel", kCancelButtonX + 10, kButtonY + 69,
                    kButtonWidth, kButtonHeight, kIdcCancelButton);
   SendMessage(h_cancel_button, WM_SETFONT, (WPARAM)h_font, TRUE);
 }
@@ -765,11 +764,10 @@ LRESULT CALLBACK AdvanceOptions::AdvanceOptProc(HWND hwnd, UINT u_msg,
           GetWindowText(h_universe_domain_edit, universe_domain_buffer,
                         sizeof(universe_domain_buffer));
           universe_domain_ = universe_domain_buffer;
-          // TODO(b/497725655): Enable UI feature after public release
-          // use_wchar_ =
-          //     (IsDlgButtonChecked(hwnd, kIdcVariableCheckbox) == BST_CHECKED)
-          //         ? "1"
-          //         : "0";
+          use_wvarchar_ =
+              (IsDlgButtonChecked(hwnd, kIdcUseWVarcharCheckbox) == BST_CHECKED)
+                  ? "1"
+                  : "0";
 
           enable_session_ =
               (IsDlgButtonChecked(hwnd, kIdcEnableSessionCheckbox) ==
@@ -945,8 +943,7 @@ void AdvanceOptions::SetValues(Section const& attribute_map) {
   session_location_ = GetValueOrDefault(attribute_map, kSessionLocation);
   additional_projects_ = GetValueOrDefault(attribute_map, kAdditionalProjects);
   query_properties_ = GetValueOrDefault(attribute_map, kQueryProperties);
-  // TODO(b/497725655): Enable UI feature after public release
-  // use_wchar_ = GetValueOrDefault(attribute_map, kUseWChar);
+  use_wvarchar_ = GetValueOrDefault(attribute_map, kUseWVarchar);
   enable_session_ = GetValueOrDefault(attribute_map, kEnableSession);
   allow_htapi_for_large_results_checkbox_ =
       GetValueOrDefault(attribute_map, kAllowHtapiForLargeResults);
@@ -976,7 +973,7 @@ void AdvanceOptions::ResetToDefaults() {
   session_location_.clear();
   additional_projects_.clear();
   query_properties_.clear();
-  // use_wchar_.clear();
+  use_wvarchar_.clear();
   enable_session_.clear();
   allow_htapi_for_large_results_checkbox_.clear();
   skip_htapi_arrow_validation_.clear();
@@ -1011,7 +1008,7 @@ void AdvanceOptions::Show(HWND hwnd) {
   RegisterClass(&wc_adv);
 
   int window_width = 525;
-  int window_height = 745;
+  int window_height = 770;
   int screen_width = GetSystemMetrics(SM_CXSCREEN);
   int screen_height = GetSystemMetrics(SM_CYSCREEN);
   int x_pos = (screen_width - window_width) / 2;

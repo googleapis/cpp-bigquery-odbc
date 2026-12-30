@@ -56,7 +56,7 @@ std::string const allowed_projects_key = "AllowedProjects";
 std::string const query_properties_key = "QueryProperties";
 std::string const max_threads_key = "MaxThreads";
 std::string const max_retries_key = "MaxRetries";
-std::string const use_wchar_key = "UseWVarChar";
+std::string const use_wvarchar_key = "UseWVarChar";
 std::string const enable_session_key = "EnableSession";
 std::string const allow_htapi_for_large_results_key =
     "AllowHtapiForLargeResults";
