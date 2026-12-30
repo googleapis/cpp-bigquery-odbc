@@ -96,6 +96,17 @@ SQLRETURN SQLPrimaryKeysInternal(SQLHSTMT stmt_handle,
                                  SQLCHAR const* table_name,
                                  SQLSMALLINT table_name_len);
 
+// On success, SQLColumnPrivileges always returns the eight standard columns
+// and zero rows. The driver does not report BigQuery column grants.
+// Name lengths use the original ANSI or Unicode wire units. Each unit is
+// unit_size bytes wide.
+SQLRETURN SQLColumnPrivilegesInternal(
+    SQLHSTMT stmt_handle, void const* catalog_name,
+    SQLSMALLINT catalog_name_len, void const* schema_name,
+    SQLSMALLINT schema_name_len, void const* table_name,
+    SQLSMALLINT table_name_len, void const* column_name,
+    SQLSMALLINT column_name_len, SQLULEN unit_size);
+
 // Implements the semantics for SQLForeignKeys ODBC API
 // as per the ODBC 3.8 spec and the design doc.
 //

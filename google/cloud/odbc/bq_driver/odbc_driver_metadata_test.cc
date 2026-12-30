@@ -18,11 +18,13 @@
 #include "google/cloud/odbc/bq_driver/internal/odbc_handle.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_sql_fns.h"
 #include "google/cloud/odbc/bq_driver/internal/odbc_stmt_handle.h"
+#include "google/cloud/odbc/bq_driver/odbc_sql_results.h"
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/handles.h"
 #include "google/cloud/odbc/testing/bq_driver_utils/status_utils.h"
 #include "google/cloud/odbc/testing/utils/status_matchers.h"
 #include <gtest/gtest.h>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -1471,6 +1473,152 @@ TEST(CatalogMetadata, OversizedCurrentCatalogClampedWithoutOverread) {
                                     SQL_INDEX_ALL, SQL_QUICK));
     EXPECT_EQ(SQLStates::k_HY000(), GetLastStatusRecord(handle).sql_state);
   }
+}
+
+namespace {
+
+StatementHandle MakeColumnPrivilegesStatement(ConnectionHandle& connection) {
+  using google::cloud::odbc_bq_driver_internal::DescriptorHandle;
+  using google::cloud::odbc_bq_driver_internal::DescriptorType;
+  DescriptorHandle ard(DescriptorType::kARD);
+  DescriptorHandle apd(DescriptorType::kAPD);
+  DescriptorHandle ird(DescriptorType::kIRD);
+  DescriptorHandle ipd(DescriptorType::kIPD);
+  return StatementHandle(&connection, {ard, apd, ird, ipd});
+}
+
+}  // namespace
+
+TEST(SQLColumnPrivilegesInternal, EmptyResultWithStandardMetadata) {
+  auto conn = CreateConnectionHandle(true);
+  auto handle = MakeColumnPrivilegesStatement(conn);
+  ASSERT_EQ(SQL_SUCCESS, SQLColumnPrivilegesInternal(
+                             &handle, nullptr, 0, nullptr, 0, "table", SQL_NTS,
+                             "column", SQL_NTS, 1));
+
+  struct Field {
+    char const* name;
+    SQLULEN size;
+    SQLSMALLINT nullable;
+  };
+  constexpr Field kExpected[] = {
+      {"TABLE_CAT", 128, SQL_NULLABLE},   {"TABLE_SCHEM", 1024, SQL_NULLABLE},
+      {"TABLE_NAME", 1024, SQL_NO_NULLS}, {"COLUMN_NAME", 128, SQL_NO_NULLS},
+      {"GRANTOR", 1024, SQL_NULLABLE},    {"GRANTEE", 1024, SQL_NO_NULLS},
+      {"PRIVILEGE", 32, SQL_NO_NULLS},    {"IS_GRANTABLE", 3, SQL_NULLABLE},
+  };
+  SQLSMALLINT count = 0;
+  ASSERT_EQ(SQL_SUCCESS, SQLNumResultColsInternal(&handle, &count));
+  ASSERT_EQ(static_cast<SQLSMALLINT>(std::size(kExpected)), count);
+  SQLUSMALLINT ordinal = 1;
+  for (auto const& field : kExpected) {
+    SCOPED_TRACE(field.name);
+    std::string name;
+    SQLSMALLINT type = 0;
+    SQLULEN size = 0;
+    SQLSMALLINT nullable = SQL_NULLABLE_UNKNOWN;
+    ASSERT_EQ(SQL_SUCCESS,
+              SQLDescribeColStringInternal(&handle, ordinal++, 0, &name, &type,
+                                           &size, nullptr, &nullable));
+    EXPECT_EQ(field.name, name);
+    EXPECT_EQ(SQL_WVARCHAR, type);
+    EXPECT_EQ(field.size, size);
+    EXPECT_EQ(field.nullable, nullable);
+  }
+  EXPECT_EQ(SQL_NO_DATA, SQLFetchInternal(&handle));
+}
+
+TEST(SQLColumnPrivilegesInternal, ClearsStalePagingInfoBeforeFetch) {
+  auto conn = CreateConnectionHandle(true);
+  auto handle = MakeColumnPrivilegesStatement(conn);
+  handle.GetPagingInfo().page_token = "previous-page";
+  handle.GetPagingInfo().job_id = "previous-job";
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        "table", SQL_NTS, nullptr, 0, 1));
+  ASSERT_TRUE(handle.GetPagingInfo().page_token.empty());
+  EXPECT_TRUE(handle.GetPagingInfo().job_id.empty());
+  EXPECT_EQ(SQL_NO_DATA, SQLFetchInternal(&handle));
+}
+
+TEST(SQLColumnPrivilegesInternal, ColumnNameLength) {
+  auto conn = CreateConnectionHandle(true);
+  auto check = [&](auto const* table, auto const& column, bool valid) {
+    SQLSMALLINT const lengths[] = {static_cast<SQLSMALLINT>(column.size()),
+                                   SQL_NTS};
+    for (auto length : lengths) {
+      SCOPED_TRACE(::testing::Message()
+                   << "units=" << column.size()
+                   << ", width=" << sizeof(column[0]) << ", length=" << length);
+      auto handle = MakeColumnPrivilegesStatement(conn);
+      auto rc = SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                            table, SQL_NTS, column.c_str(),
+                                            length, sizeof(column[0]));
+      if (valid) {
+        EXPECT_EQ(SQL_SUCCESS, rc);
+      } else {
+        ASSERT_EQ(SQL_ERROR, rc);
+        EXPECT_EQ(SQLStates::k_HY090(), GetLastStatusRecord(handle).sql_state);
+      }
+    }
+  };
+  for (auto n : {128, 129, 300, 301}) {
+    check("t", std::string(n, 'a'), n <= 300);
+    check(u"t", std::u16string(n, u'a'), n <= 300);
+    check(U"t", std::u32string(n, U'a'), n <= 300);
+  }
+  // The final letter takes two wire units in each of these encodings.
+  auto const utf8 = std::string(299, 'a') + "\xc3\xa9";
+  auto const utf16 = std::u16string(299, u'a') + u"\U00010400";
+  check("t", utf8, true);
+  check("t", utf8 + "b", false);
+  check(u"t", utf16, true);
+  check(u"t", utf16 + u"b", false);
+}
+
+TEST(SQLColumnPrivilegesInternal, InvalidHandle) {
+  EXPECT_EQ(SQL_INVALID_HANDLE,
+            SQLColumnPrivilegesInternal(nullptr, nullptr, 0, nullptr, 0,
+                                        nullptr, 0, nullptr, 0, 1));
+}
+
+TEST(SQLColumnPrivilegesInternal, InvalidArguments) {
+  auto conn_handle = CreateConnectionHandle(true);
+  StatementHandle handle(&conn_handle);
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        nullptr, 0, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY009());
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        "table", -2, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+  std::string const long_table(1025, 't');
+  EXPECT_EQ(SQL_ERROR, SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr,
+                                                   0, long_table.c_str(),
+                                                   SQL_NTS, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY090());
+  EXPECT_EQ(StmtStates::kStatementNotPrepared, handle.GetStmtState());
+  ASSERT_TRUE(handle.SetAttribute(SQL_ATTR_METADATA_ID, SQL_TRUE).ok());
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, "p", 1, "d", 1, "table",
+                                        SQL_NTS, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY009());
+}
+
+TEST(SQLColumnPrivilegesInternal, InvalidStatementState) {
+  auto conn_handle = CreateConnectionHandle(true);
+  StatementHandle handle(&conn_handle);
+  handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        "table", SQL_NTS, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_24000());
+  handle.SetStmtState(StmtStates::kNeedsParams);
+  EXPECT_EQ(SQL_ERROR,
+            SQLColumnPrivilegesInternal(&handle, nullptr, 0, nullptr, 0,
+                                        "table", SQL_NTS, nullptr, 0, 1));
+  EXPECT_EQ(GetLastStatusRecord(handle).sql_state, SQLStates::k_HY010());
 }
 
 }  // namespace google::cloud::odbc_bq_driver

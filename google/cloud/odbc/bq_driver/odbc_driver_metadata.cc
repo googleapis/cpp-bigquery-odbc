@@ -28,6 +28,7 @@
 #include "google/cloud/odbc/bq_driver/odbc_utils.h"
 #include "google/cloud/odbc/internal/status_record_or.h"
 #include <algorithm>
+#include <map>
 #include <string>
 
 namespace google::cloud::odbc_bq_driver {
@@ -426,6 +427,173 @@ SQLRETURN SQLPrimaryKeysInternal(SQLHSTMT stmt_handle,
   handle.SetResultSet(result_set);
   handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
   return rc;
+}
+
+namespace {
+
+// BigQuery accepts column names up to 300 characters. The size reported
+// for the COLUMN_NAME result column is a separate metadata property.
+constexpr SQLUSMALLINT kMaxBigQueryColumnNameChars = 300;
+
+StatusRecord ValidatePrivilegeName(void const* name, SQLSMALLINT length,
+                                   SQLUSMALLINT max_length, SQLULEN unit_size,
+                                   bool count_code_points) {
+  if (length < 0 && length != SQL_NTS) {
+    return {SQLStates::k_HY090(), "Invalid name length"};
+  }
+  bool const nts = length == SQL_NTS;
+  if (name == nullptr || (!nts && length <= max_length)) {
+    return StatusRecord::Ok();
+  }
+
+  // Bound the scan even for an unterminated SQL_NTS input. A Unicode code
+  // point needs at most four UTF-8 bytes, two UTF-16 units or one UTF-32 unit.
+  SQLULEN const max_units =
+      count_code_points ? max_length * (4 / unit_size) : max_length;
+  auto const too_long = [] {
+    return StatusRecord{SQLStates::k_HY090(),
+                        "Name exceeds maximum supported length"};
+  };
+  if (!nts && static_cast<SQLULEN>(length) > max_units) return too_long();
+
+  auto const* bytes = static_cast<unsigned char const*>(name);
+  SQLULEN count = 0;
+  for (SQLULEN i = 0; i <= max_units; ++i) {
+    if (!nts && i == static_cast<SQLULEN>(length)) return StatusRecord::Ok();
+    auto const* unit = bytes + i * unit_size;
+    if (nts && std::all_of(unit, unit + unit_size,
+                           [](unsigned char c) { return c == 0; })) {
+      return StatusRecord::Ok();
+    }
+    // UTF-8 continuation bytes and UTF-16LE low surrogates belong to the
+    // preceding character. Catalog, schema and table limits use wire units.
+    if (count_code_points && ((unit_size == 1 && (unit[0] & 0xc0) == 0x80) ||
+                              (unit_size == 2 && (unit[1] & 0xfc) == 0xdc))) {
+      continue;
+    }
+    if (++count > max_length) break;
+  }
+  return too_long();
+}
+
+}  // namespace
+
+SQLRETURN SQLColumnPrivilegesInternal(
+    SQLHSTMT stmt_handle, void const* catalog_name,
+    SQLSMALLINT catalog_name_len, void const* schema_name,
+    SQLSMALLINT schema_name_len, void const* table_name,
+    SQLSMALLINT table_name_len, void const* column_name,
+    SQLSMALLINT column_name_len, SQLULEN unit_size) {
+  namespace internal = google::cloud::odbc_bq_driver_internal;
+  LOG(INFO) << "SQLColumnPrivilegesInternal:: Start";
+  auto handle_result = ValidateStatementHandle(stmt_handle);
+  if (!handle_result) return handle_result.GetCalculatedReturnCode();
+  StatementHandle& handle = *(*handle_result);
+
+  switch (handle.GetStmtState()) {
+    case StmtStates::kStatementExecutedWithRs:
+      return LogAndReturnCode(
+          handle, StatusRecord{SQLStates::k_24000(), "Cursor is open"});
+    case StmtStates::kStatementAsyncPrepare:
+    case StmtStates::kStatementAsyncExecute:
+    case StmtStates::kStatementStillExecuting:
+    case StmtStates::kNeedsParams:
+    case StmtStates::kNeedsPutData:
+      return LogAndReturnCode(handle, StatusRecord{SQLStates::k_HY010(),
+                                                   "Function sequence error"});
+    default:
+      break;
+  }
+
+  auto* conn = handle.GetConnectionHandle();
+  if (conn == nullptr) {
+    return LogAndReturnCode(handle,
+                            StatusRecord{SQLStates::k_HY013(),
+                                         "Internal connection handle is null"});
+  }
+  if (!conn->IsConnected()) {
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_08S01(),
+                             "Connection to the data source is broken"});
+  }
+  auto metadata_id = handle.GetAttribute(SQL_ATTR_METADATA_ID);
+  if (!metadata_id) return LogAndReturnCode(handle, metadata_id);
+
+  if (table_name == nullptr ||
+      (*metadata_id == SQL_TRUE &&
+       (catalog_name == nullptr || schema_name == nullptr ||
+        column_name == nullptr))) {
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_HY009(), "Required name is null"});
+  }
+  if (unit_size != 1 && unit_size != 2 && unit_size != 4) {
+    return LogAndReturnCode(
+        handle, StatusRecord{SQLStates::k_HY000(), "Invalid name unit size"});
+  }
+
+  struct NameArgument {
+    void const* name;
+    SQLSMALLINT length;
+    SQLUSMALLINT max_length;
+    bool count_code_points = false;
+  };
+  NameArgument const arguments[] = {
+      {catalog_name, catalog_name_len, internal::kMaxCatalogNameLen},
+      {schema_name, schema_name_len, internal::kMaxSchemaNameLen},
+      {table_name, table_name_len, internal::kMaxTableNameLen},
+      {column_name, column_name_len, kMaxBigQueryColumnNameChars, true},
+  };
+  for (auto const& argument : arguments) {
+    auto status = ValidatePrivilegeName(argument.name, argument.length,
+                                        argument.max_length, unit_size,
+                                        argument.count_code_points);
+    if (!status.ok()) return LogAndReturnCode(handle, status);
+  }
+
+  // BigQuery IAM and column policies do not map directly to SQL column
+  // grants. PopulateIrd applies the shared catalog sizes and nullability.
+  constexpr char const* kColumnPrivilegeFields[] = {
+      internal::kTableCatColName,
+      internal::kTableSchemaColName,
+      internal::kTableNameColName,
+      internal::kColumnNameColName,
+      "GRANTOR",
+      "GRANTEE",
+      "PRIVILEGE",
+      "IS_GRANTABLE"};
+  ResultSet result_set;
+  std::map<std::string, internal::ColumnSchema> metadata_schema;
+  int index = 0;
+  for (auto const* name : kColumnPrivilegeFields) {
+    internal::ColumnSchema schema{index++, internal::BQDataType::kString};
+    metadata_schema.emplace(name, schema);
+    result_set.row_schema.emplace_back(schema);
+  }
+  auto table_schema =
+      BuildTableSchemaFromRowSchema(result_set.row_schema, metadata_schema);
+  if (!table_schema) return LogAndReturnCode(handle, table_schema);
+
+  // Build and validate the new metadata before replacing the current IRD.
+  DescriptorHandle new_ird(DescriptorType::kIRD);
+  new_ird.SetConnectionHandle(conn);
+  TableReference table_fields;
+  auto status =
+      StatementHandle::PopulateIrd(new_ird, *table_schema, table_fields, true);
+  if (!status.ok()) return LogAndReturnCode(handle, status);
+
+  auto& ird = handle.GetDescriptorHandle(DescriptorType::kIRD);
+  ird.SetConnectionHandle(conn);
+  status = ird.SetDescriptorRecords(new_ird.GetDescriptorRecords());
+  if (!status.ok()) return LogAndReturnCode(handle, status);
+
+  // Do not fetch pages or Storage API rows from a previous SQL statement.
+  handle.GetPagingInfo() = {};
+  handle.SetDSResults(DSResults{});
+  handle.ClearReadRowsIterator();
+  handle.ClearReadRowsStream();
+  handle.SetResultSet(result_set);
+  handle.SetStmtState(StmtStates::kStatementExecutedWithRs);
+  return SQL_SUCCESS;
 }
 
 SQLRETURN SQLSpecialColumnsInternal(
